@@ -82,14 +82,15 @@ public class MainActivity extends Activity {
         } else {
             webView.loadUrl(origin.startUrl);
         }
-        // Tela recriada pelo retorno de um app de pagamento: a intent que a abriu carrega o resultado.
-        NativeBridges.onNewIntent(getIntent());
+        // Só uma abertura nova pode trazer um retorno de pagamento. Com estado salvo a tela foi recriada e
+        // getIntent() é a intent antiga, já tratada: repeti-la daria o resultado de uma cobrança à seguinte.
+        if (savedInstanceState == null) NativeBridges.onNewIntent(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        setIntent(intent);
+        // Sem setIntent(intent): o retorno é tratado aqui, uma vez, e não pode voltar por getIntent().
         NativeBridges.onNewIntent(intent);
     }
 
