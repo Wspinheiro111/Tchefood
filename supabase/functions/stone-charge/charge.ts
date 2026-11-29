@@ -457,7 +457,6 @@ export function orderIdentityProblem(row: StoneChargeRow, order: PaymentTerminal
 }
 
 function judgeOrder(row: StoneChargeRow, order: PaymentTerminalChargeResult): Verdict {
-  const serial = row.external_terminal_id.toUpperCase();
   const base: StoneChargePatch = {
     ...(order.externalOrderId !== null && order.externalOrderId.length <= MAX_ORDER_ID ? { external_order_id: order.externalOrderId } : {}),
     raw_status: clip(order.rawStatus, 50),
