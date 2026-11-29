@@ -36,7 +36,10 @@ final class StoneLedger {
     static final String LOST = "lost";
     static final String UNMATCHED = "unmatched";
 
+    /** Acima disso, o resultado cru das cobranças já entregues é descartado (fica só o rastro do request_id). */
     static final int MAX_ENTRIES = 500;
+    /** Rastros (request_id já usado) guardados; só o mais antigo já entregue sai depois deste limite. */
+    static final int MAX_TOMBSTONES = 50_000;
 
     static final class Entry {
         String id = "";
@@ -79,6 +82,8 @@ final class StoneLedger {
 
     private final Store store;
     private int unmatchedSeq;
+    /** Última gravação falhou: o que está aqui é a única cópia e é regravado a cada operação. */
+    private List<Entry> unsavedCache;
 
     StoneLedger(Store store) {
         this.store = store;
@@ -174,7 +179,7 @@ final class StoneLedger {
     /** O que ainda não foi entregue a uma cobrança: resultado sem dono, resultado não recebido, cobrança sem retorno. */
     synchronized List<Entry> unresolved(long now, long staleMs) {
         List<Entry> all = load();
-        if (expire(all, now, staleMs)) save(all);
+        if (expire(all, now, staleMs) || unsavedCache != null) save(all);
         List<Entry> out = new ArrayList<>();
         for (Entry e : all) {
             if (RESULT.equals(e.state) || LOST.equals(e.state) || UNMATCHED.equals(e.state)) out.add(e);
@@ -213,9 +218,25 @@ final class StoneLedger {
         return changed;
     }
 
-    /** Passou do limite: só sai o mais antigo já entregue. Nunca sai resultado não entregue, perdido ou sem dono. */
+    /**
+     * Passou do limite: o resultado cru de quem já foi entregue sai, mas o request_id continua (rastro), porque é ele
+     * que impede abrir outra cobrança com o mesmo pedido. Nunca sai resultado não entregue, perdido ou sem dono.
+     */
     private static void prune(List<Entry> all) {
-        while (all.size() > MAX_ENTRIES) {
+        int withResult = 0;
+        for (Entry e : all) {
+            if (DELIVERED.equals(e.state) && !e.result.isEmpty()) withResult++;
+        }
+        while (withResult > MAX_ENTRIES) {
+            Entry oldest = null;
+            for (Entry e : all) {
+                if (DELIVERED.equals(e.state) && !e.result.isEmpty() && (oldest == null || e.startedAt < oldest.startedAt)) oldest = e;
+            }
+            if (oldest == null) break;
+            oldest.result.clear();
+            withResult--;
+        }
+        while (all.size() > MAX_TOMBSTONES) {
             Entry oldest = null;
             for (Entry e : all) {
                 if (DELIVERED.equals(e.state) && (oldest == null || e.startedAt < oldest.startedAt)) oldest = e;
@@ -225,7 +246,13 @@ final class StoneLedger {
         }
     }
 
+    /** true enquanto o disco não aceitou a última gravação (a evidência está só na memória). */
+    synchronized boolean hasUnsavedData() {
+        return unsavedCache != null;
+    }
+
     private List<Entry> load() {
+        if (unsavedCache != null) return unsavedCache;
         List<Entry> all = new ArrayList<>();
         String raw = store.read();
         if (raw == null || raw.isEmpty()) return all;
@@ -269,7 +296,9 @@ final class StoneLedger {
             for (Map.Entry<String, String> r : e.result.entrySet()) put(sb, "r." + r.getKey(), r.getValue() == null ? "" : r.getValue());
             sb.append('\n');
         }
-        return store.write(sb.toString());
+        boolean ok = store.write(sb.toString());
+        unsavedCache = ok ? null : all;
+        return ok;
     }
 
     private static void put(StringBuilder sb, String k, String v) {

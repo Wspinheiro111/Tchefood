@@ -164,6 +164,7 @@ public class StoneLedgerTest {
         store.failWrites = true;
         StoneLedger.Begin b = ledger.begin("A", 1000, "credit", 111, 1, STALE);
         assertEquals(StoneLedger.Kind.STORAGE_FAILED, b.kind);
+        ledger.discardNotOpened("A"); // como a ponte faz
         store.failWrites = false;
         assertEquals(StoneLedger.Kind.NEW, ledger.begin("A", 1000, "credit", 111, 2, STALE).kind);
     }
@@ -192,6 +193,39 @@ public class StoneLedgerTest {
             ledger.receive(ret("zz" + i, "x"), i);
         }
         assertEquals(StoneLedger.MAX_ENTRIES + 20, ledger.unresolved(0, STALE).size());
+    }
+
+    @Test
+    public void resultWhoseWriteFailedStaysInMemoryAndIsRetried() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        store.failWrites = true;
+        StoneLedger.Receive r = ledger.receive(ret(a.orderId, "x"), 2);
+        assertEquals(StoneLedger.Match.MATCHED, r.match);
+        assertFalse(r.persisted);
+        assertTrue(ledger.hasUnsavedData());
+        // Recriar a tela não perde o resultado: continua em unresolved(), na memória.
+        assertEquals(1, ledger.unresolved(3, STALE).size());
+        // Também o retorno sem dono.
+        ledger.receive(ret("zzz", "y"), 4);
+        assertEquals(2, ledger.unresolved(5, STALE).size());
+        // Disco volta: a próxima operação regrava tudo.
+        store.failWrites = false;
+        assertEquals(2, ledger.unresolved(6, STALE).size());
+        assertFalse(ledger.hasUnsavedData());
+        assertEquals(2, new StoneLedger(store).unresolved(7, STALE).size());
+    }
+
+    @Test
+    public void pruningDeliveredKeepsRequestIdTombstones() {
+        for (int i = 0; i < StoneLedger.MAX_ENTRIES + 20; i++) {
+            StoneLedger.Entry e = start("R" + i, 100, 1000 + i, i * 10L);
+            ledger.receive(ret(e.orderId, "x"), i * 10L + 1);
+            ledger.markDelivered("R" + i);
+        }
+        // O resultado cru dos mais antigos saiu, mas nenhuma request_id pode ser cobrada de novo.
+        assertTrue(ledger.get("R0").result.isEmpty());
+        assertEquals(StoneLedger.Kind.REPEATED, ledger.begin("R0", 100, "credit", 5, 99999, STALE).kind);
+        assertFalse(ledger.get("R" + (StoneLedger.MAX_ENTRIES + 19)).result.isEmpty());
     }
 
     @Test

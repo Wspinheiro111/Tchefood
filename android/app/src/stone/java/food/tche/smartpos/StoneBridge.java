@@ -195,6 +195,7 @@ final class StoneBridge {
             }
             String serial = deviceSerial();
             if (serial != null) o.put("terminal_serial", serial);
+            if (ledger.hasUnsavedData()) o.put("storage_failed", "true");
         } catch (JSONException ignored) {
             // JSONObject.put só falha com chave nula.
         }
@@ -251,6 +252,11 @@ final class StoneBridge {
             params.put(name, data.getQueryParameter(name));
         }
         StoneLedger.Receive r = ledger.receive(params, System.currentTimeMillis());
+        if (!r.persisted) {
+            // O disco recusou a gravação: a evidência fica só na memória do livro (regravada a cada operação) e o
+            // resultado casado ainda é entregue; unresolved() avisa com storage_failed.
+            android.util.Log.e("StoneBridge", "Livro de cobranças não gravou o retorno da Stone");
+        }
         if (r.match != StoneLedger.Match.MATCHED) {
             // Sem dono (order_id ausente ou desconhecido) ou repetido: fica no livro para conferência; nunca vai a uma cobrança.
             return;
