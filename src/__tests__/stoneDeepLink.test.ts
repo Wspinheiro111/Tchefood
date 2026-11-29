@@ -53,7 +53,7 @@ describe('StonePosDriver nativo', () => {
     g.window = { StoneBridge: { pay: (json: string) => sent.push(JSON.parse(json)) } };
     return sent;
   };
-  const deliver = (r: StoneDeepLinkRaw) => (g.window!.onStoneResult as (r: unknown) => void)(r);
+  const deliver = (r: StoneDeepLinkRaw) => (g.window!.onStoneResult as (r: unknown) => boolean)(r);
 
   it('manda centavos e tipo ao app Android e entrega cada resultado à cobrança de origem', async () => {
     const sent = withBridge();
@@ -62,8 +62,8 @@ describe('StonePosDriver nativo', () => {
     const busy = await d.charge(req('r2', 2));
     expect(busy.status).toBe('DECLINED');
     expect(sent).toEqual([{ request_id: 'r1', amount_cents: 100, transaction_type: 'debit' }]);
-    deliver({ request_id: 'outra', code: '0' }); // sem cobrança correspondente: ignorado
-    deliver({ ...ok, request_id: 'r1', nsu: '123456' });
+    expect(deliver({ request_id: 'outra', code: '0' })).toBe(false); // sem cobrança correspondente: não confirmado
+    expect(deliver({ ...ok, request_id: 'r1', nsu: '123456' })).toBe(true);
     await expect(p1).resolves.toMatchObject({ status: 'APPROVED', acquirer: 'STONE', nsu: '123456', authorization_code: '187607', card_brand: 'MASTERCARD' });
   });
 
@@ -92,6 +92,8 @@ describe('StonePosDriver nativo', () => {
     const p = d.charge(req('r5'));
     d.abort('r5');
     await expect(p).resolves.toMatchObject({ status: 'MANUAL_REVIEW', failure_code: 'STONE_ABORTED_BY_OPERATOR' });
+    // resultado que chega depois do abort não tem quem o espere: false, para a ponte guardá-lo
+    expect(deliver({ ...ok, request_id: 'r5', nsu: '1' })).toBe(false);
     // a maquininha fica livre para a próxima cobrança
     const p2 = d.charge(req('r6'));
     deliver({ ...ok, request_id: 'r6', nsu: '123456' });

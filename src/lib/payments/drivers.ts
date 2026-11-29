@@ -291,13 +291,16 @@ const stoneIdempotency = new IdempotencyRegistry<ChargeRequest, TerminalResult>(
 const stoneInFlight = new Map<string, (r: StoneDeepLinkRaw) => void>();
 
 function installStoneCallback(): void {
-  const w = window as unknown as { onStoneResult?: (r: StoneDeepLinkRaw) => void };
+  const w = window as unknown as { onStoneResult?: (r: StoneDeepLinkRaw) => boolean };
+  // Devolve true só quando uma cobrança em espera recebeu o resultado. Sem correspondência (ex.: depois de um
+  // abort) devolve false e a ponte Android guarda o resultado em takeOrphan(), sem perder a evidência.
   w.onStoneResult = (r) => {
     const id = r.request_id ?? (stoneInFlight.size === 1 ? stoneInFlight.keys().next().value : undefined);
     const resolve = id ? stoneInFlight.get(id) : undefined;
-    if (!id || !resolve) return; // resultado sem cobrança correspondente: ignorado
+    if (!id || !resolve) return false;
     stoneInFlight.delete(id);
     resolve(r);
+    return true;
   };
 }
 

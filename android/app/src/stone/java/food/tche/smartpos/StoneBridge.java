@@ -51,10 +51,6 @@ final class StoneBridge {
         this.context = context;
         this.webView = webView;
         this.prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        // Cobrança que ficou pendente de uma execução anterior (processo morto): o resultado nunca chegou.
-        synchronized (lock) {
-            expirePending(0);
-        }
     }
 
     /** Move uma cobrança pendente há mais de maxAgeMs para takeOrphan(), em vez de apagá-la ou segurá-la para sempre. */
@@ -66,7 +62,8 @@ final class StoneBridge {
             if (System.currentTimeMillis() - p.optLong("started_at", 0) < maxAgeMs) return;
             JSONObject lost = failure(p.optString("request_id", ""), "TF_LOST_RESULT", "Resultado da cobrança não chegou");
             lost.put("amount_cents", p.optLong("amount_cents", 0));
-            prefs.edit().putString(KEY_ORPHAN, lost.toString()).remove(KEY_PENDING).commit();
+            addOrphan(lost);
+            prefs.edit().remove(KEY_PENDING).commit();
         } catch (JSONException e) {
             prefs.edit().remove(KEY_PENDING).commit();
         }
@@ -140,11 +137,23 @@ final class StoneBridge {
         }
     }
 
-    /** Resultado de pagamento que chegou sem a página esperando (tela recriada): devolve uma vez e apaga. */
+    /** Junta ao que já estava guardado: um resultado perdido nunca apaga outro. Chamar com o lock. */
+    private void addOrphan(JSONObject result) {
+        JSONArray all;
+        try {
+            all = new JSONArray(prefs.getString(KEY_ORPHAN, "[]"));
+        } catch (JSONException e) {
+            all = new JSONArray();
+        }
+        all.put(result);
+        prefs.edit().putString(KEY_ORPHAN, all.toString()).commit();
+    }
+
+    /** Resultados de pagamento que chegaram sem a página esperando (tela recriada, cobrança abandonada): JSON array, devolvido uma vez. */
     @JavascriptInterface
     public String takeOrphan() {
         synchronized (lock) {
-            String orphan = prefs.getString(KEY_ORPHAN, "");
+            String orphan = prefs.getString(KEY_ORPHAN, "[]");
             prefs.edit().remove(KEY_ORPHAN).commit();
             return orphan;
         }
@@ -199,9 +208,10 @@ final class StoneBridge {
 
     private void deliver(JSONObject result) {
         final String payload = safeJs(result.toString());
-        // true só quando existe um window.onStoneResult para receber: página ainda carregando = false.
+        // true só quando o app confirma que uma cobrança em espera recebeu o resultado (onStoneResult devolve true).
+        // Página ainda carregando, ou sem cobrança correspondente (ex.: depois de abort) = false: o resultado é guardado.
         final String script = "(function(){try{if(typeof window.onStoneResult!=='function')return false;"
-                + "window.onStoneResult(" + payload + ");return true}catch(e){return false}})()";
+                + "return window.onStoneResult(" + payload + ")===true}catch(e){return false}})()";
         final boolean charged = !result.optString("code", "").startsWith("TF_");
         if (!(context instanceof Activity)) {
             if (charged) keepOrphan(result);
@@ -215,7 +225,7 @@ final class StoneBridge {
     /** Guarda um resultado de cobrança que a página não recebeu, para o app conferir depois. */
     private void keepOrphan(JSONObject result) {
         synchronized (lock) {
-            prefs.edit().putString(KEY_ORPHAN, result.toString()).commit();
+            addOrphan(result);
         }
     }
 
