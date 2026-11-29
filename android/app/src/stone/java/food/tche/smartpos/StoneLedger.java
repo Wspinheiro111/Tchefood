@@ -34,6 +34,8 @@ final class StoneLedger {
     static final String RESULT = "result";
     static final String DELIVERED = "delivered";
     static final String LOST = "lost";
+    /** Cobrança sem retorno que o operador conferiu: sai da lista, mas um retorno tardio ainda é aceito. */
+    static final String LOST_ACKED = "lost_acked";
     static final String UNMATCHED = "unmatched";
 
     /** Acima disso, o resultado cru das cobranças já entregues é descartado (fica só o rastro do request_id). */
@@ -157,7 +159,7 @@ final class StoneLedger {
             prune(all);
             return new Receive(Match.UNMATCHED, u, save(all));
         }
-        if (!STARTED.equals(hit.state) && !LOST.equals(hit.state)) {
+        if (!STARTED.equals(hit.state) && !LOST.equals(hit.state) && !LOST_ACKED.equals(hit.state)) {
             // Mesmo retorno de novo (ou outro com o mesmo order_id): não vale segunda vez.
             return new Receive(Match.DUPLICATE, hit, true);
         }
@@ -172,7 +174,8 @@ final class StoneLedger {
         List<Entry> all = load();
         Entry e = find(all, id);
         if (e == null) return false;
-        if (RESULT.equals(e.state) || LOST.equals(e.state) || UNMATCHED.equals(e.state)) e.state = DELIVERED;
+        if (RESULT.equals(e.state) || UNMATCHED.equals(e.state)) e.state = DELIVERED;
+        else if (LOST.equals(e.state)) e.state = LOST_ACKED; // ainda não chegou resposta: o retorno tardio não pode ser descartado
         return save(all);
     }
 

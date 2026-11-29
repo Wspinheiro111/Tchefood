@@ -229,6 +229,22 @@ public class StoneLedgerTest {
     }
 
     @Test
+    public void lateReturnAfterAckOfLostChargeIsStillKept() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        long later = 1 + STALE + 1;
+        assertTrue(ledger.unresolved(later, STALE).stream().anyMatch(e -> e.id.equals("A")));
+        assertTrue(ledger.markDelivered("A"));
+        assertEquals(0, ledger.unresolved(later + 1, STALE).size());
+        StoneLedger.Receive r = ledger.receive(ret(a.orderId, "late"), later + 2);
+        assertEquals(StoneLedger.Match.MATCHED, r.match);
+        assertEquals("late", ledger.get("A").result.get("atk"));
+        assertEquals(1, ledger.unresolved(later + 3, STALE).size());
+        // Depois do segundo ack, agora com resultado, é entregue de verdade.
+        assertTrue(ledger.markDelivered("A"));
+        assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "again"), later + 4).match);
+    }
+
+    @Test
     public void weirdCharactersInParamsRoundTrip() {
         StoneLedger.Entry a = start("A=&\nB", 1000, 111, 1);
         Map<String, String> p = ret(a.orderId, "a=b&c\nd é");
