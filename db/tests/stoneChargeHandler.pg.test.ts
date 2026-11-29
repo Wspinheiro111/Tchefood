@@ -311,6 +311,26 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     expect(() => sql(`BEGIN; SET LOCAL ROLE service_role; UPDATE stone_charges SET status = 'cancelled' WHERE idempotency_key = '${d.k}'; COMMIT;`)).toThrow(/fechamento/);
   });
 
+  it('pedido achado só pela referência, já fechado: a conferência liga o pedido, conta a espera e depois cancela com PIN (Codex #76 P2)', async () => {
+    const c = setup(1000);
+    fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+    await call('Bearer jwt-a', c.create);
+    // Encerramento pedido sem pedido conhecido: revisão manual com encerramento registrado.
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ body: { status: 'MANUAL_REVIEW' } });
+    const closed = orderResult({ externalOrderId: 'or_closed001', externalReference: c.k, amountCents: 1000, status: 'cancelled', rawStatus: 'canceled' });
+    fake.byReference.set(c.k, closed);
+    fake.orders.set('or_closed001', closed);
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    // 1ª conferência: vê o fechamento, liga o pedido e começa a espera (sem erro 500).
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    expect(row(c.k)).toBe('manual_review|or_closed001|DISPATCH_UNKNOWN');
+    expect(sql(`SELECT closed_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    fake.offset = CANCEL_SETTLE_MS + 5000;
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+    expect(row(c.k)).toMatch(/^cancelled\|or_closed001/);
+    fake.offset = 0;
+  });
+
   it('revisão manual: PIN errado não confere nada; PIN certo + o que a Stone prova libera', async () => {
     const c = setup(1000);
     await call('Bearer jwt-a', c.create);

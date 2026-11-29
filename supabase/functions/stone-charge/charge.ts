@@ -599,7 +599,8 @@ export async function reconcileCharge(ctx: ChargeContext, input: ReconcileInput)
   // Só um fim prova: pendente, na maquininha ou incoerente continua em revisão.
   if (verdict.kind !== 'status' || verdict.status === 'pending' || verdict.status === 'at_terminal') return replyFor(row);
   if (verdict.status === 'cancelled' && row.cancel_requested_at && !settled(ctx, row)) {
-    if (!row.closed_at) await ctx.store.update(row, { closed_at: new Date(now(ctx)).toISOString() });
+    // Pedido achado só pela referência: liga o pedido junto, o banco só aceita o fechamento com o pedido ligado.
+    if (!row.closed_at) await ctx.store.update(row, { closed_at: new Date(now(ctx)).toISOString(), ...(row.external_order_id ? {} : { external_order_id: order.externalOrderId }) });
     return replyFor(row);
   }
   const patch: StoneChargePatch = { ...verdict.patch };
