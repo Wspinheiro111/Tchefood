@@ -42,6 +42,7 @@ const fake = {
   cancels: [] as string[],
   cancelFails: false,
   getFails: false,
+  refOnce: false,
   closes: [] as string[],
   secrets: [] as string[],
   next: null as null | (() => Promise<PaymentTerminalChargeResult>),
@@ -84,16 +85,42 @@ function provider(secret: string): PaymentTerminalProvider {
     },
     cancelCharge: async (id) => { if (fake.cancelFails) throw new PaymentTerminalProviderError('unavailable', { outcomeUnknown: true }); fake.cancels.push(id); return { outcome: 'cancellation_pending', charge: fake.orders.get(id) ?? null }; },
     closeApprovedOrder: async (id) => { fake.closes.push(id); },
-    findChargeByReference: async (ref) => fake.byReference.get(ref) ?? null,
+    findChargeByReference: async (ref) => {
+      const found = fake.byReference.get(ref) ?? null;
+      if (found && fake.refOnce) fake.byReference.delete(ref);
+      return found;
+    },
   };
+}
+
+/** Corrida controlada: roda `beforeUpdate` (uma vez) logo antes do próximo UPDATE em stone_charges, como outra consulta que passou na frente. */
+let beforeUpdate: (() => void) | null = null;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function hooked<T extends { from: (t: string) => any }>(db: T): T {
+  const from = db.from.bind(db);
+  db.from = (t: string) => {
+    const q = from(t);
+    return new Proxy(q, {
+      get(target, prop, receiver) {
+        if (prop === 'update' && beforeUpdate && t === 'stone_charges') {
+          const run = beforeUpdate;
+          beforeUpdate = null;
+          run();
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+  };
+  return db;
 }
 
 async function call(auth: string, body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
   const res = await handleStoneCharge(
     new Request('http://cloud.test/functions/v1/stone-charge', { method: 'POST', headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
     {
-      callerDb: (h) => serviceDb(target!, DB, { role: 'authenticated', claims: SESSIONS[h.replace(/^Bearer\s+/, '')] ?? { role: 'authenticated', sub: 'x' } }),
-      adminDb: () => serviceDb(target!, DB),
+      callerDb: (h) => hooked(serviceDb(target!, DB, { role: 'authenticated', claims: SESSIONS[h.replace(/^Bearer\s+/, '')] ?? { role: 'authenticated', sub: 'x' } })),
+      adminDb: () => hooked(serviceDb(target!, DB)),
       provider,
       nowMs: () => Date.now() + fake.offset,
     },
@@ -476,8 +503,8 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     await call('Bearer jwt-a', cancelBody(c, 1000)); // o provedor falso responde cancellation_pending
     expect(fake.cancels).toContain(id);
     expect(sql(`SELECT closed_at IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
-    // Três minutos depois o pedido segue pendente: nada de closed_at, nada de cancelada.
-    fake.offset = 3 * 60_000;
+    // Um minuto depois (dentro do prazo do encerramento) o pedido segue pendente: nada de closed_at, nada de cancelada.
+    fake.offset = 60_000;
     expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
     expect(sql(`SELECT closed_at IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
     // O fechamento aparece AGORA: a espera conta daqui e ainda é PENDING.
@@ -749,6 +776,107 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'APPROVED' } });
     expect(fake.creates.filter((x) => x.externalReference === c.k)).toHaveLength(1);
     fake.offset = 0;
+  });
+
+  // GPT r6 P1-76-13 residual: a revisão manual que chega ENTRE a leitura e a ligação não é "segundo pedido".
+  it('revisão manual concorrente entre a leitura e a ligação: grava o identificador legítimo, sem cancelar nem reenviar (GPT r6 P1-76-13)', async () => {
+    const c = setup(1000);
+    const legit = orderResult({ externalOrderId: 'or_race_link1', externalReference: c.k, amountCents: 1000 });
+    fake.next = async () => {
+      fake.orders.set('or_race_link1', legit);
+      beforeUpdate = () => sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE stone_charges SET status = 'manual_review', raw_status_detail = 'DISPATCH_UNKNOWN' WHERE idempotency_key = '${c.k}'; COMMIT;`);
+      return legit;
+    };
+    expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 200 });
+    expect(beforeUpdate).toBeNull();
+    expect(row(c.k)).toMatch(/^manual_review\|or_race_link1/);
+    expect(fake.cancels.filter((x) => x === 'or_race_link1')).toEqual([]);
+    expect(fake.creates.filter((x) => x.externalReference === c.k)).toHaveLength(1);
+    expect(() => sql(`SELECT tchefood_release_payment_claim('${c.k}', '${STAFF}', '${token(c.k)}', 'x')`, { tenant: A })).toThrow();
+  });
+
+  it('conferência: o pedido já achado é repassado ao fechamento, mesmo que a busca por referência não ache de novo (GPT r6 P1-76-13)', async () => {
+    const c = setup(1000);
+    fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+    await call('Bearer jwt-a', c.create);
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ body: { status: 'MANUAL_REVIEW' } });
+    expect(orderOf(c.k)).toBe('');
+    const open = orderResult({ externalOrderId: 'or_known_ord1', externalReference: c.k, amountCents: 1000 });
+    fake.orders.set('or_known_ord1', open);
+    fake.byReference.set(c.k, open);
+    fake.refOnce = true; // a segunda busca por referência não acha mais
+    clearPinFailures();
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    fake.refOnce = false;
+    expect(row(c.k)).toMatch(/^manual_review\|or_known_ord1/);
+    expect(fake.cancels).toContain('or_known_ord1');
+  });
+
+  // GPT r6 P1-76-16: encerramento pedido que não se confirma não deixa a cobrança PENDING para sempre.
+  it('encerramento pedido, cancelamento falhando e pedido pendente: tenta de novo e, passado o prazo, vai para revisão manual sem liberar a reserva (GPT r6 P1-76-16)', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const id = orderOf(c.k);
+    fake.cancelFails = true;
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ body: { status: 'PENDING' } });
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    // O cancelamento volta a funcionar: a próxima consulta repete o pedido de fechamento (mesma chave de idempotência).
+    fake.cancelFails = false;
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    expect(fake.cancels).toContain(id);
+    // Sem prova de fechamento depois do prazo: revisão manual, com pedido e reserva.
+    fake.cancelFails = true;
+    fake.offset = CANCEL_SETTLE_MS + 5000;
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'MANUAL_REVIEW', code: 'CANCEL_UNCONFIRMED' } });
+    expect(row(c.k)).toMatch(new RegExp(`^manual_review\\|${id}\\|CANCEL_UNCONFIRMED`));
+    expect(sql(`SELECT closed_at IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    expect(() => sql(`SELECT tchefood_release_payment_claim('${c.k}', '${STAFF}', '${token(c.k)}', 'x')`, { tenant: A })).toThrow();
+    expect(fake.creates.filter((x) => x.externalReference === c.k)).toHaveLength(1);
+    // Um pagamento que aparecer depois ainda é reconhecido pelo gerente.
+    fake.cancelFails = false;
+    fake.offset = 0;
+    fake.orders.set(id, { ...fake.orders.get(id)!, ...approvedOver(c.k, 1000) });
+    clearPinFailures();
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'APPROVED' } });
+  });
+
+  it('encerramento pedido cujo pedido fecha de verdade não vai para CANCEL_UNCONFIRMED: segue o fluxo da espera de 120 s (GPT r6 P1-76-16)', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const id = orderOf(c.k);
+    await call('Bearer jwt-a', cancelBody(c, 1000));
+    fake.orders.set(id, { ...fake.orders.get(id)!, status: 'cancelled', rawStatus: 'canceled' });
+    fake.offset = CANCEL_SETTLE_MS + 5000;
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    expect(sql(`SELECT closed_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    fake.offset = 0;
+  });
+
+  // GPT r6 P2-76-14: a marca da primeira falha de leitura não é reescrita nem usada com leitura velha.
+  it('consultas concorrentes: a marca da primeira falha de leitura é preservada (GPT r6 P2-76-14)', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    fake.getFails = true;
+    beforeUpdate = () => sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE stone_charges SET raw_status_detail = 'read_failed:1000' WHERE idempotency_key = '${c.k}'; COMMIT;`);
+    await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k });
+    expect(sql(`SELECT raw_status_detail FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('read_failed:1000');
+    fake.getFails = false;
+  });
+
+  it('falha de leitura velha não promove a revisão se outra consulta já apagou a marca com uma leitura boa (GPT r6 P2-76-14)', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    fake.getFails = true;
+    sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE stone_charges SET raw_status_detail = 'read_failed:${Date.now() - 10 * UNKNOWN_GRACE_MS}' WHERE idempotency_key = '${c.k}'; COMMIT;`);
+    beforeUpdate = () => sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE stone_charges SET raw_status_detail = NULL WHERE idempotency_key = '${c.k}'; COMMIT;`);
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    expect(row(c.k)).toMatch(/^pending\|/);
+    // Sem a corrida, a mesma marca velha leva à revisão (a regra de r6 continua valendo).
+    sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE stone_charges SET raw_status_detail = 'read_failed:${Date.now() - 10 * UNKNOWN_GRACE_MS}' WHERE idempotency_key = '${c.k}'; COMMIT;`);
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'MANUAL_REVIEW', code: 'ORDER_UNREADABLE' } });
+    fake.getFails = false;
   });
 
   it('débito sem parcelas é aprovado; débito parcelado vai para revisão (GPT P2-76-15)', async () => {

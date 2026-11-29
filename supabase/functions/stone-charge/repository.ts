@@ -1,7 +1,7 @@
 /**
  * stone_charges pela service role, sempre filtrado pelo tenant já provado pelo RLS em handler.ts.
  */
-import { ChargeRefusedError, type StoneChargePatch, type StoneChargeRow, type StoneChargeStatus, type StoneChargeStore } from './charge.ts';
+import { ChargeRefusedError, type StoneChargePatch, type StoneChargeRow, type StoneChargeStatus, type StoneChargeStore, type UpdateOptions } from './charge.ts';
 
 // O query builder do supabase-js é encadeável e muito tipado; aqui basta o contrato mínimo.
 // deno-lint-ignore no-explicit-any
@@ -66,7 +66,7 @@ export function supabaseStoneStore(db: SupabaseLike, tenantId: string): StoneCha
       // Só TRUE libera o envio; qualquer outra resposta é "não mande".
       return check(res, 'marcar o envio') === true;
     },
-    async update(row: StoneChargeRow, patch: StoneChargePatch, opts?: { noCancelRequest?: boolean }): Promise<StoneChargeRow> {
+    async update(row: StoneChargeRow, patch: StoneChargePatch, opts?: UpdateOptions): Promise<StoneChargeRow> {
       // Só grava se ninguém mudou o estado desde a leitura (UPDATE ... WHERE status = lido é atômico).
       let query = db
         .from('stone_charges')
@@ -76,6 +76,8 @@ export function supabaseStoneStore(db: SupabaseLike, tenantId: string): StoneCha
         .eq('status', row.status)
         .not('status', 'in', FINAL_LIST);
       if (opts?.noCancelRequest) query = query.is('cancel_requested_at', null);
+      if (opts?.noClosed) query = query.is('closed_at', null);
+      if (opts && opts.ifDetail !== undefined) query = opts.ifDetail === null ? query.is('raw_status_detail', null) : query.eq('raw_status_detail', opts.ifDetail);
       // O fechamento visto grava UMA vez (o primeiro vale): duas consultas ao mesmo tempo não se atropelam; a que perde relê.
       if (patch.closed_at !== undefined) query = query.is('closed_at', null);
       const updated = normalize(check(

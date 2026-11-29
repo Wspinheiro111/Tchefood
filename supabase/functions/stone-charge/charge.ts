@@ -73,6 +73,15 @@ export class ChargeRefusedError extends Error {
   }
 }
 
+/** Condições extras do UPDATE (além do status lido): quem perde a corrida recebe a linha atual. */
+export interface UpdateOptions {
+  noCancelRequest?: boolean;
+  /** Só grava se o fechamento do pedido ainda não foi visto (closed_at vazio): decisão por leitura velha não atropela um fechamento visto entretanto. */
+  noClosed?: boolean;
+  /** Só grava se `raw_status_detail` ainda for exatamente o lido (null = vazio): a marca da primeira falha não é reescrita por leitura velha. */
+  ifDetail?: string | null;
+}
+
 export interface StoneChargeStore {
   findByKey(idempotencyKey: string): Promise<StoneChargeRow | null>;
   /** Abre a cobrança a partir da reserva aberta da chave (tchefood_open_stone_charge). Chave já gravada: devolve a linha que ficou. */
@@ -80,7 +89,7 @@ export interface StoneChargeStore {
   /** O único envio da cobrança (tchefood_begin_stone_dispatch): true só para quem ganhou. */
   beginDispatch(row: StoneChargeRow): Promise<boolean>;
   /** Grava só se a cobrança ainda estiver no estado de `row` e não for final. Se outra chamada passou na frente, devolve a linha atual. */
-  update(row: StoneChargeRow, patch: StoneChargePatch, opts?: { noCancelRequest?: boolean }): Promise<StoneChargeRow>;
+  update(row: StoneChargeRow, patch: StoneChargePatch, opts?: UpdateOptions): Promise<StoneChargeRow>;
   /**
    * Pedido de encerramento (tchefood_request_stone_cancel). 'timeout': o banco confere o prazo pela hora gravada e devolve null se
    * ainda é cedo. Cobrança nunca enviada vira "cancelada" com prova; enviada, só ganha o pedido de encerramento.
@@ -257,8 +266,8 @@ async function reread(ctx: ChargeContext, row: StoneChargeRow): Promise<StoneCha
   return fresh;
 }
 
-function toReview(ctx: ChargeContext, row: StoneChargeRow, detail: string, rawStatus: string | null = null): Promise<StoneChargeRow> {
-  return ctx.store.update(row, { status: 'manual_review', raw_status: clip(rawStatus, 50), raw_status_detail: clip(detail, 80) });
+function toReview(ctx: ChargeContext, row: StoneChargeRow, detail: string, rawStatus: string | null = null, opts?: UpdateOptions): Promise<StoneChargeRow> {
+  return ctx.store.update(row, { status: 'manual_review', raw_status: clip(rawStatus, 50), raw_status_detail: clip(detail, 80) }, opts);
 }
 
 /**
@@ -347,7 +356,7 @@ async function sendCreate(ctx: ChargeContext, row: StoneChargeRow, allowFirst: b
 const IDENTITY_MISMATCH = new Set(['ORDER_WITHOUT_ID', 'ORDER_ID_TOO_LONG', 'WITHOUT_REFERENCE', 'REFERENCE_MISMATCH', 'AMOUNT_MISMATCH', 'TERMINAL_MISMATCH']);
 
 /** Liga o pedido devolvido à cobrança (duas tentativas) e confere o estado dele. */
-async function attachAndApply(ctx: ChargeContext, row: StoneChargeRow, order: PaymentTerminalChargeResult): Promise<StoneChargeRow> {
+async function attachAndApply(ctx: ChargeContext, row: StoneChargeRow, order: PaymentTerminalChargeResult, attempt = 0): Promise<StoneChargeRow> {
   if (FINAL.has(row.status)) return row;
   // A resposta do envio chegou depois de a cobrança ir para a revisão manual: o pedido legítimo (identidade conferida) não
   // se perde. Liga o identificador sem sair da revisão e, com encerramento pedido, fecha o pedido.
@@ -378,6 +387,15 @@ async function attachAndApply(ctx: ChargeContext, row: StoneChargeRow, order: Pa
       console.error('[stone-charge] pedido sem registro', row.idempotency_key, order.externalOrderId);
       throw error;
     }
+  }
+  if (!linked.external_order_id) {
+    // O UPDATE perdeu a corrida (outra consulta mudou o estado entre a leitura e a ligação) e NADA foi ligado: não há segundo
+    // pedido. O pedido legítimo não se cancela nem se perde: em revisão manual liga o identificador (e fecha, se pedido);
+    // em outro estado ainda aberto tenta de novo com a linha atual (poucas vezes); sem sucesso, a próxima leitura o acha.
+    if (FINAL.has(linked.status)) return linked;
+    if (linked.status === 'manual_review') return closeOrderInReview(ctx, linked, order);
+    if (attempt < 2) return attachAndApply(ctx, linked, order, attempt + 1);
+    return linked;
   }
   if (linked.external_order_id !== order.externalOrderId) {
     // A cobrança já tem OUTRO pedido: este não pode ficar esperando cartão sem registro.
@@ -434,17 +452,19 @@ async function unreadable(ctx: ChargeContext, row: StoneChargeRow): Promise<Ston
   const marked = row.raw_status_detail?.startsWith(READ_FAILED) ? Number(row.raw_status_detail.slice(READ_FAILED.length)) : NaN;
   if (!Number.isFinite(marked)) {
     try {
-      return await ctx.store.update(row, { raw_status_detail: `${READ_FAILED}${now(ctx)}` });
+      // Só grava se ninguém marcou antes: a marca da PRIMEIRA falha vale (consulta com leitura velha não a reinicia).
+      return await ctx.store.update(row, { raw_status_detail: `${READ_FAILED}${now(ctx)}` }, { ifDetail: row.raw_status_detail });
     } catch {
       return row;
     }
   }
   if (now(ctx) - marked < UNKNOWN_GRACE_MS) return row;
-  return toReview(ctx, row, 'ORDER_UNREADABLE', row.raw_status);
+  // Só se a marca lida ainda é a que está gravada: leitura boa que a apagou, entretanto, desfaz a decisão.
+  return toReview(ctx, row, 'ORDER_UNREADABLE', row.raw_status, { ifDetail: row.raw_status_detail });
 }
 
 /** Só reconsulta o pedido que já existe; nunca manda pedido. */
-async function refreshCharge(ctx: ChargeContext, row: StoneChargeRow): Promise<StoneChargeRow> {
+async function refreshCharge(ctx: ChargeContext, row: StoneChargeRow, cancelTried = false): Promise<StoneChargeRow> {
   if (FINAL.has(row.status) || !row.external_order_id) return row;
   let order: PaymentTerminalChargeResult;
   try {
@@ -452,7 +472,7 @@ async function refreshCharge(ctx: ChargeContext, row: StoneChargeRow): Promise<S
   } catch {
     return unreadable(ctx, row);
   }
-  return applyOrder(ctx, row, order);
+  return applyOrder(ctx, row, order, cancelTried);
 }
 
 type Verdict =
@@ -551,11 +571,39 @@ async function closeAfterApproval(ctx: ChargeContext, row: StoneChargeRow): Prom
   }
 }
 
-async function applyOrder(ctx: ChargeContext, row: StoneChargeRow, order: PaymentTerminalChargeResult): Promise<StoneChargeRow> {
+/** Encerramento pedido e pedido ainda aberto depois deste prazo: não se sabe se fechou (CANCEL_UNCONFIRMED). */
+export const CANCEL_UNCONFIRMED_MS = CANCEL_SETTLE_MS;
+
+async function applyOrder(ctx: ChargeContext, row: StoneChargeRow, order: PaymentTerminalChargeResult, cancelTried = false): Promise<StoneChargeRow> {
   // Revisão manual só sai pela conferência do gerente (reconcileCharge): a consulta não grava nada nela.
   if (row.status === 'manual_review') return row;
   if (row.external_order_id && order.externalOrderId !== row.external_order_id) return toReview(ctx, row, 'ORDER_ID_CHANGED', order.rawStatus);
-  const verdict = judgeOrder(row, order);
+  let verdict = judgeOrder(row, order);
+  // Encerramento pedido e o pedido segue aberto: o pedido de fechamento pode ter falhado. Tenta de novo (mesma chave de
+  // idempotência), relê e, se passado o prazo sem prova de fechamento, revisão manual (reserva e pedido preservados;
+  // um pagamento que apareça depois continua reconhecível pelo gerente). Nunca reenvia a criação nem marca fechamento sem prova.
+  if (verdict.kind === 'status' && (verdict.status === 'pending' || verdict.status === 'at_terminal') && row.cancel_requested_at && !row.closed_at && row.external_order_id) {
+    if (!cancelTried) {
+      try {
+        await ctx.provider.cancelCharge(row.external_order_id, { idempotencyKey: `${row.idempotency_key}-cancel` });
+      } catch {
+        // Segue aberto: o prazo abaixo decide.
+      }
+      try {
+        const again = await ctx.provider.getCharge(row.external_order_id);
+        if (again.externalOrderId === row.external_order_id) {
+          order = again;
+          verdict = judgeOrder(row, order);
+        }
+      } catch {
+        // Sem releitura: vale a leitura anterior.
+      }
+    }
+    const asked = Date.parse(row.cancel_requested_at);
+    if (verdict.kind === 'status' && (verdict.status === 'pending' || verdict.status === 'at_terminal') && Number.isFinite(asked) && now(ctx) - asked >= CANCEL_UNCONFIRMED_MS) {
+      return toReview(ctx, row, 'CANCEL_UNCONFIRMED', row.raw_status ?? order.rawStatus, { noClosed: true });
+    }
+  }
   if (verdict.kind === 'mismatch') return ctx.store.update(row, { ...verdict.patch, status: 'manual_review' });
   // "Cancelada" só 120 s depois de o pedido ser visto fechado, qualquer que seja quem o fechou (pedido de encerramento,
   // contingência de gravação, expiração do provedor): até lá o cliente ainda pode passar o cartão e o pagamento vence.
@@ -626,7 +674,7 @@ export async function cancelCharge(ctx: ChargeContext, row: StoneChargeRow, inpu
   } catch {
     // Não cancelável (já pago, em andamento) ou erro: a reconsulta abaixo diz o que vale.
   }
-  return replyFor(await refreshCharge(ctx, current));
+  return replyFor(await refreshCharge(ctx, current, true));
 }
 
 /**
@@ -739,7 +787,7 @@ export async function reconcileCharge(ctx: ChargeContext, input: ReconcileInput)
   // Só um fim prova: pendente, na maquininha ou incoerente continua em revisão.
   if (verdict.kind === 'status' && (verdict.status === 'pending' || verdict.status === 'at_terminal')) {
     // Pedido legítimo ainda aberto: com encerramento pedido, fecha o pedido (sem gastar PIN, sem sair da revisão).
-    return replyFor(await closeOrderInReview(ctx, row));
+    return replyFor(await closeOrderInReview(ctx, row, order));
   }
   if (verdict.kind !== 'status') return replyFor(row);
   if (verdict.status === 'cancelled' && !settled(ctx, row)) {
