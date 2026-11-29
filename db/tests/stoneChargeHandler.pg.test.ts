@@ -495,6 +495,61 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     expect(row(c.k)).toMatch(/^rejected\|/);
   });
 
+  // GPT r7 P1-76-17: a revisão manual que chega ENTRE a leitura e o UPDATE da recusa definitiva não perde a prova.
+  it('recusa definitiva com a revisão manual chegando entre a leitura e o UPDATE: a prova create_failed fica gravada e o gerente resolve (GPT r7 P1-76-17)', async () => {
+    const c = setup(1000);
+    fake.next = async () => {
+      beforeUpdate = () => sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE stone_charges SET status = 'manual_review', raw_status_detail = 'DISPATCH_UNKNOWN' WHERE idempotency_key = '${c.k}'; COMMIT;`);
+      throw new PaymentTerminalProviderError('invalid_request');
+    };
+    await call('Bearer jwt-a', c.create);
+    expect(beforeUpdate).toBeNull();
+    expect(row(c.k)).toMatch(/^manual_review\|-\|/);
+    expect(sql(`SELECT raw_status FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('create_failed:invalid_request');
+    expect(() => sql(`SELECT tchefood_release_payment_claim('${c.k}', '${STAFF}', '${token(c.k)}', 'x')`, { tenant: A })).toThrow();
+    clearPinFailures();
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+    expect(row(c.k)).toMatch(/^rejected\|/);
+  });
+
+  // GPT r7 P1-76-18: identidade provada liga o identificador mesmo com o comprovante financeiro incompleto.
+  it('conferência: pedido legítimo achado uma vez pela referência, aprovado sem NSU, fica ligado; o comprovante completo só pelo identificador permite resolver (GPT r7 P1-76-18)', async () => {
+    const c = setup(1000);
+    fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+    await call('Bearer jwt-a', c.create);
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ body: { status: 'MANUAL_REVIEW' } });
+    expect(orderOf(c.k)).toBe('');
+    const noNsu = orderResult({ ...approvedOver(c.k, 1000, { nsu: null }), externalOrderId: 'or_nonsu_lnk1', externalReference: c.k, amountCents: 1000 });
+    fake.orders.set('or_nonsu_lnk1', noNsu);
+    fake.byReference.set(c.k, noNsu);
+    fake.refOnce = true;
+    clearPinFailures();
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    fake.refOnce = false;
+    expect(row(c.k)).toMatch(/^manual_review\|or_nonsu_lnk1/);
+    // A busca por referência não acha mais; o comprovante completo aparece só pelo identificador.
+    fake.byReference.delete(c.k);
+    fake.orders.set('or_nonsu_lnk1', { ...noNsu, nsu: `N${c.k.slice(-6)}9` });
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'APPROVED' } });
+  });
+
+  it('conferência: pedido com identidade divergente (valor) nunca é ligado (GPT r7 P1-76-18)', async () => {
+    const c = setup(1000);
+    fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+    await call('Bearer jwt-a', c.create);
+    await call('Bearer jwt-a', cancelBody(c, 1000));
+    const other = orderResult({ ...approvedOver(c.k, 999, { nsu: null }), externalOrderId: 'or_wrongamt_1', externalReference: c.k, amountCents: 999 });
+    fake.orders.set('or_wrongamt_1', other);
+    fake.byReference.set(c.k, other);
+    clearPinFailures();
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    expect(orderOf(c.k)).toBe('');
+    fake.byReference.delete(c.k);
+  });
+
   // GPT r2 P0-76-01: "cancellation_pending" é só um pedido; os 120 s começam quando o pedido aparece fechado.
   it('pedido de encerramento pendente não inicia a espera: ela começa quando o fechamento aparece, e o pagamento nesse intervalo vence', async () => {
     const c = setup(1000);

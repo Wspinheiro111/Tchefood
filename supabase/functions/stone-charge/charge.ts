@@ -339,17 +339,30 @@ async function sendCreate(ctx: ChargeContext, row: StoneChargeRow, allowFirst: b
   } catch (error) {
     const failure = definiteCreateFailure(error);
     // Recusa definitiva do PRIMEIRO envio: nenhum pedido foi criado.
-    if (failure) {
-      const current = await reread(ctx, row);
-      // Cancelamento concorrente já levou a cobrança para a revisão manual: a recusa definitiva fica gravada como prova
-      // (create_failed) e o gerente resolve na conferência; o banco não deixa sair da revisão sem PIN.
-      if (current.status === 'manual_review') return ctx.store.update(current, { raw_status: clip(`create_failed:${failure}`, 50) });
-      return ctx.store.update(current, { status: 'rejected', raw_status: clip(`create_failed:${failure}`, 50) });
-    }
+    if (failure) return recordCreateFailure(ctx, row, failure);
     // Resultado desconhecido: o pedido pode ter sido criado. Nunca se repete o envio.
     return recoverSent(ctx, await reread(ctx, row));
   }
   return attachAndApply(ctx, await reread(ctx, row), order);
+}
+
+/**
+ * Grava a recusa definitiva do PRIMEIRO envio (nenhum pedido foi criado). Cancelamento concorrente que já levou a cobrança
+ * para a revisão manual: a recusa fica gravada como prova (create_failed) SEM tirar a cobrança da revisão; o gerente a resolve
+ * na conferência (PIN, motivo e auditoria). O UPDATE só vale se ninguém mudou o estado desde a leitura: quem perde a corrida
+ * recebe a linha atual, que é conferida (a prova precisa estar gravada) e regravada até 3 vezes. Estado final, ou pedido já
+ * ligado, nunca se sobrescreve.
+ */
+async function recordCreateFailure(ctx: ChargeContext, row: StoneChargeRow, failure: string): Promise<StoneChargeRow> {
+  const proof = clip(`create_failed:${failure}`, 50);
+  let current = await reread(ctx, row);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (FINAL.has(current.status) || current.external_order_id) return current;
+    const written = await ctx.store.update(current, current.status === 'manual_review' ? { raw_status: proof } : { status: 'rejected', raw_status: proof });
+    if (FINAL.has(written.status) || written.external_order_id || written.raw_status === proof) return written;
+    current = written;
+  }
+  return current;
 }
 
 /** Divergências que dizem que o pedido NÃO é desta cobrança (não se liga). */
@@ -789,7 +802,13 @@ export async function reconcileCharge(ctx: ChargeContext, input: ReconcileInput)
     // Pedido legítimo ainda aberto: com encerramento pedido, fecha o pedido (sem gastar PIN, sem sair da revisão).
     return replyFor(await closeOrderInReview(ctx, row, order));
   }
-  if (verdict.kind !== 'status') return replyFor(row);
+  if (verdict.kind !== 'status') {
+    // Identidade provada (referência, valor, identificador e maquininha) e comprovante financeiro incompleto ou incoerente
+    // (sem NSU, parcelas...): o identificador é gravado mesmo assim, sem sair da revisão, para as leituras seguintes serem
+    // pelo identificador e não pela busca por referência. Identidade divergente continua sem ligar.
+    if (!row.external_order_id && orderIdentityProblem(row, order) === null) return replyFor(await closeOrderInReview(ctx, row, order));
+    return replyFor(row);
+  }
   if (verdict.status === 'cancelled' && !settled(ctx, row)) {
     // Pedido achado só pela referência: liga o pedido junto, o banco só aceita o fechamento com o pedido ligado.
     if (!row.closed_at) await ctx.store.update(row, { closed_at: new Date(now(ctx)).toISOString(), ...(row.external_order_id ? {} : { external_order_id: order.externalOrderId }) });
