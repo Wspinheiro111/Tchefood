@@ -45,6 +45,7 @@ export function StatementPanel({ orderId, onCheckout }: { orderId: string; onChe
     try {
       const via = printDocument({ title: `Conferência ${table.label}`, lines, chassis: useTerminalBus.getState().chassis });
       if (via === 'NATIVE') toast.success('Conferência enviada para a bobina.');
+      if (via === 'REQUESTED') toast.alert('Conferência enviada ao app de impressão da Stone, sem confirmação de papel. Confira se saiu; se não saiu, toque em imprimir de novo.');
     } catch (e) {
       toast.error(`Conferência não impressa: ${e instanceof Error ? e.message : 'falha na impressora'}`);
     }

@@ -108,13 +108,66 @@ public class StoneLedgerTest {
     }
 
     @Test
-    public void duplicateReturnIsNotDeliveredTwice() {
+    public void identicalRetransmissionIsAnIgnoredDuplicate() {
         StoneLedger.Entry a = start("A", 1000, 111, 1);
         assertEquals(StoneLedger.Match.MATCHED, ledger.receive(ret(a.orderId, "x"), 2).match);
-        assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "y"), 3).match);
-        assertEquals("x", ledger.get("A").result.get("atk"));
+        long rev = ledger.get("A").rev;
+        assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "x"), 3).match);
+        assertEquals(rev, ledger.get("A").rev);
         assertTrue(ack("A"));
-        assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "z"), 4).match);
+        assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "x"), 4).match);
+        assertEquals(0, ledger.unresolved(5, STALE).size());
+    }
+
+    @Test
+    public void conflictingReturnIsPreservedBumpsRevAndGoesToReview() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "x"), 2);
+        assertTrue(ack("A"));
+        long before = ledger.get("A").rev;
+        // Outra autorização para o mesmo order_id depois de o app já ter guardado o desfecho.
+        StoneLedger.Receive r = ledger.receive(ret(a.orderId, "y"), 3);
+        assertEquals(StoneLedger.Match.CONFLICT, r.match);
+        assertTrue(r.entry.rev > before);
+        assertEquals("x", ledger.get("A").result.get("atk"));
+        List<StoneLedger.Snapshot> open = ledger.unresolved(4, STALE);
+        assertEquals(1, open.size());
+        assertEquals(StoneLedger.CONFLICT, open.get(0).state);
+        assertEquals("y", open.get(0).conflicts.get(0).get("atk"));
+        // O mesmo conflito de novo é retransmissão; um terceiro retorno diferente é outro conflito.
+        assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "y"), 5).match);
+        assertEquals(StoneLedger.Match.CONFLICT, ledger.receive(ret(a.orderId, "z"), 6).match);
+        assertEquals(2, ledger.get("A").conflicts.size());
+        // O ack da versão antiga é recusado; o da atual tira da lista, sem apagar nada.
+        assertFalse(ledger.markDelivered("A", open.get(0).rev));
+        assertTrue(ack("A"));
+        assertEquals(0, ledger.unresolved(7, STALE).size());
+        assertEquals(2, ledger.get("A").conflicts.size());
+    }
+
+    @Test
+    public void uncertainResultFollowedByApprovalBecomesAConflict() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        Map<String, String> uncertain = new LinkedHashMap<>();
+        uncertain.put("order_id", a.orderId);
+        uncertain.put("code", "-9");
+        assertEquals(StoneLedger.Match.MATCHED, ledger.receive(uncertain, 2).match);
+        assertTrue(ack("A"));
+        Map<String, String> approved = ret(a.orderId, "atk-1");
+        approved.put("authorization_code", "123456");
+        assertEquals(StoneLedger.Match.CONFLICT, ledger.receive(approved, 3).match);
+        assertEquals("123456", ledger.unresolved(4, STALE).get(0).conflicts.get(0).get("authorization_code"));
+    }
+
+    @Test
+    public void conflictsSurviveARestart() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "x"), 2);
+        ledger.receive(ret(a.orderId, "y"), 3);
+        StoneLedger reborn = new StoneLedger(store);
+        StoneLedger.Snapshot s = reborn.unresolved(4, STALE).get(0);
+        assertEquals(StoneLedger.CONFLICT, s.state);
+        assertEquals("y", s.conflicts.get(0).get("atk"));
     }
 
     @Test
@@ -134,7 +187,7 @@ public class StoneLedgerTest {
         StoneLedger.Entry a = start("A", 1000, 111, 1);
         ledger.receive(ret(a.orderId, "x"), 2);
         StoneLedger reborn = new StoneLedger(store);
-        List<StoneLedger.Entry> open = reborn.unresolved(3, STALE);
+        List<StoneLedger.Snapshot> open = reborn.unresolved(3, STALE);
         assertEquals(1, open.size());
         assertEquals("A", open.get(0).id);
         assertEquals("x", open.get(0).result.get("atk"));
@@ -249,7 +302,8 @@ public class StoneLedgerTest {
         assertEquals(1, ledger.unresolved(later + 3, STALE).size());
         // Depois do segundo ack, agora com resultado, é entregue de verdade.
         assertTrue(ack("A"));
-        assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "again"), later + 4).match);
+        assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "late"), later + 4).match);
+        assertEquals(StoneLedger.Match.CONFLICT, ledger.receive(ret(a.orderId, "again"), later + 5).match);
     }
 
     @Test
@@ -359,5 +413,80 @@ public class StoneLedgerTest {
         StoneLedger second = StoneLedger.shared(new MemStore());
         assertSame(first, second);
         assertEquals("approved", second.get("A").result.get("atk"));
+    }
+
+    @Test
+    public void onlyAllowedFieldsAreStoredAndDelivered() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        Map<String, String> m = ret(a.orderId, "x");
+        m.put("authorization_code", "123456");
+        m.put("pan", "4111111111111111"); // PAN completo: descartado
+        m.put("cvv", "123");
+        m.put("pin", "1234");
+        m.put("card_holder", "FULANO");
+        StoneLedger.Receive r = ledger.receive(m, 2);
+        for (String bad : new String[] {"pan", "cvv", "pin", "card_holder"}) {
+            assertFalse(bad, r.entry.result.containsKey(bad));
+            assertFalse(bad, ledger.get("A").result.containsKey(bad));
+            assertFalse(bad, store.data.contains("r." + bad));
+        }
+        assertEquals("123456", r.entry.result.get("authorization_code"));
+        // PAN mascarado é aceito; também em retorno sem dono.
+        Map<String, String> masked = ret("999", "y");
+        masked.put("pan", "411111******1111");
+        masked.put("cvv", "999");
+        StoneLedger.Snapshot u = ledger.receive(masked, 3).entry;
+        assertEquals("411111******1111", u.result.get("pan"));
+        assertFalse(u.result.containsKey("cvv"));
+    }
+
+    @Test
+    public void snapshotsAreImmutableAndDoNotFollowLaterChanges() {
+        StoneLedger.Entry a = start("A", 15000, 111, 1);
+        long later = 1 + STALE + 1;
+        StoneLedger.Snapshot lost = ledger.unresolved(later, STALE).get(0);
+        assertEquals(StoneLedger.LOST, lost.state);
+        long rev = lost.rev;
+        ledger.receive(ret(a.orderId, "late"), later + 1);
+        // A cópia lida antes continua inteira como era: nem estado, nem versão, nem resultado mudam.
+        assertEquals(StoneLedger.LOST, lost.state);
+        assertEquals(rev, lost.rev);
+        assertTrue(lost.result.isEmpty());
+        try {
+            lost.result.put("atk", "x");
+            org.junit.Assert.fail("mapa do snapshot deveria ser imutável");
+        } catch (UnsupportedOperationException expected) {
+            // ok
+        }
+        StoneLedger.Snapshot now = ledger.unresolved(later + 2, STALE).get(0);
+        assertEquals(StoneLedger.RESULT, now.state);
+        assertEquals("late", now.result.get("atk"));
+    }
+
+    @Test
+    public void concurrentReadersNeverSeeAMixOfTwoVersions() throws Exception {
+        final StoneLedger.Entry a = start("A", 15000, 111, 1);
+        ledger.receive(ret(a.orderId, "v0"), 2);
+        final java.util.concurrent.atomic.AtomicReference<String> bad = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread reader = new Thread(() -> {
+            while (!stop.get()) {
+                for (StoneLedger.Snapshot s : ledger.unresolved(10, STALE)) {
+                    // Invariante de cada versão: estado conflict <=> há conflitos guardados; número de conflitos <= rev-base.
+                    boolean conflict = StoneLedger.CONFLICT.equals(s.state);
+                    if (conflict == s.conflicts.isEmpty()) bad.compareAndSet(null, "estado " + s.state + " com " + s.conflicts.size() + " conflitos");
+                    if (!"v0".equals(s.result.get("atk"))) bad.compareAndSet(null, "resultado mudou: " + s.result);
+                }
+            }
+        });
+        reader.start();
+        for (int i = 0; i < 4; i++) {
+            ledger.receive(ret(a.orderId, "c" + i), 3 + i);
+        }
+        Thread.sleep(50);
+        stop.set(true);
+        reader.join();
+        assertNull(bad.get(), bad.get());
+        assertEquals(4, ledger.get("A").conflicts.size());
     }
 }

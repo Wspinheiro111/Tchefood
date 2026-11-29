@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Banknote, CheckCircle2, CreditCard, Divide, ListChecks, QrCode as QrIcon, Radio, Smartphone, Wallet } from 'lucide-react';
-import { NFCE_ALREADY_ISSUED, useTcheStore } from '../store/useTcheStore';
+import { awaitPersisted, NFCE_ALREADY_ISSUED, useTcheStore } from '../store/useTcheStore';
 import type { ActionResult, OperationMode, Payment } from '../types';
 import { computeEqualShare, computeItemsShare, formatBRL, round2, toCents } from '../lib/money';
-import { acknowledgeStoneCharge, createDriver, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
+import { acknowledgeStoneCharge, acknowledgeStoneChargeDurably, createDriver, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
 import { cardReceiptLines, conferenceLines } from '../lib/receipts';
 import { uuid } from '../lib/ids';
 import { getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
@@ -292,7 +292,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         void (setReviewHold({
           order_id: orderId, amount, reason: result.reason, code: result.failure_code, method,
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
-          idempotency_key, item_ids: itemIds,
+          idempotency_key, item_ids: itemIds, ...(result.evidence ? { evidence: result.evidence } : {}),
         }));
         acknowledgeStoneCharge(req.request_id, { afterHold: true }); // a trava de conferência já foi gravada
         // Resultado incerto: a reserva fica (a trava de conferência resolve).
@@ -309,7 +309,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
             charge_request_id: req.request_id,
           });
         }
-        acknowledgeStoneCharge(req.request_id); // a recusa já foi registrada
+        await acknowledgeStoneChargeDurably(req.request_id, awaitPersisted); // a recusa já está gravada no aparelho
         // Nada cobrado: a reserva sai.
         noCharge(`Maquininha recusou: ${result.reason}`);
         toast.error(`❌ ${declineMessage(result.reason).text}`);
@@ -322,7 +322,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         void (setReviewHold({
           order_id: orderId, amount, reason: check.reason, code: check.code, method,
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
-          idempotency_key, item_ids: itemIds,
+          idempotency_key, item_ids: itemIds, ...(result.evidence ? { evidence: result.evidence } : {}),
         }));
         acknowledgeStoneCharge(req.request_id, { afterHold: true });
         settleClaim();
@@ -340,13 +340,13 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         void (setReviewHold({
           order_id: orderId, amount, reason: `Aprovado na maquininha, mas não registrado: ${r.error}`, code: 'REGISTER_FAILED', method,
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
-          idempotency_key, item_ids: itemIds,
+          idempotency_key, item_ids: itemIds, ...(result.evidence ? { evidence: result.evidence } : {}),
         }));
         acknowledgeStoneCharge(req.request_id, { afterHold: true }); // a trava de conferência já foi gravada
         toast.alert(`⚠️ Aprovado na maquininha, mas não registrado: ${r.error}`);
         return;
       }
-      acknowledgeStoneCharge(req.request_id); // o pagamento já foi registrado
+      await acknowledgeStoneChargeDurably(req.request_id, awaitPersisted); // o pagamento já está gravado no aparelho (senão a recuperação confere e confirma)
       afterApproved(r.data.payment, r.data.closed, result.masked_pan, driver);
     } catch (e) {
       // Fim desconhecido: a reserva (se houver) fica no servidor e aparece na lista de reservas presas.

@@ -68,6 +68,8 @@ export interface TerminalApproved {
   terminal_id: string | null;
   masked_pan: string | null;
   mode: OperationMode;
+  /** Stone nativa: evidência financeira do retorno (ATK/ITK, autorização, valor...; nunca o PAN), para a trava se o registro falhar. */
+  evidence?: Record<string, string>;
 }
 
 export interface TerminalDeclined {
@@ -95,6 +97,8 @@ export interface TerminalManualReview {
   failure_code: string;
   terminal_serial: string;
   terminal_id: string | null;
+  /** Stone nativa: evidência financeira do retorno (ATK/ITK, autorização, valor...; nunca o PAN), gravada na trava (P1-75-26). */
+  evidence?: Record<string, string>;
 }
 
 export type TerminalResult = TerminalApproved | TerminalDeclined | TerminalManualReview;
@@ -186,8 +190,10 @@ export const useTerminalBus = create<TerminalBus>((set, get) => ({
  * existe ponte nativa; no navegador, cai no simulador visual.
  *  - SmartPosNative.printInternalEscPos: ESC/POS 58mm com QR Code nativo (GS ( k)
  *  - PlugPagBridge.printText: texto puro; o QR vira a URL de consulta impressa
+ *  - StoneBridge.print (DeepLink): devolve 'REQUESTED' = o app de impressão da Stone foi aberto; o DeepLink não devolve
+ *    resultado, então falta de papel, tampa aberta ou cancelamento NÃO são detectados. A tela nunca diz "impresso" nesse caso.
  */
-export function printDocument(job: Omit<PrintJob, 'id'>): 'NATIVE' | 'SIMULATOR' {
+export function printDocument(job: Omit<PrintJob, 'id'>): 'NATIVE' | 'REQUESTED' | 'SIMULATOR' {
   const w = window as unknown as {
     SmartPosNative?: { printInternalEscPos?: (b64: string) => string };
     PlugPagBridge?: { printText?: (text: string) => void };
@@ -212,7 +218,7 @@ export function printDocument(job: Omit<PrintJob, 'id'>): 'NATIVE' | 'SIMULATOR'
     // DeepLink de impressão da Stone: só texto; o QR vira a URL de consulta impressa. Não devolve confirmação de impressão.
     const lines = [...job.lines, ...(job.qr ? ['', job.qr, ''] : []), ...(job.footer ?? [])];
     if (!w.StoneBridge.print(JSON.stringify(lines))) throw new Error('App de impressão da Stone não encontrado');
-    return 'NATIVE';
+    return 'REQUESTED';
   }
   useTerminalBus.getState().enqueuePrint(job);
   return 'SIMULATOR';
@@ -288,12 +294,14 @@ export class MockTerminalDriver implements IPaymentTerminalDriver {
 interface StoneBridge {
   /** Abre o app de pagamento da Stone (DeepLink) e devolve o retorno em window.onStoneResult. */
   pay?: (json: string) => void;
-  /** Imprime linhas de texto na bobina pelo app de impressão da Stone (DeepLink). false = nem abriu. */
+  /** Pede a impressão ao app de impressão da Stone (DeepLink). false = nem abriu; true = pedido enviado, sem confirmação de papel. */
   print?: (linesJson: string) => boolean;
   /** Resultados que a ponte guardou e ainda não chegaram a uma cobrança (JSON array); não apaga nada. */
   unresolved?: () => string;
-  /** Tira um resultado de unresolved() depois de o app guardá-lo ou o operador conferi-lo. */
+  /** Tira um resultado de unresolved() depois de o app guardá-lo ou o operador conferi-lo (só a versão `rev` que ele conferiu). */
   ack?: (id: string, rev: string) => boolean;
+  /** Esta operação (request_id ou chave financeira) já esteve no livro? Só false prova que nunca foi iniciada. */
+  known?: (requestId: string, idempotencyKey: string) => boolean;
 }
 
 /** Sem retorno da Stone depois disso, a cobrança vira revisão manual (a ponte também a marca como perdida). */
@@ -310,6 +318,8 @@ const stoneIdempotency = new IdempotencyRegistry<ChargeRequest, TerminalResult>(
  * (sobrevive a reinício); aqui o registro só devolve o mesmo resultado à mesma tela enquanto ela vive.
  */
 const stoneInFlight = new Map<string, (r: StoneDeepLinkRaw) => void>();
+/** Chaves financeiras já enviadas à ponte neste processo (chave -> request_id): a mesma operação com outro request_id é repetição. */
+const stoneKeys = new Map<string, string>();
 /** request_id -> versão (rev) do resultado entregue à tela, para o ack condicional. */
 const stoneRevs = new Map<string, string>();
 
@@ -343,6 +353,8 @@ export interface StoneUnresolvedItem extends StoneDeepLinkRaw {
   /** Itens da mesa "por item" que a cobrança quitaria. */
   item_ids?: string[];
   storage_failed?: string;
+  /** Retornos diferentes do primeiro para a mesma cobrança (estado "conflict"): nada foi descartado. */
+  conflicts?: Array<Record<string, unknown>>;
 }
 
 /** Como foi a leitura das pendências da ponte: sem ponte, lida (talvez vazia) ou com erro (não se sabe o que há). */
@@ -396,83 +408,151 @@ export function acknowledgeStoneCharge(requestId: string, opts: { afterHold?: bo
   }
 }
 
+/**
+ * Ack do desfecho que é um PAGAMENTO (aprovado ou recusado) registrado: só depois de a gravação no aparelho
+ * (IndexedDB) terminar de fato. Registrar na memória não basta: se o app fechar antes, o ack já teria tirado a evidência
+ * da ponte. `durable` confirma a gravação (awaitPersisted); sem confirmação o ack espera a recuperação (P0 durabilidade).
+ */
+export async function acknowledgeStoneChargeDurably(requestId: string, durable: () => Promise<boolean>): Promise<boolean> {
+  if (!stoneRevs.has(requestId)) return false;
+  let saved = false;
+  try {
+    saved = await durable();
+  } catch {
+    saved = false;
+  }
+  return saved ? acknowledgeStoneCharge(requestId) : false;
+}
+
 const EVIDENCE_KEYS = ['atk', 'itk', 'nsu', 'authorization_code', 'brand', 'amount', 'code', 'success', 'reason', 'response_code', 'type', 'installment_count', 'authorization_date_time', 'entry_mode'] as const;
 
 /** Evidência financeira do retorno da Stone, só o que veio (nada inventado) e sem PAN. */
-export function stoneEvidence(item: StoneUnresolvedItem): Record<string, string> {
+export function stoneEvidence(item: Partial<StoneUnresolvedItem>): Record<string, string> {
   const ev: Record<string, string> = {};
-  const raw = item as unknown as Record<string, unknown>;
-  for (const k of EVIDENCE_KEYS) {
-    const v = raw[k];
-    if (v !== undefined && v !== null && String(v) !== '') ev[k] = String(v);
-  }
-  ev.ledger_state = String(item.state);
+  const pick = (raw: Record<string, unknown>, prefix: string) => {
+    for (const k of EVIDENCE_KEYS) {
+      const v = raw[k];
+      if (v !== undefined && v !== null && String(v) !== '') ev[`${prefix}${k}`] = String(v);
+    }
+  };
+  pick(item as unknown as Record<string, unknown>, '');
+  // Retornos conflitantes (P1-75-27): guardados com prefixo, nunca misturados ao primeiro.
+  (item.conflicts ?? []).slice(0, 5).forEach((c, i) => pick(c, `conflito${i + 1}_`));
+  if (item.state !== undefined) ev.ledger_state = String(item.state);
   if (item.storage_failed) ev.storage_failed = item.storage_failed;
   return ev;
+}
+
+/** Pagamento já registrado com a chave da operação, só o que a recuperação confere. */
+export interface StonePaymentView {
+  status: string;
+  /** Em reais, como o Payment do app. */
+  amount: number;
+  method: string;
+  nsu: string | null;
+  authorization_code: string | null;
 }
 
 export interface StoneRecoveryDeps {
   /** Grava a trava de conferência (setReviewHold). */
   hold: (h: ReviewHoldInput) => void;
-  /** Já existe pagamento registrado com esta chave (aprovado ou recusado)? Então a pendência só precisa do ack. */
-  hasPayment?: (idempotencyKey: string) => boolean;
+  /**
+   * O pagamento já registrado com esta chave (aprovado ou recusado), ou null. A existência da chave NÃO basta: o retorno
+   * recuperado tem de dizer o mesmo (desfecho, valor, modalidade, NSU e autorização), senão vira trava (P0-75-25).
+   */
+  findPayment?: (idempotencyKey: string) => StonePaymentView | null;
   /** Trava já existente com esta chave: é preservada (itens, data) e só recebe a evidência. */
   existingHold?: (idempotencyKey: string) => ReviewHold | null;
+  /** O pagamento/recusa registrado já está gravado no aparelho (awaitPersisted)? Sem isso o ack de pagamento não acontece. */
+  durable?: () => Promise<boolean>;
+}
+
+/**
+ * O pagamento registrado diz EXATAMENTE o que o retorno recuperado diz? Só então o ack automático é seguro. Retorno com
+ * conflito, sem resultado ou ambíguo nunca confere: vira trava de conferência.
+ */
+export function stonePaymentMatches(item: StoneUnresolvedItem, p: StonePaymentView): boolean {
+  if (item.state !== 'result' || (item.conflicts ?? []).length > 0) return false;
+  const cents = Number(item.amount_cents);
+  const type = (item.transaction_type ?? '').toLowerCase() as 'credit' | 'debit' | 'pix';
+  if (!Number.isFinite(cents) || Math.round(p.amount * 100) !== cents || p.method.toLowerCase() !== type) return false;
+  const verdict = classifyStoneDeepLink(item, { request_id: item.request_id ?? '', amount_cents: cents, method: type, registered_serial: null });
+  if (p.status === 'DECLINED') return verdict.status === 'DECLINED';
+  if (p.status === 'APPROVED') {
+    return verdict.status === 'APPROVED' && (p.nsu ?? '') === (verdict.nsu ?? '') && (p.authorization_code ?? '') === (verdict.authorization_code ?? '');
+  }
+  return false;
 }
 
 /**
  * Ao abrir o app (ou voltar ao caixa): cada resultado que a ponte guardou e nenhuma cobrança em espera recebeu
- * (reinício no meio da cobrança, retorno tardio, falha ao gravar) vira uma trava de conferência da comanda, pelo
- * mesmo caminho do MANUAL_REVIEW, com a evidência do retorno, e só então recebe o ack da versão conferida.
- * Pagamento já registrado com a mesma chave: só ack, sem trava nova. Retornos sem dono (sem comanda) não têm onde
- * virar trava: são devolvidos para o aviso ao operador. `unreadable`: a ponte existe mas a leitura falhou.
+ * (reinício no meio da cobrança, retorno tardio, retorno conflitante, falha ao gravar) vira uma trava de conferência da
+ * comanda, pelo mesmo caminho do MANUAL_REVIEW, com a evidência do retorno, e só então recebe o ack da versão conferida.
+ * Pagamento já registrado: só some sem trava se conferir em tudo com o retorno (stonePaymentMatches) e estiver gravado
+ * no aparelho; qualquer divergência é trava. Retornos sem dono (sem comanda) não têm onde virar trava: são devolvidos
+ * para o aviso ao operador. Uma falha numa pendência não interrompe as outras (ela fica na ponte e volta na próxima
+ * rodada). `unreadable`: a ponte existe mas a leitura falhou.
  */
-export function recoverStoneUnresolved(
+export async function recoverStoneUnresolved(
   deps: StoneRecoveryDeps | ((h: ReviewHoldInput) => void),
-): { recovered: number; orphans: StoneUnresolvedItem[]; unreadable: boolean } {
+): Promise<{ recovered: number; orphans: StoneUnresolvedItem[]; unreadable: boolean; failed: number }> {
   const d: StoneRecoveryDeps = typeof deps === 'function' ? { hold: deps } : deps;
   let recovered = 0;
+  let failed = 0;
   const orphans: StoneUnresolvedItem[] = [];
   const read = readStoneUnresolved();
   for (const item of read.items) {
-    const requestId = item.request_id ?? '';
-    const orderRef = item.order_ref ?? '';
-    if (requestId && stoneInFlight.has(requestId)) continue; // a tela ainda espera: não é pendência
-    const key = item.idempotency_key ?? '';
-    const type = (item.transaction_type ?? '').toLowerCase();
-    if (!requestId || !orderRef || !key || !item.amount_cents || !['credit', 'debit', 'pix'].includes(type)) {
-      orphans.push(item);
-      continue;
+    try {
+      const requestId = item.request_id ?? '';
+      const orderRef = item.order_ref ?? '';
+      if (requestId && stoneInFlight.has(requestId)) continue; // a tela ainda espera: não é pendência
+      const key = item.idempotency_key ?? '';
+      const type = (item.transaction_type ?? '').toLowerCase();
+      if (!requestId || !orderRef || !key || !item.amount_cents || !['credit', 'debit', 'pix'].includes(type)) {
+        orphans.push(item);
+        continue;
+      }
+      const rev = item.rev ?? '';
+      const payment = d.findPayment?.(key) ?? null;
+      let mismatch: Record<string, string> | null = null;
+      if (payment) {
+        if (stonePaymentMatches(item, payment)) {
+          // O pagamento confere em tudo: só falta o ack, e só depois de gravado no aparelho.
+          const saved = d.durable ? await d.durable().catch(() => false) : true;
+          if (saved) ackStoneUnresolved(requestId, rev);
+          continue;
+        }
+        mismatch = { payment_status: payment.status, payment_amount: payment.amount.toFixed(2), payment_method: payment.method };
+        if (payment.nsu) mismatch.payment_nsu = payment.nsu;
+        if (payment.authorization_code) mismatch.payment_authorization_code = payment.authorization_code;
+      }
+      const code = mismatch && item.state !== 'conflict' ? 'STONE_RECOVERED_PAYMENT_MISMATCH' : `STONE_RECOVERED_${String(item.state).toUpperCase()}`;
+      const prev = d.existingHold?.(key) ?? null;
+      const { created_at: _createdAt, ...kept } = prev ?? ({} as ReviewHold);
+      void _createdAt;
+      d.hold({
+        ...kept,
+        order_id: orderRef,
+        amount: prev?.amount ?? item.amount_cents / 100,
+        reason: prev?.reason ?? manualReviewMessage('STONE', code),
+        code: prev?.code ?? code,
+        method: prev?.method ?? (type.toUpperCase() as 'CREDIT' | 'DEBIT' | 'PIX'),
+        acquirer: 'STONE',
+        terminal_id: prev?.terminal_id ?? null,
+        terminal_serial: prev?.terminal_serial ?? item.terminal_serial ?? null,
+        idempotency_key: key,
+        item_ids: prev?.item_ids ?? (Array.isArray(item.item_ids) && item.item_ids.length > 0 ? item.item_ids : undefined),
+        evidence: { ...(prev?.evidence ?? {}), ...stoneEvidence(item), ...(mismatch ?? {}) },
+      });
+      recovered += 1;
+      // Só some da ponte depois de a trava (com a evidência) ficar gravada no aparelho.
+      if (!reviewHoldsUnsaved()) ackStoneUnresolved(requestId, rev);
+    } catch {
+      // Esta pendência falhou (ponte, gravação): continua na ponte e volta na próxima rodada; as outras seguem.
+      failed += 1;
     }
-    const rev = item.rev ?? '';
-    if (d.hasPayment?.(key)) {
-      // O pagamento já está registrado (o ack é que falhou antes): nada de trava nova nem lançamento novo.
-      ackStoneUnresolved(requestId, rev);
-      continue;
-    }
-    const code = `STONE_RECOVERED_${String(item.state).toUpperCase()}`;
-    const prev = d.existingHold?.(key) ?? null;
-    const { created_at: _createdAt, ...kept } = prev ?? ({} as ReviewHold);
-    void _createdAt;
-    d.hold({
-      ...kept,
-      order_id: orderRef,
-      amount: prev?.amount ?? item.amount_cents / 100,
-      reason: prev?.reason ?? manualReviewMessage('STONE', code),
-      code: prev?.code ?? code,
-      method: prev?.method ?? (type.toUpperCase() as 'CREDIT' | 'DEBIT' | 'PIX'),
-      acquirer: 'STONE',
-      terminal_id: prev?.terminal_id ?? null,
-      terminal_serial: prev?.terminal_serial ?? item.terminal_serial ?? null,
-      idempotency_key: key,
-      item_ids: prev?.item_ids ?? (Array.isArray(item.item_ids) && item.item_ids.length > 0 ? item.item_ids : undefined),
-      evidence: { ...(prev?.evidence ?? {}), ...stoneEvidence(item) },
-    });
-    // Só some da ponte depois de a trava (com a evidência) ficar gravada no aparelho.
-    if (!reviewHoldsUnsaved()) ackStoneUnresolved(requestId, rev);
-    recovered += 1;
   }
-  return { recovered, orphans, unreadable: read.status === 'error' };
+  return { recovered, orphans, unreadable: read.status === 'error', failed };
 }
 
 export class StonePosDriver implements IPaymentTerminalDriver {
@@ -508,11 +588,25 @@ export class StonePosDriver implements IPaymentTerminalDriver {
     if (this.mode === 'SMARTPOS_EMBEDDED' && bridge?.pay) {
       const serial = this.terminal?.serial_number ?? 'STONE-EMBEDDED';
       const terminalId = this.terminal?.id ?? null;
-      const review = (code: string): TerminalManualReview => ({
-        status: 'MANUAL_REVIEW', acquirer: 'STONE', reason: manualReviewMessage('STONE', code), failure_code: code, terminal_serial: serial, terminal_id: terminalId,
-      });
-      // Outra cobrança espera o retorno: esta nem abre o app de pagamento.
-      if (stoneInFlight.size > 0 && !stoneInFlight.has(req.request_id)) {
+      const review = (code: string, raw?: StoneDeepLinkRaw): TerminalManualReview => {
+        const evidence = raw ? stoneEvidence(raw as Partial<StoneUnresolvedItem>) : {};
+        return {
+          status: 'MANUAL_REVIEW', acquirer: 'STONE', reason: manualReviewMessage('STONE', code), failure_code: code, terminal_serial: serial, terminal_id: terminalId,
+          ...(Object.keys(evidence).length > 0 ? { evidence } : {}),
+        };
+      };
+      // Outra cobrança espera o retorno: esta nem abre o app de pagamento. MAS só é "nada cobrado" se a operação é
+      // realmente nova: uma repetição (mesmo request_id ou mesma chave financeira) de cobrança aprovada ou incerta nunca
+      // vira recusa (P0-75-21). Sem provar que nunca foi iniciada, é revisão manual.
+      if (stoneInFlight.size > 0 && !stoneInFlight.has(req.request_id) && !stoneIdempotency.has(req.request_id)) {
+        const keySeenHere = req.idempotency_key !== '' && stoneKeys.has(req.idempotency_key) && stoneKeys.get(req.idempotency_key) !== req.request_id;
+        let known = true; // sem resposta da ponte não há prova: tratar como já iniciada
+        try {
+          if (!keySeenHere && bridge.known) known = bridge.known(req.request_id, req.idempotency_key) !== false;
+        } catch {
+          known = true;
+        }
+        if (keySeenHere || known) return review('STONE_REPEATED_REQUEST');
         return {
           status: 'DECLINED',
           acquirer: 'STONE',
@@ -524,6 +618,7 @@ export class StonePosDriver implements IPaymentTerminalDriver {
       // Mesmo request_id não cobra duas vezes; com outro valor/forma é conflito.
       return stoneIdempotency.run(req.request_id, req, async (): Promise<TerminalResult> => {
         installStoneCallback();
+        if (req.idempotency_key !== '' && !stoneKeys.has(req.idempotency_key)) stoneKeys.set(req.idempotency_key, req.request_id);
         const payload = StonePosDriver.payload(req);
         const raw = await new Promise<StoneDeepLinkRaw>((resolve) => {
           const timer = setTimeout(() => {
@@ -551,7 +646,7 @@ export class StonePosDriver implements IPaymentTerminalDriver {
           method: payload.transaction_type,
           registered_serial: this.terminal?.serial_number ?? null,
         });
-        if (verdict.status === 'MANUAL_REVIEW') return review(verdict.code);
+        if (verdict.status === 'MANUAL_REVIEW') return review(verdict.code, raw);
         if (verdict.status !== 'APPROVED') {
           return { status: 'DECLINED', acquirer: 'STONE', reason: `${verdict.message ?? 'Recusada'} (${verdict.code})`, terminal_serial: serial, terminal_id: terminalId };
         }
@@ -568,6 +663,7 @@ export class StonePosDriver implements IPaymentTerminalDriver {
           terminal_id: terminalId,
           masked_pan: null,
           mode: this.mode,
+          evidence: stoneEvidence(raw as Partial<StoneUnresolvedItem>),
         };
       }, () => review('IDEMPOTENCY_CONFLICT'));
     }

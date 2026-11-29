@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BarChart3, Beer, Bike, ChefHat, CloudOff, HelpCircle, LayoutGrid, LogOut, MonitorPlay, QrCode as QrIcon, RefreshCw, ShoppingBag, Smartphone, Ticket, Wallet } from 'lucide-react';
 import { BrandLogo, BrandMark } from './components/Brand';
-import { selectCurrentUser, useTcheStore } from './store/useTcheStore';
+import { awaitPersisted, selectCurrentUser, useTcheStore } from './store/useTcheStore';
 import { useOnline } from './lib/useOnline';
 import { OfflineCloudBanner } from './components/OfflineCloudBanner';
 import { recoverStoneUnresolved, useTerminalBus } from './lib/payments/drivers';
@@ -108,20 +108,34 @@ function AppBody() {
     if (!hydrated) return;
     let lastOrphans = 0;
     let lastUnreadable = false;
-    const check = () => {
-      const { recovered, orphans, unreadable } = recoverStoneUnresolved({
-        hold: (h) => { setReviewHold(h); },
-        hasPayment: (k) => useTcheStore.getState().payments.some((p) => p.idempotency_key === k),
-        existingHold: (k) => getReviewHoldByKey(k),
-      });
-      if (unreadable && !lastUnreadable) toast.alert('⚠️ Não consegui ler as cobranças pendentes da Stone. Confira o extrato da maquininha antes de cobrar.');
-      lastUnreadable = unreadable;
-      if (recovered > 0) toast.alert(`⚠️ ${recovered} cobrança(s) da Stone sem desfecho gravado. Confira o comprovante e resolva na conta marcada.`);
-      if (orphans.length > 0 && orphans.length !== lastOrphans) toast.alert(`⚠️ ${orphans.length} retorno(s) da Stone sem comanda guardados. Confira o extrato da maquininha.`);
-      lastOrphans = orphans.length;
+    let running = false;
+    const check = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const { recovered, orphans, unreadable } = await recoverStoneUnresolved({
+          hold: (h) => { setReviewHold(h); },
+          // O pagamento inteiro (não só a chave): a recuperação só confirma o que bate em tudo com o retorno da Stone.
+          findPayment: (k) => {
+            const p = useTcheStore.getState().payments.find((x) => x.idempotency_key === k);
+            return p ? { status: p.status, amount: p.amount, method: p.method, nsu: p.nsu, authorization_code: p.authorization_code } : null;
+          },
+          existingHold: (k) => getReviewHoldByKey(k),
+          durable: awaitPersisted,
+        });
+        if (unreadable && !lastUnreadable) toast.alert('⚠️ Não consegui ler as cobranças pendentes da Stone. Confira o extrato da maquininha antes de cobrar.');
+        lastUnreadable = unreadable;
+        if (recovered > 0) toast.alert(`⚠️ ${recovered} cobrança(s) da Stone sem desfecho gravado. Confira o comprovante e resolva na conta marcada.`);
+        if (orphans.length > 0 && orphans.length !== lastOrphans) toast.alert(`⚠️ ${orphans.length} retorno(s) da Stone sem comanda guardados. Confira o extrato da maquininha.`);
+        lastOrphans = orphans.length;
+      } catch {
+        // Falha inesperada nesta rodada: as pendências continuam na ponte e a próxima rodada tenta de novo.
+      } finally {
+        running = false;
+      }
     };
-    check();
-    const t = setInterval(check, 30_000);
+    void check();
+    const t = setInterval(() => void check(), 30_000);
     return () => clearInterval(t);
   }, [hydrated]);
 

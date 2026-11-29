@@ -282,6 +282,11 @@ export class IdempotencyRegistry<Req, Res> {
 
   constructor(private readonly fingerprint: (req: Req) => string) {}
 
+  /** Este request_id já foi executado (ou está em execução) neste processo? */
+  has(requestId: string): boolean {
+    return this.entries.has(requestId);
+  }
+
   run(requestId: string, req: Req, exec: () => Promise<Res>, onConflict: () => Res): Promise<Res> {
     const fp = this.fingerprint(req);
     const existing = this.entries.get(requestId);

@@ -18,8 +18,15 @@ import java.util.Map;
  *    resultado fica "unmatched" e nunca é entregue a cobrança nenhuma;
  *  - o resultado é gravado ANTES de qualquer entrega; "delivered" só depois de a página confirmar o recebimento;
  *  - uma request_id que já esteve no livro nunca abre outra cobrança (sobrevive a reinício e a expiração);
- *  - só um order_id recebe resultado uma vez: repetição do mesmo retorno é ignorada;
- *  - nada aqui apaga evidência: os registros só saem do livro quando passam de MAX_ENTRIES e já foram entregues.
+ *  - só um order_id recebe resultado uma vez: a retransmissão IDÊNTICA do mesmo retorno é ignorada; um retorno
+ *    DIFERENTE para o mesmo order_id nunca é descartado: fica guardado como conflito, sobe a versão (rev) e vai
+ *    para conferência (estado "conflict"), sem registrar outro pagamento sozinho (P1-75-27);
+ *  - só entram no livro os campos da lista de permissões (ALLOWED): PAN completo, PIN, CVV e o resto são descartados
+ *    antes de qualquer gravação ou entrega (P2-75-29);
+ *  - nada some do livro: os rastros (request_id, chave da operação) são permanentes; só o resultado cru das cobranças
+ *    já entregues passa a ser descartado quando excede MAX_ENTRIES (a evidência delas já está no pagamento/trava);
+ *  - quem lê (unresolved, receive) recebe Snapshot: cópia imutável feita dentro da seção sincronizada, nunca o
+ *    objeto vivo do livro (P0-75-20).
  */
 final class StoneLedger {
 
@@ -37,6 +44,30 @@ final class StoneLedger {
     /** Cobrança sem retorno que o operador conferiu: sai da lista, mas um retorno tardio ainda é aceito. */
     static final String LOST_ACKED = "lost_acked";
     static final String UNMATCHED = "unmatched";
+    /** Retorno diferente do já guardado para o mesmo order_id: nada é descartado, o gerente confere (P1-75-27). */
+    static final String CONFLICT = "conflict";
+    /** No máximo estes retornos conflitantes ficam guardados por cobrança (os demais só sobem a versão). */
+    static final int MAX_CONFLICTS = 5;
+
+    /** Campos do retorno da Stone que o livro aceita; tudo o mais (PIN, CVV, PAN completo...) é descartado. */
+    private static final java.util.Set<String> ALLOWED = new java.util.HashSet<>(java.util.Arrays.asList(
+            "order_id", "code", "success", "reason", "response_code", "message", "atk", "itk", "nsu", "authorization_code",
+            "brand", "amount", "type", "installment_count", "authorization_date_time", "entry_mode", "pan"));
+    private static final int MAX_VALUE_LEN = 256;
+
+    /** Só os campos permitidos, com tamanho limitado; "pan" só mascarado (nunca 7 dígitos seguidos). */
+    static Map<String, String> sanitize(Map<String, String> params) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> p : params.entrySet()) {
+            String k = p.getKey();
+            String v = p.getValue();
+            if (k == null || v == null || !ALLOWED.contains(k)) continue;
+            if (v.length() > MAX_VALUE_LEN) v = v.substring(0, MAX_VALUE_LEN);
+            if (k.equals("pan") && v.matches(".*\\d{7,}.*")) continue;
+            out.put(k, v);
+        }
+        return out;
+    }
 
     /** Acima disso, o resultado cru das cobranças já entregues é descartado (fica só o rastro do request_id). */
     static final int MAX_ENTRIES = 500;
@@ -62,6 +93,42 @@ final class StoneLedger {
         /** Sobe a cada mudança de estado/resultado: o ack só vale para a versão que o app conferiu (P0-75-20). */
         long rev = 1;
         final Map<String, String> result = new LinkedHashMap<>();
+        /** Retornos diferentes do primeiro, recebidos depois para o mesmo order_id (P1-75-27). */
+        final List<Map<String, String>> conflicts = new ArrayList<>();
+    }
+
+    /** Cópia imutável de uma cobrança, feita dentro da seção sincronizada do livro (P0-75-20). */
+    static final class Snapshot {
+        final String id;
+        final String orderId;
+        final String state;
+        final long amountCents;
+        final String type;
+        final String idemKey;
+        final String orderRef;
+        final String itemIds;
+        final long rev;
+        final Map<String, String> result;
+        final List<Map<String, String>> conflicts;
+        /** O disco não gravou a última mudança: este é o único exemplar da evidência. */
+        final boolean storageFailed;
+
+        Snapshot(Entry e, boolean storageFailed) {
+            this.id = e.id;
+            this.orderId = e.orderId;
+            this.state = e.state;
+            this.amountCents = e.amountCents;
+            this.type = e.type;
+            this.idemKey = e.idemKey;
+            this.orderRef = e.orderRef;
+            this.itemIds = e.itemIds;
+            this.rev = e.rev;
+            this.result = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(e.result));
+            List<Map<String, String>> cs = new ArrayList<>();
+            for (Map<String, String> c : e.conflicts) cs.add(java.util.Collections.unmodifiableMap(new LinkedHashMap<>(c)));
+            this.conflicts = java.util.Collections.unmodifiableList(cs);
+            this.storageFailed = storageFailed;
+        }
     }
 
     enum Kind { NEW, REPEATED, BUSY, STORAGE_FAILED }
@@ -76,15 +143,16 @@ final class StoneLedger {
         }
     }
 
-    enum Match { MATCHED, DUPLICATE, UNMATCHED }
+    enum Match { MATCHED, DUPLICATE, UNMATCHED, CONFLICT }
 
     static final class Receive {
         final Match match;
-        final Entry entry;
+        /** Cópia do estado logo depois desta operação (nunca o objeto vivo do livro). */
+        final Snapshot entry;
         /** false = o resultado chegou mas o disco não gravou: entregar mesmo assim e avisar. */
         final boolean persisted;
 
-        Receive(Match match, Entry entry, boolean persisted) {
+        Receive(Match match, Snapshot entry, boolean persisted) {
             this.match = match;
             this.entry = entry;
             this.persisted = persisted;
@@ -182,8 +250,9 @@ final class StoneLedger {
         save(all);
     }
 
-    /** Um retorno de pagamento da Stone. `params` são os parâmetros crus da URL de retorno. */
-    synchronized Receive receive(Map<String, String> params, long now) {
+    /** Um retorno de pagamento da Stone. `rawParams` são os parâmetros crus da URL de retorno (só os permitidos entram). */
+    synchronized Receive receive(Map<String, String> rawParams, long now) {
+        Map<String, String> params = sanitize(rawParams);
         List<Entry> all = load();
         String order = params.get("order_id");
         Entry hit = null;
@@ -204,17 +273,28 @@ final class StoneLedger {
             u.result.putAll(params);
             all.add(u);
             prune(all);
-            return new Receive(Match.UNMATCHED, u, save(all));
+            boolean ok = save(all);
+            return new Receive(Match.UNMATCHED, new Snapshot(u, !ok), ok);
         }
         if (!STARTED.equals(hit.state) && !LOST.equals(hit.state) && !LOST_ACKED.equals(hit.state)) {
-            // Mesmo retorno de novo (ou outro com o mesmo order_id): não vale segunda vez.
-            return new Receive(Match.DUPLICATE, hit, true);
+            // Só a retransmissão IDÊNTICA é duplicata. Um retorno diferente (ex.: incerto e depois aprovado, ou outra
+            // autorização) é evidência nova: nunca é descartada nem registra pagamento sozinha (P1-75-27).
+            if (!hit.result.isEmpty() && hit.result.equals(params)) return new Receive(Match.DUPLICATE, new Snapshot(hit, false), true);
+            for (Map<String, String> c : hit.conflicts) {
+                if (c.equals(params)) return new Receive(Match.DUPLICATE, new Snapshot(hit, false), true);
+            }
+            if (hit.conflicts.size() < MAX_CONFLICTS) hit.conflicts.add(new LinkedHashMap<>(params));
+            hit.state = CONFLICT;
+            hit.rev++;
+            boolean ok = save(all);
+            return new Receive(Match.CONFLICT, new Snapshot(hit, !ok), ok);
         }
         hit.state = RESULT;
         hit.rev++;
         hit.result.clear();
         hit.result.putAll(params);
-        return new Receive(Match.MATCHED, hit, save(all));
+        boolean ok = save(all);
+        return new Receive(Match.MATCHED, new Snapshot(hit, !ok), ok);
     }
 
     /**
@@ -226,20 +306,21 @@ final class StoneLedger {
         Entry e = find(all, id);
         if (e == null) return false;
         if (e.rev != expectedRev) return false;
-        if (RESULT.equals(e.state) || UNMATCHED.equals(e.state)) e.state = DELIVERED;
+        if (RESULT.equals(e.state) || UNMATCHED.equals(e.state) || CONFLICT.equals(e.state)) e.state = DELIVERED;
         else if (LOST.equals(e.state)) e.state = LOST_ACKED; // ainda não chegou resposta: o retorno tardio não pode ser descartado
         else return true; // já entregue/conferido: nada a mudar
         e.rev++;
         return save(all);
     }
 
-    /** O que ainda não foi entregue a uma cobrança: resultado sem dono, resultado não recebido, cobrança sem retorno. */
-    synchronized List<Entry> unresolved(long now, long staleMs) {
+    /** O que ainda não foi entregue a uma cobrança: resultado sem dono, resultado não recebido, cobrança sem retorno, conflito. Cópias imutáveis. */
+    synchronized List<Snapshot> unresolved(long now, long staleMs) {
         List<Entry> all = load();
         if (expire(all, now, staleMs) || unsavedCache != null) save(all);
-        List<Entry> out = new ArrayList<>();
+        boolean unsaved = unsavedCache != null;
+        List<Snapshot> out = new ArrayList<>();
         for (Entry e : all) {
-            if (RESULT.equals(e.state) || LOST.equals(e.state) || UNMATCHED.equals(e.state)) out.add(e);
+            if (RESULT.equals(e.state) || LOST.equals(e.state) || UNMATCHED.equals(e.state) || CONFLICT.equals(e.state)) out.add(new Snapshot(e, unsaved));
         }
         return out;
     }
@@ -329,6 +410,12 @@ final class StoneLedger {
                     case "rev": e.rev = Math.max(1, parseLong(v)); break;
                     default:
                         if (k.startsWith("r.")) e.result.put(k.substring(2), v);
+                        else if (k.matches("k\\d+\\..+")) {
+                            int dot = k.indexOf('.');
+                            int n = Integer.parseInt(k.substring(1, dot));
+                            while (e.conflicts.size() <= n) e.conflicts.add(new LinkedHashMap<>());
+                            e.conflicts.get(n).put(k.substring(dot + 1), v);
+                        }
                 }
             }
             all.add(e);
@@ -352,6 +439,9 @@ final class StoneLedger {
             put(sb, "opened", e.opened ? "1" : "0");
             put(sb, "rev", Long.toString(e.rev));
             for (Map.Entry<String, String> r : e.result.entrySet()) put(sb, "r." + r.getKey(), r.getValue() == null ? "" : r.getValue());
+            for (int n = 0; n < e.conflicts.size(); n++) {
+                for (Map.Entry<String, String> r : e.conflicts.get(n).entrySet()) put(sb, "k" + n + "." + r.getKey(), r.getValue() == null ? "" : r.getValue());
+            }
             sb.append('\n');
         }
         boolean ok = store.write(sb.toString());

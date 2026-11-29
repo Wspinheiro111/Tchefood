@@ -34,7 +34,7 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
   livro durável (`StoneLedger`, SharedPreferences com `commit()` conferido) ANTES de abrir o app da Stone e só entrega
   o retorno à cobrança cujo `order_id` ele devolve. Retorno sem `order_id`, com um desconhecido ou repetido nunca vai a
   cobrança nenhuma: fica guardado e aparece em `StoneBridge.unresolved()` (no front: `listStoneUnresolved()`), até
-  alguém confirmar com `ack` (`ackStoneUnresolved()`). O DeepLink sai por intent explícita para o único app do sistema
+  alguém confirmar com `ack(id, rev)` (`ackStoneUnresolved()`). Retorno diferente do já guardado para a mesma cobrança não é descartado: vira estado `conflict` (sobe a `rev`) e a recuperação o transforma em trava de conferência; só campos da lista de permissões entram no livro (PAN completo, PIN e CVV são descartados). A impressão pelo DeepLink é só "enviada" (`REQUESTED`): não há confirmação de papel. O DeepLink sai por intent explícita para o único app do sistema
   que trata `payment-app://` (ou o pacote fixado em `stone_payment_package`), então outro app não vê nem forja o
   `order_id`. Uma `request_id` que já esteve no livro nunca abre outra cobrança, nem depois de reiniciar o app.
 - O resultado só sai de `unresolved()` com `ack`, que o app dá DEPOIS de gravar o pagamento, a recusa ou a trava de

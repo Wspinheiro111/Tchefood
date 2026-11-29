@@ -37,7 +37,8 @@ import org.json.JSONObject;
  *  - o livro (StoneLedger, SharedPreferences, commit conferido) grava a cobrança antes de abrir o app da Stone e o
  *    resultado antes de entregá-lo; uma request_id que já esteve no livro nunca abre outra cobrança, nem depois de
  *    reiniciar o app. Falhas locais, em que o app da Stone nem chegou a abrir, voltam com code TF_*;
- *  - unresolved() lista (sem apagar) o que não foi entregue; ack(id) só depois de o app guardar o resultado;
+ *  - unresolved() lista (sem apagar) o que não foi entregue; ack(id, rev) só depois de o app guardar o resultado
+ *    (a versão rev é a que o app conferiu: um retorno tardio ou conflitante muda a versão e o ack antigo é recusado);
  *  - print(json): printer-app://print com linhas de texto simples.
  *
  * Nunca guarda nem expõe PAN completo, PIN ou CVV (a Stone devolve só o PAN mascarado).
@@ -184,20 +185,31 @@ final class StoneBridge {
     /**
      * Resultados que ainda não chegaram a uma cobrança (JSON array), sem apagar nada: retorno sem dono, retorno que a
      * página não recebeu, cobrança sem retorno. Cada item tem id, state, request_id (quando há), amount_cents e os
-     * parâmetros crus. Só ack(id) tira da lista.
+     * parâmetros permitidos. Só ack(id, rev) tira da lista.
      */
     @JavascriptInterface
     public String unresolved() {
         JSONArray out = new JSONArray();
-        for (StoneLedger.Entry e : ledger.unresolved(System.currentTimeMillis(), STALE_PENDING_MS)) {
+        // Cópias imutáveis feitas dentro da seção sincronizada do livro: o JSON nunca mistura duas versões (P0-75-20).
+        for (StoneLedger.Snapshot e : ledger.unresolved(System.currentTimeMillis(), STALE_PENDING_MS)) {
             out.put(entryJson(e));
         }
         return out.toString();
     }
 
     /**
+     * Esta operação (request_id ou chave financeira) já esteve no livro? Só "false" prova que nunca foi iniciada:
+     * o app usa isto para só tratar "maquininha ocupada" como não cobrada quando a operação é realmente nova (P0-75-21).
+     */
+    @JavascriptInterface
+    public boolean known(String requestId, String idempotencyKey) {
+        return ledger.findExisting(requestId, idempotencyKey) != null;
+    }
+
+    /**
      * O app guardou o resultado (ou o operador o conferiu): sai de unresolved(), continua no livro. `rev` é a versão
-     * do resultado que o app conferiu (campo "rev" do item/resultado): se mudou, o ack é recusado.
+     * do resultado que o app conferiu (campo "rev" do item/resultado): se mudou, o ack é recusado. Ack sempre com a
+     * versão: ack(id, rev).
      */
     @JavascriptInterface
     public boolean ack(String id, String rev) {
@@ -208,7 +220,7 @@ final class StoneBridge {
         }
     }
 
-    private JSONObject entryJson(StoneLedger.Entry e) {
+    private JSONObject entryJson(StoneLedger.Snapshot e) {
         JSONObject o = new JSONObject();
         try {
             for (Map.Entry<String, String> r : e.result.entrySet()) o.put(r.getKey(), r.getValue());
@@ -229,7 +241,16 @@ final class StoneBridge {
             }
             String serial = deviceSerial();
             if (serial != null) o.put("terminal_serial", serial);
-            if (ledger.hasUnsavedData()) o.put("storage_failed", "true");
+            if (e.storageFailed) o.put("storage_failed", "true");
+            if (!e.conflicts.isEmpty()) {
+                JSONArray cs = new JSONArray();
+                for (Map<String, String> c : e.conflicts) {
+                    JSONObject co = new JSONObject();
+                    for (Map.Entry<String, String> r : c.entrySet()) co.put(r.getKey(), r.getValue());
+                    cs.put(co);
+                }
+                o.put("conflicts", cs);
+            }
         } catch (JSONException ignored) {
             // JSONObject.put só falha com chave nula.
         }
@@ -292,15 +313,18 @@ final class StoneBridge {
             android.util.Log.e("StoneBridge", "Livro de cobranças não gravou o retorno da Stone");
         }
         if (r.match != StoneLedger.Match.MATCHED) {
-            // Sem dono (order_id ausente ou desconhecido) ou repetido: fica no livro para conferência; nunca vai a uma cobrança.
+            // Sem dono (order_id ausente ou desconhecido), repetido ou conflitante: fica no livro para conferência
+            // (unresolved()); nunca vai a uma cobrança nem registra pagamento sozinho.
             return;
         }
         JSONObject out = new JSONObject();
         try {
-            for (Map.Entry<String, String> p : params.entrySet()) out.put(p.getKey(), p.getValue());
+            // Só o que o livro aceitou (lista de permissões) e a versão vêm do mesmo Snapshot (P0-75-20, P2-75-29).
+            for (Map.Entry<String, String> p : r.entry.result.entrySet()) out.put(p.getKey(), p.getValue());
             out.put("request_id", r.entry.id);
             out.put("order_matched", "true");
             out.put("rev", r.entry.rev);
+            if (r.entry.storageFailed) out.put("storage_failed", "true");
             String serial = deviceSerial();
             if (serial != null) out.put("terminal_serial", serial);
         } catch (JSONException ignored) {
@@ -317,7 +341,7 @@ final class StoneBridge {
                 + "return window.onStoneResult(" + payload + ")===true}catch(e){return false}})()";
         if (!(context instanceof Activity)) return;
         // Receber na página NÃO é guardar o pagamento: o resultado continua no livro (state result, em unresolved())
-        // até o app chamar ack(id), depois de gravar o pagamento ou a trava de conferência.
+        // até o app chamar ack(id, rev), depois de gravar o pagamento ou a trava de conferência.
         ((Activity) context).runOnUiThread(() -> webView.evaluateJavascript(script, null));
     }
 
