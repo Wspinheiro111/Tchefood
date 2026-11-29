@@ -54,11 +54,13 @@ export interface StoneChargeRow {
   cancel_reason: 'timeout' | 'operator' | null;
   cancel_requested_by: string | null;
   cancel_requested_at: string | null;
+  /** Hora (do banco) em que o pedido foi visto fechado depois do encerramento pedido; a espera de 120 s conta daqui. */
+  closed_at: string | null;
   created_at: string;
 }
 
 export type StoneChargePatch = Partial<Pick<StoneChargeRow,
-  'status' | 'external_order_id' | 'external_charge_id' | 'nsu' | 'authorization_code' | 'card_brand' | 'paid_amount_cents' | 'raw_status' | 'raw_status_detail'>>;
+  'status' | 'external_order_id' | 'external_charge_id' | 'nsu' | 'authorization_code' | 'card_brand' | 'paid_amount_cents' | 'raw_status' | 'raw_status_detail' | 'closed_at'>>;
 
 export type ChargeRefusal = 'claim_required' | 'terminal_inactive' | 'order_not_found' | 'order_closed' | 'invalid_staff' | 'not_found' | 'invalid_reason' | 'not_applicable'
   | 'balance_mismatch' | 'key_in_use' | 'claim_active';
@@ -478,7 +480,12 @@ async function applyOrder(ctx: ChargeContext, row: StoneChargeRow, order: Paymen
   const verdict = judgeOrder(row, order);
   if (verdict.kind === 'mismatch') return ctx.store.update(row, { ...verdict.patch, status: 'manual_review' });
   // "Cancelada" só depois de a maquininha largar o pedido: até lá o cliente ainda pode pagar e o pagamento vence.
-  if (verdict.status === 'cancelled' && row.cancel_requested_at && !settled(ctx, row)) return ctx.store.update(row, { ...verdict.patch, status: row.status === 'creating' ? 'pending' : row.status });
+  if (verdict.status === 'cancelled' && row.cancel_requested_at && !settled(ctx, row)) {
+    // A espera conta do primeiro momento em que o pedido foi visto fechado (o banco grava a hora).
+    const hold: StoneChargePatch = { ...verdict.patch, status: row.status === 'creating' ? 'pending' : row.status };
+    if (!row.closed_at) hold.closed_at = new Date(now(ctx)).toISOString();
+    return ctx.store.update(row, hold);
+  }
   // "Cancelada" sem pedido de encerramento lido: o banco só grava se ninguém registrou o encerramento nesse meio tempo
   // (senão a espera de 120 s seria pulada por uma leitura velha).
   const written = await ctx.store.update(row, { ...verdict.patch, status: verdict.status }, verdict.status === 'cancelled' && !row.cancel_requested_at ? { noCancelRequest: true } : undefined);
@@ -486,9 +493,10 @@ async function applyOrder(ctx: ChargeContext, row: StoneChargeRow, order: Paymen
   return written;
 }
 
+/** Esperou o bastante depois de o pedido ser visto fechado? Sem fechamento visto, não (o encerramento pedido não prova que fechou). */
 function settled(ctx: ChargeContext, row: StoneChargeRow): boolean {
-  const asked = Date.parse(row.cancel_requested_at ?? '');
-  return Number.isFinite(asked) && now(ctx) - asked >= CANCEL_SETTLE_MS;
+  const closed = Date.parse(row.closed_at ?? '');
+  return Number.isFinite(closed) && now(ctx) - closed >= CANCEL_SETTLE_MS;
 }
 
 export interface CancelInput {
@@ -535,8 +543,10 @@ export async function cancelCharge(ctx: ChargeContext, row: StoneChargeRow, inpu
   }
   try {
     await ctx.provider.cancelCharge(current.external_order_id!, { idempotencyKey: `${current.idempotency_key}-cancel` });
+    // O Pagar.me confirmou o fechamento: a espera da maquininha conta daqui (nova tentativa depois de falha também).
+    if (!current.closed_at) current = await ctx.store.update(current, { closed_at: new Date(now(ctx)).toISOString() });
   } catch {
-    // Não cancelável (já pago, em andamento) ou erro: a reconsulta abaixo diz o que vale.
+    // Não cancelável (já pago, em andamento) ou erro: a reconsulta abaixo diz o que vale. Fechamento incerto não conta espera.
   }
   return replyFor(await refreshCharge(ctx, current));
 }
@@ -588,7 +598,10 @@ export async function reconcileCharge(ctx: ChargeContext, input: ReconcileInput)
   const verdict = judgeOrder(row, order);
   // Só um fim prova: pendente, na maquininha ou incoerente continua em revisão.
   if (verdict.kind !== 'status' || verdict.status === 'pending' || verdict.status === 'at_terminal') return replyFor(row);
-  if (verdict.status === 'cancelled' && row.cancel_requested_at && !settled(ctx, row)) return replyFor(row);
+  if (verdict.status === 'cancelled' && row.cancel_requested_at && !settled(ctx, row)) {
+    if (!row.closed_at) await ctx.store.update(row, { closed_at: new Date(now(ctx)).toISOString() });
+    return replyFor(row);
+  }
   const patch: StoneChargePatch = { ...verdict.patch };
   if (row.external_order_id) delete patch.external_order_id;
   const result = await ctx.store.resolve(row, verdict.status, patch, {

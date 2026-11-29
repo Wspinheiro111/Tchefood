@@ -12,7 +12,7 @@ export interface SupabaseLike {
 }
 
 export const STONE_COLUMNS =
-  'id, tenant_id, idempotency_key, order_id, terminal_id, external_terminal_id, method, amount_cents, status, external_order_id, external_charge_id, nsu, authorization_code, card_brand, paid_amount_cents, raw_status, raw_status_detail, created_by, dispatched_at, cancel_reason, cancel_requested_by, cancel_requested_at, created_at';
+  'id, tenant_id, idempotency_key, order_id, terminal_id, external_terminal_id, method, amount_cents, status, external_order_id, external_charge_id, nsu, authorization_code, card_brand, paid_amount_cents, raw_status, raw_status_detail, created_by, dispatched_at, cancel_reason, cancel_requested_by, cancel_requested_at, closed_at, created_at';
 
 /** Estados de que uma cobrança não sai mais (o banco também recusa, gatilho tchefood_stone_charge_guard). */
 const FINAL_LIST = '(approved,rejected,cancelled,refunded)';

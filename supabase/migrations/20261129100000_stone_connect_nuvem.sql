@@ -68,6 +68,9 @@ CREATE TABLE IF NOT EXISTS stone_charges (
     cancel_reason VARCHAR(10) CHECK (cancel_reason IN ('timeout', 'operator')),
     cancel_requested_by UUID REFERENCES staff_users(id),
     cancel_requested_at TIMESTAMPTZ,
+    -- Hora (do banco) em que o pedido foi visto FECHADO no Pagar.me depois do encerramento pedido. A espera de ~1 minuto da
+    -- maquininha (que ainda aceita cartão) conta daqui, não do pedido de encerramento. Grava uma vez, só com encerramento pedido e pedido ligado.
+    closed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     CONSTRAINT stone_charges_cancel_pair_check CHECK ((cancel_reason IS NULL) = (cancel_requested_at IS NULL))
@@ -158,6 +161,13 @@ BEGIN
             OR NEW.cancel_requested_by IS DISTINCT FROM OLD.cancel_requested_by) THEN
         RAISE EXCEPTION 'TCHEFOOD_COBRANCA: o encerramento da cobrança Stone % já foi registrado.', OLD.idempotency_key USING ERRCODE = 'TF007';
     END IF;
+    -- O fechamento visto: grava uma vez (hora do banco), só com o encerramento pedido e o pedido ligado.
+    IF NEW.closed_at IS DISTINCT FROM OLD.closed_at THEN
+        IF OLD.closed_at IS NOT NULL OR NEW.closed_at IS NULL OR NEW.cancel_requested_at IS NULL OR NEW.external_order_id IS NULL THEN
+            RAISE EXCEPTION 'TCHEFOOD_COBRANCA: o fechamento da cobrança Stone % só se registra uma vez, com o encerramento pedido e o pedido ligado.', OLD.idempotency_key USING ERRCODE = 'TF007';
+        END IF;
+        NEW.closed_at := clock_timestamp();
+    END IF;
     -- Estados com pedido (na fila, na maquininha, aprovada, estornada) só existem com o pedido ligado.
     IF NEW.status IN ('pending', 'at_terminal', 'approved', 'refunded') AND NEW.external_order_id IS NULL THEN
         RAISE EXCEPTION 'TCHEFOOD_COBRANCA: cobrança Stone "%" sem pedido no Pagar.me.', NEW.status USING ERRCODE = 'TF007';
@@ -165,6 +175,10 @@ BEGIN
     -- "Cancelada" sem pedido só quando nenhum envio saiu daqui (com envio sem resposta o resultado é desconhecido).
     IF NEW.status = 'cancelled' AND NEW.external_order_id IS NULL AND NEW.dispatched_at IS NOT NULL AND NOT v_resolution THEN
         RAISE EXCEPTION 'TCHEFOOD_COBRANCA: cobrança Stone enviada e sem pedido conhecido não vira "cancelada" sem prova.' USING ERRCODE = 'TF007';
+    END IF;
+    -- Encerrada com pedido no Pagar.me: "cancelada" só depois de visto o fechamento (a espera conta dele).
+    IF NEW.status = 'cancelled' AND NEW.cancel_requested_at IS NOT NULL AND NEW.external_order_id IS NOT NULL AND NEW.closed_at IS NULL AND NOT v_resolution THEN
+        RAISE EXCEPTION 'TCHEFOOD_COBRANCA: cobrança Stone encerrada só vira "cancelada" depois de visto o fechamento do pedido.' USING ERRCODE = 'TF007';
     END IF;
     IF NEW.status = 'approved' AND (NULLIF(btrim(NEW.external_charge_id), '') IS NULL OR NULLIF(btrim(NEW.nsu), '') IS NULL
        OR NULLIF(btrim(NEW.authorization_code), '') IS NULL OR NULLIF(btrim(NEW.card_brand), '') IS NULL

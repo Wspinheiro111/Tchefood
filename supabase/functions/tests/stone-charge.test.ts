@@ -5,7 +5,7 @@ const UUID = 'f0f0f0f0-0000-4000-8000-000000000001';
 const base: StoneChargeRow = {
   id: UUID, tenant_id: UUID, idempotency_key: 'k1', order_id: UUID, terminal_id: UUID, external_terminal_id: 'STONE-01', method: 'CREDIT', amount_cents: 1000,
   status: 'creating', external_order_id: null, external_charge_id: null, nsu: null, authorization_code: null, card_brand: null, paid_amount_cents: null,
-  raw_status: null, raw_status_detail: null, created_by: UUID, dispatched_at: null, cancel_reason: null, cancel_requested_by: null, cancel_requested_at: null, created_at: '2026-11-29T00:00:00Z',
+  raw_status: null, raw_status_detail: null, created_by: UUID, dispatched_at: null, cancel_reason: null, cancel_requested_by: null, cancel_requested_at: null, closed_at: null, created_at: '2026-11-29T00:00:00Z',
 };
 
 describe('stone-charge: regras puras', () => {

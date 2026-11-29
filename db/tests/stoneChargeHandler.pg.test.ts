@@ -40,6 +40,7 @@ const SESSIONS: Record<string, Record<string, unknown>> = {
 const fake = {
   creates: [] as { externalReference: string; externalTerminalId: string; amountCents: number; method?: string }[],
   cancels: [] as string[],
+  cancelFails: false,
   closes: [] as string[],
   secrets: [] as string[],
   next: null as null | (() => Promise<PaymentTerminalChargeResult>),
@@ -79,7 +80,7 @@ function provider(secret: string): PaymentTerminalProvider {
       if (!o) throw new PaymentTerminalProviderError('not_found');
       return o;
     },
-    cancelCharge: async (id) => { fake.cancels.push(id); return { outcome: 'cancellation_pending', charge: fake.orders.get(id) ?? null }; },
+    cancelCharge: async (id) => { if (fake.cancelFails) throw new PaymentTerminalProviderError('unavailable', { outcomeUnknown: true }); fake.cancels.push(id); return { outcome: 'cancellation_pending', charge: fake.orders.get(id) ?? null }; },
     closeApprovedOrder: async (id) => { fake.closes.push(id); },
     findChargeByReference: async (ref) => fake.byReference.get(ref) ?? null,
   };
@@ -279,6 +280,35 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     const written = await store.update(stale, { status: 'cancelled', raw_status: 'canceled' }, { noCancelRequest: true });
     expect(written.status).toBe('pending');
     expect(row(c.k)).toMatch(/^pending\|/);
+  });
+
+  it('a espera conta do fechamento visto, não do pedido de encerramento: nova tentativa depois de falha não pula a espera (Codex #76 P1)', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const id = orderOf(c.k);
+    // 1ª tentativa de fechar falha (fechamento incerto): encerramento pedido, nada fechado.
+    fake.cancelFails = true;
+    await call('Bearer jwt-a', cancelBody(c, 1000));
+    fake.cancelFails = false;
+    expect(sql(`SELECT closed_at IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    // Muito depois do pedido de encerramento, a consulta vê o pedido fechado pela primeira vez: a espera começa AGORA e a
+    // cobrança NÃO vira cancelada na hora.
+    fake.offset = CANCEL_SETTLE_MS + 5000;
+    setOrder(id, { status: 'cancelled', rawStatus: 'canceled' });
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+    expect(sql(`SELECT closed_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    expect(row(c.k)).toMatch(/^pending\|/);
+    // O pagamento que aparecer dentro da espera ainda vence.
+    setOrder(id, approvedOver(c.k, 1000));
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'APPROVED' } });
+    fake.offset = 0;
+    // O banco recusa "cancelada" sem fechamento visto.
+    const d = setup(1000);
+    await call('Bearer jwt-a', d.create);
+    fake.cancelFails = true;
+    await call('Bearer jwt-a', cancelBody(d, 1000));
+    fake.cancelFails = false;
+    expect(() => sql(`BEGIN; SET LOCAL ROLE service_role; UPDATE stone_charges SET status = 'cancelled' WHERE idempotency_key = '${d.k}'; COMMIT;`)).toThrow(/fechamento/);
   });
 
   it('revisão manual: PIN errado não confere nada; PIN certo + o que a Stone prova libera', async () => {
