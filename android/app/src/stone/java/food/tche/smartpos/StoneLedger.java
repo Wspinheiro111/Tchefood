@@ -53,7 +53,7 @@ final class StoneLedger {
      */
     static final int MAX_CONFLICTS = 50;
     /** Limite das impressões digitais guardadas por cobrança (para reconhecer retransmissões depois da poda). */
-    static final int MAX_FINGERPRINTS = 200;
+    static final int MAX_FINGERPRINTS = 2000;
 
     /** Campos do retorno da Stone que o livro aceita; tudo o mais (PIN, CVV, PAN completo...) é descartado. */
     private static final java.util.Set<String> ALLOWED = new java.util.HashSet<>(java.util.Arrays.asList(
@@ -104,6 +104,8 @@ final class StoneLedger {
         int conflictsDropped;
         /** Impressões digitais (SHA-256) de todo retorno já recebido para esta cobrança: sobrevivem à poda do resultado cru. */
         final java.util.LinkedHashSet<String> fingerprints = new java.util.LinkedHashSet<>();
+        /** Resolução excepcional (gerente, depois de conferir com a adquirente): quando e por quê. O histórico de conflitos fica. */
+        String resolution = "";
     }
 
     /** Cópia imutável de uma cobrança, feita dentro da seção sincronizada do livro (P0-75-20). */
@@ -322,17 +324,48 @@ final class StoneLedger {
      * entre a leitura e o ack), o ack é recusado e a pendência volta a aparecer (P0-75-20).
      */
     synchronized boolean markDelivered(String id, long expectedRev) {
+        return transition(id, expectedRev, false, "");
+    }
+
+    /**
+     * Resolução excepcional de uma pendência cujo ack definitivo é recusado (retornos conflitantes que passaram do limite do
+     * livro): só depois de o gerente conferir o desfecho com a adquirente (a autorização do gerente é do app, que chama isto
+     * ao liberar a trava). Encerra a pendência SEM apagar o histórico: os retornos guardados, o contador de descartados e a
+     * nota da resolução permanecem no livro (P1-75-27).
+     */
+    synchronized boolean markResolved(String id, long expectedRev, String note) {
+        String clean = note == null ? "" : note.replaceAll("[\\r\\n&=]", " ").trim();
+        if (clean.length() > 200) clean = clean.substring(0, 200);
+        if (clean.isEmpty()) return false; // sem motivo não há resolução
+        return transition(id, expectedRev, true, clean);
+    }
+
+    /**
+     * A mudança de estado do ack é TRANSACIONAL: se a gravação falha, o estado e a versão voltam ao que estavam (a pendência
+     * continua consultável com a sua evidência, P1-75-33) e o ack é recusado.
+     */
+    private boolean transition(String id, long expectedRev, boolean forced, String note) {
         List<Entry> all = load();
         Entry e = find(all, id);
         if (e == null) return false;
         if (e.rev != expectedRev) return false;
-        // Evidência que não coube no livro: o ack definitivo não vale, a pendência continua visível para o gerente.
-        if (CONFLICT.equals(e.state) && e.conflictsDropped > 0) return false;
+        // Evidência que não coube no livro: o ack comum não vale; só a resolução excepcional encerra.
+        if (!forced && CONFLICT.equals(e.state) && e.conflictsDropped > 0) return false;
+        String oldState = e.state;
+        String oldResolution = e.resolution;
+        boolean hadUnsaved = unsavedCache != null;
         if (RESULT.equals(e.state) || UNMATCHED.equals(e.state) || CONFLICT.equals(e.state)) e.state = DELIVERED;
         else if (LOST.equals(e.state)) e.state = LOST_ACKED; // ainda não chegou resposta: o retorno tardio não pode ser descartado
         else return true; // já entregue/conferido: nada a mudar
+        if (forced) e.resolution = note;
         e.rev++;
-        return save(all);
+        if (save(all)) return true;
+        e.rev--;
+        e.state = oldState;
+        e.resolution = oldResolution;
+        // A memória volta a ser igual ao disco: só continua "não gravado" o que já estava assim antes.
+        unsavedCache = hadUnsaved ? all : null;
+        return false;
     }
 
     /** O que ainda não foi entregue a uma cobrança: resultado sem dono, resultado não recebido, cobrança sem retorno, conflito. Cópias imutáveis. */
@@ -366,7 +399,7 @@ final class StoneLedger {
             byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(sb.toString().getBytes("UTF-8"));
             StringBuilder hex = new StringBuilder();
             for (byte b : d) hex.append(String.format("%02x", b));
-            return hex.toString();
+            return hex.substring(0, 16); // 64 bits bastam para reconhecer retransmissão (nunca decide dinheiro sozinho)
         } catch (java.security.NoSuchAlgorithmException | UnsupportedEncodingException e) {
             throw new IllegalStateException(e);
         }
@@ -449,6 +482,7 @@ final class StoneLedger {
                     case "items": e.itemIds = v; break;
                     case "opened": e.opened = "1".equals(v); break;
                     case "rev": e.rev = Math.max(1, parseLong(v)); break;
+                    case "kres": e.resolution = v; break;
                     case "kdrop": e.conflictsDropped = (int) Math.max(0, parseLong(v)); break;
                     case "fps": for (String f : v.split(",")) if (!f.isEmpty()) e.fingerprints.add(f); break;
                     default:
@@ -482,6 +516,7 @@ final class StoneLedger {
             put(sb, "opened", e.opened ? "1" : "0");
             put(sb, "rev", Long.toString(e.rev));
             if (e.conflictsDropped > 0) put(sb, "kdrop", Integer.toString(e.conflictsDropped));
+            if (!e.resolution.isEmpty()) put(sb, "kres", e.resolution);
             if (!e.fingerprints.isEmpty()) put(sb, "fps", String.join(",", e.fingerprints));
             for (Map.Entry<String, String> r : e.result.entrySet()) put(sb, "r." + r.getKey(), r.getValue() == null ? "" : r.getValue());
             for (int n = 0; n < e.conflicts.size(); n++) {

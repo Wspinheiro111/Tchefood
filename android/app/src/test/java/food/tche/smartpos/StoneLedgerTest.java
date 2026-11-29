@@ -580,4 +580,60 @@ public class StoneLedgerTest {
         assertNull(bad.get(), bad.get());
         assertEquals(4, ledger.get("A").conflicts.size());
     }
+
+    /** P1-75-33: ack cuja gravação falha não esconde a pendência: o estado e a versão voltam, nem em memória nem no disco some. */
+    @Test
+    public void ackWhoseWriteFailsKeepsThePendingVisibleAndRetryable() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "first"), 2);
+        long rev = ledger.get("A").rev;
+        store.failWrites = true;
+        assertFalse(ledger.markDelivered("A", rev));
+        assertEquals(1, ledger.unresolved(3, STALE).size());
+        assertEquals(rev, ledger.get("A").rev);
+        assertFalse(ledger.hasUnsavedData());
+        assertEquals(1, new StoneLedger(store).unresolved(4, STALE).size());
+        store.failWrites = false;
+        assertTrue(ledger.markDelivered("A", rev));
+        assertEquals(0, ledger.unresolved(5, STALE).size());
+    }
+
+    /** P1-75-27: depois do limite o ack comum é recusado, mas o gerente encerra com nota e o histórico fica. */
+    @Test
+    public void managerResolutionEndsAnOverflowedConflictKeepingTheHistory() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "first"), 2);
+        int total = StoneLedger.MAX_CONFLICTS + 3;
+        for (int i = 1; i <= total; i++) ledger.receive(ret(a.orderId, "c" + i), 2 + i);
+        long rev = ledger.get("A").rev;
+        assertFalse(ledger.markDelivered("A", rev));
+        assertFalse(ledger.markResolved("A", rev, ""));
+        assertFalse(ledger.markResolved("A", rev + 1, "conferido"));
+        store.failWrites = true;
+        assertFalse(ledger.markResolved("A", rev, "conferido no extrato"));
+        assertEquals(1, ledger.unresolved(1000, STALE).size());
+        store.failWrites = false;
+        assertTrue(ledger.markResolved("A", rev, "conferido no extrato da adquirente"));
+        assertEquals(0, ledger.unresolved(1001, STALE).size());
+        StoneLedger reopened = new StoneLedger(store);
+        StoneLedger.Entry kept = reopened.get("A");
+        assertEquals(StoneLedger.MAX_CONFLICTS, kept.conflicts.size());
+        assertEquals(3, kept.conflictsDropped);
+        assertEquals("conferido no extrato da adquirente", kept.resolution);
+        assertEquals(0, reopened.unresolved(1002, STALE).size());
+    }
+
+    /** P2-75-32: mais de 250 retornos distintos, reinício e retransmissão de um que saiu da lista: continua duplicata. */
+    @Test
+    public void retransmissionOfAReturnPrunedFromTheListIsStillADuplicateAfterManyReturnsAndARestart() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "first"), 2);
+        for (int i = 1; i <= 260; i++) ledger.receive(ret(a.orderId, "c" + i), 2 + i);
+        int dropped = ledger.get("A").conflictsDropped;
+        assertEquals(260 - StoneLedger.MAX_CONFLICTS, dropped);
+        StoneLedger reopened = new StoneLedger(store);
+        assertEquals(StoneLedger.Match.DUPLICATE, reopened.receive(ret(a.orderId, "c5"), 400).match);
+        assertEquals(StoneLedger.Match.DUPLICATE, reopened.receive(ret(a.orderId, "c205"), 401).match);
+        assertEquals(dropped, reopened.get("A").conflictsDropped);
+    }
 }

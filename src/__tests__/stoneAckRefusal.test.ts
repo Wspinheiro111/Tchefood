@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { setReviewHold, clearReviewHold } from '../lib/payments/reviewHolds';
 import { acknowledgeStoneChargeChecked, stonePaymentMatches, StonePosDriver, stoneEvidence, type ChargeRequest, type StoneUnresolvedItem } from '../lib/payments/drivers';
 import type { StoneDeepLinkRaw } from '../lib/payments/terminalGuard';
 
@@ -62,6 +63,24 @@ describe('P0-75-31: ack recusado por retorno conflitante não libera a cobrança
     expect((await acknowledgeStoneChargeChecked(c.id, async () => false)).outcome).toBe('not_durable');
   });
 
+  it('ack recusado e o item sumiu da lista (outra rotina o retirou): refused, nunca acked (P0-75-31)', async () => {
+    const c = await charged();
+    c.setAck(() => false);
+    c.setLedger([]);
+    const r = await acknowledgeStoneChargeChecked(c.id, async () => true);
+    expect(r.outcome).toBe('refused');
+    expect(r.evidence).toMatchObject({ ledger_item: 'absent' });
+  });
+
+  it('ack recusado e a ponte sumiu: refused (no_bridge)', async () => {
+    const c = await charged();
+    c.setAck(() => false);
+    (g.window!.StoneBridge as Record<string, unknown>).unresolved = undefined;
+    const r = await acknowledgeStoneChargeChecked(c.id, async () => true);
+    expect(r.outcome).toBe('refused');
+    expect(r.evidence).toMatchObject({ ledger_read: 'no_bridge' });
+  });
+
   it('cobrança que não veio da Stone: not_stone', async () => {
     expect((await acknowledgeStoneChargeChecked('nao-existe', async () => true)).outcome).toBe('not_stone');
   });
@@ -85,4 +104,19 @@ describe('P1-75-25: a recuperação confere comanda, adquirente e maquininha', (
   it('outra maquininha não confere', () => expect(stonePaymentMatches(item, { ...pay, terminal_serial: 'S2' })).toBe(false));
   it('pagamento sem serial não confere', () => expect(stonePaymentMatches(item, { ...pay, terminal_serial: null })).toBe(false));
   it('conflitos descartados nunca conferem', () => expect(stonePaymentMatches({ ...item, conflicts_dropped: 1 }, pay)).toBe(false));
+});
+
+describe('P1-75-27: liberar a trava com retornos descartados encerra a pendência na ponte', () => {
+  it('chama resolve da ponte com a versão e uma nota; trava sem descartados não chama', () => {
+    const calls: string[] = [];
+    g.window = { StoneBridge: { unresolved: () => JSON.stringify([{ id: 'r9', request_id: 'r9', state: 'conflict', rev: 4, idempotency_key: 'KD', conflicts_dropped: 3 }]), resolve: (id: string, rev: string, note: string) => { calls.push(`${id}@${rev}:${note}`); return true; } } };
+    const base = { order_id: 'o-d', amount: 1, reason: 'x', code: 'STONE_RECOVERED_CONFLICT', method: 'CREDIT' as const, acquirer: 'STONE' as const, terminal_id: null, terminal_serial: null, idempotency_key: 'KD', item_ids: [] };
+    setReviewHold({ ...base, evidence: { conflitos_descartados: '3' } });
+    clearReviewHold('o-d', 'KD');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatch(/^r9@4:Gerente liberou a trava/);
+    setReviewHold({ ...base, idempotency_key: 'KE', evidence: { atk: '1' } });
+    clearReviewHold('o-d', 'KE');
+    expect(calls).toHaveLength(1);
+  });
 });

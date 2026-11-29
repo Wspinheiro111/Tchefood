@@ -2,7 +2,7 @@ import { awaitPersisted, useTcheStore } from '../store/useTcheStore';
 import type { PaymentMethod } from '../types';
 import { round2, toCents } from './money';
 import { uuid } from './ids';
-import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, useTerminalBus, type Chassis, type ChargeRequest } from './payments/drivers';
+import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, stoneAckProceeds, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, useTerminalBus, type Chassis, type ChargeRequest } from './payments/drivers';
 import { getReviewHold, setReviewHold, holdAcquirer } from './payments/reviewHolds';
 import { requirePaymentClaim } from './payments/paymentClaim';
 import { startPaymentClaim, type ClaimHandle } from './payments/claimFlow';
@@ -111,7 +111,7 @@ export async function chargePickupOrder(params: {
       st.registerPayment({ orderId: order.id, amount, method: params.method, status: 'DECLINED', terminal_id: result.terminal_id, acquirer: result.acquirer, acquirer_cnpj: null, card_brand: null, nsu: null, authorization_code: null, terminal_serial: result.terminal_serial, idempotency_key, item_ids: [], charge_request_id: req.request_id });
       // Nada cobrado: a reserva sai (com novas tentativas; se não der, fica pendente e aparece para o gerente).
       const declinedAck = await acknowledgeStoneChargeChecked(req.request_id, awaitPersisted);
-      if (declinedAck.outcome === 'refused') {
+      if (!stoneAckProceeds(declinedAck.outcome)) {
         // Outro retorno da Stone depois da recusa: a reserva NÃO sai; confere (P0-75-31).
         claim.settle();
         setReviewHold({
@@ -140,7 +140,7 @@ export async function chargePickupOrder(params: {
       return { status: 'MANUAL_REVIEW', reason: r.error };
     }
     const approvedAck = await acknowledgeStoneChargeChecked(req.request_id, awaitPersisted);
-    if (approvedAck.outcome === 'refused') {
+    if (!stoneAckProceeds(approvedAck.outcome)) {
       setReviewHold({
         order_id: order.id, amount, reason: STONE_RESULT_CHANGED_MESSAGE, code: STONE_RESULT_CHANGED, method: params.method,
         acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial, idempotency_key,

@@ -1,14 +1,23 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Sem IndexedDB neste ambiente: o desfecho "gravado no aparelho" é simulado (a falha de gravação tem teste próprio).
+const persisted = { ok: true };
+vi.mock('../store/useTcheStore', async (orig) => ({
+  ...(await orig<typeof import('../store/useTcheStore')>()),
+  awaitPersisted: async () => persisted.ok,
+}));
+
 import { useTcheStore, type PickupLine } from '../store/useTcheStore';
 import { chargePickupOrder } from '../lib/pickupCharge';
 import { clearReviewHold, getReviewHold } from '../lib/payments/reviewHolds';
+import { recoverStoneUnresolved } from '../lib/payments/drivers';
 
 // P0-75-31 / P2-75-09: a venda de retirada (senha) com a Stone não libera a cobrança quando o ack é recusado por conflito.
 const st = () => useTcheStore.getState();
 const g = globalThis as unknown as { window?: Record<string, unknown> };
 const line = (code: string): PickupLine => ({ product_id: st().products.find((p) => p.code === code)!.id, quantity: 1, modifiers: [], meat_doneness: null, half_product_ids: [], quick_tags: [], free_notes: '' });
 
-function bridge(kind: 'approved' | 'declined', ackOk: boolean) {
+function bridge(kind: 'approved' | 'declined', ackOk: boolean, ledger?: () => unknown[]) {
   const acks: string[] = [];
   let rid = '';
   let amountCents = 0;
@@ -25,13 +34,13 @@ function bridge(kind: 'approved' | 'declined', ackOk: boolean) {
         }, 0);
       },
       ack: (id: string, rev: string) => { acks.push(`${id}@${rev}`); return ackOk; },
-      unresolved: () => JSON.stringify(ackOk ? [] : [{ id: rid, request_id: rid, state: 'conflict', rev: 2, conflicts: [{ atk: 'OUTRO', amount: '1' }] }]),
+      unresolved: () => ledger ? JSON.stringify(ledger()) : JSON.stringify(ackOk ? [] : [{ id: rid, request_id: rid, state: 'conflict', rev: 2, conflicts: [{ atk: 'OUTRO', amount: '1' }] }]),
     },
   };
   return acks;
 }
 
-beforeEach(() => { st().resetDemo(); expect(st().login('4444').ok).toBe(true); });
+beforeEach(() => { persisted.ok = true; st().resetDemo(); expect(st().login('4444').ok).toBe(true); });
 afterEach(() => { delete g.window; });
 
 async function newOrder() {
@@ -75,5 +84,60 @@ describe('retirada: ack da Stone recusado', () => {
     const r = await chargePickupOrder({ orderId: o.id, method: 'CREDIT', chassis: 'STONE', kitchenPreview: false });
     expect(r.status).toBe('DECLINED');
     expect(getReviewHold(o.id)).toBeNull();
+  });
+
+  // P0-75-31 residual: item ausente da lista NÃO prova o ack (a recuperação periódica pode tê-lo retirado de uma versão nova).
+  it('ack recusado e o item já não está na lista (retirado pela recuperação): NÃO libera, trava a conta', async () => {
+    const o = await newOrder();
+    bridge('declined', false, () => []);
+    const r = await chargePickupOrder({ orderId: o.id, method: 'CREDIT', chassis: 'STONE', kitchenPreview: false });
+    expect(r.status).toBe('MANUAL_REVIEW');
+    expect(getReviewHold(o.id)?.code).toBe('STONE_RESULT_CHANGED');
+    clearReviewHold(o.id);
+  });
+
+  it('ack recusado e a ponte sumiu: NÃO libera, trava a conta', async () => {
+    const o = await newOrder();
+    bridge('approved', false);
+    (g.window!.StoneBridge as Record<string, unknown>).unresolved = undefined;
+    const r = await chargePickupOrder({ orderId: o.id, method: 'CREDIT', chassis: 'STONE', kitchenPreview: false });
+    expect(r.status).toBe('MANUAL_REVIEW');
+    expect(getReviewHold(o.id)?.evidence).toMatchObject({ ledger_read: 'no_bridge' });
+    clearReviewHold(o.id);
+  });
+
+  it('desfecho que não ficou gravado no aparelho: recusa NÃO libera a reserva', async () => {
+    const o = await newOrder();
+    bridge('declined', true);
+    persisted.ok = false;
+    const r = await chargePickupOrder({ orderId: o.id, method: 'CREDIT', chassis: 'STONE', kitchenPreview: false });
+    expect(r.status).toBe('MANUAL_REVIEW');
+    expect(getReviewHold(o.id)?.code).toBe('STONE_RESULT_CHANGED');
+    clearReviewHold(o.id);
+  });
+
+  it('a recuperação periódica não disputa a cobrança que a tela está finalizando', async () => {
+    const o = await newOrder();
+    let rev2Acked = 0;
+    let rid = '';
+    bridge('declined', true);
+    const b = g.window!.StoneBridge as Record<string, (...a: unknown[]) => unknown>;
+    const basePay = b.pay!;
+    b.pay = (json: unknown) => { rid = (JSON.parse(String(json)) as { request_id: string }).request_id; basePay(json); };
+    b.ack = (id: unknown, rev: unknown) => { void id; void rev; return false; };
+    b.unresolved = () => JSON.stringify([{ id: rid, request_id: rid, state: 'conflict', rev: 3, order_ref: o.id, idempotency_key: 'K', transaction_type: 'credit', amount_cents: 100, conflicts: [{ atk: 'X' }] }]);
+    const holds: unknown[] = [];
+    const racing = (async () => {
+      // Enquanto a tela finaliza (depois da entrega do resultado), a recuperação roda.
+      await new Promise((r) => setTimeout(r, 5));
+      await recoverStoneUnresolved({ hold: (h) => holds.push(h), durable: async () => true, findPayment: () => null });
+      rev2Acked++;
+    })();
+    const r = await chargePickupOrder({ orderId: o.id, method: 'CREDIT', chassis: 'STONE', kitchenPreview: false });
+    await racing;
+    expect(rev2Acked).toBe(1);
+    expect(holds).toHaveLength(0); // a recuperação não criou trava nem deu ack enquanto a tela finalizava
+    expect(r.status).toBe('MANUAL_REVIEW'); // e a tela, com o ack recusado, também não liberou
+    clearReviewHold(o.id);
   });
 });

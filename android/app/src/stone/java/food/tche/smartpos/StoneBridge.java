@@ -220,6 +220,19 @@ final class StoneBridge {
         }
     }
 
+    /**
+     * Resolução excepcional (gerente): encerra uma pendência cujo ack comum é recusado (retornos conflitantes além do limite do
+     * livro), com a nota da conferência. O histórico de conflitos fica no livro. Só o app chama, ao liberar a trava com o PIN.
+     */
+    @JavascriptInterface
+    public boolean resolve(String id, String rev, String note) {
+        try {
+            return ledger.markResolved(id, Long.parseLong(rev.trim()), note);
+        } catch (NumberFormatException | NullPointerException e) {
+            return false;
+        }
+    }
+
     private JSONObject entryJson(StoneLedger.Snapshot e) {
         JSONObject o = new JSONObject();
         try {

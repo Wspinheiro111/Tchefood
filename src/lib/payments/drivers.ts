@@ -24,7 +24,7 @@ import {
 } from './terminalGuard';
 import { UniversalEscPosBuilder } from '../../services/printer/escposBuilder';
 import { MercadoPagoPointDriver } from './mercadoPagoPointDriver';
-import { reviewHoldsUnsaved, type ReviewHold } from './reviewHolds';
+import { onReviewHoldCleared, reviewHoldsUnsaved, type ReviewHold } from './reviewHolds';
 
 type ReviewHoldInput = Omit<ReviewHold, 'created_at'>;
 
@@ -302,6 +302,8 @@ interface StoneBridge {
   ack?: (id: string, rev: string) => boolean;
   /** Esta operação (request_id ou chave financeira) já esteve no livro? Só false prova que nunca foi iniciada. */
   known?: (requestId: string, idempotencyKey: string) => boolean;
+  /** Resolução excepcional (gerente) de pendência com conflitos além do limite do livro; o histórico fica. */
+  resolve?: (id: string, rev: string, note: string) => boolean;
 }
 
 /** Sem retorno da Stone depois disso, a cobrança vira revisão manual (a ponte também a marca como perdida). */
@@ -322,6 +324,16 @@ const stoneInFlight = new Map<string, (r: StoneDeepLinkRaw) => void>();
 const stoneKeys = new Map<string, string>();
 /** request_id -> versão (rev) do resultado entregue à tela, para o ack condicional. */
 const stoneRevs = new Map<string, string>();
+/**
+ * request_id -> hora em que o resultado foi entregue à tela. Enquanto a tela finaliza a cobrança (grava o pagamento e dá o
+ * ack), a recuperação periódica NÃO disputa a pendência: ela só olha depois do prazo (tela travada ou fechada). P0-75-31.
+ */
+const stoneFinalizing = new Map<string, number>();
+export const STONE_FINALIZING_MS = 60_000;
+const finalizingNow = (id: string, nowMs = Date.now()) => {
+  const at = stoneFinalizing.get(id);
+  return at !== undefined && nowMs - at < STONE_FINALIZING_MS;
+};
 
 function installStoneCallback(): void {
   const w = window as unknown as { onStoneResult?: (r: StoneDeepLinkRaw) => boolean };
@@ -333,6 +345,7 @@ function installStoneCallback(): void {
     if (!id || !resolve) return false;
     // Versão do resultado que a tela recebeu: o ack só vale para ela (um retorno tardio muda a versão).
     if (r.rev !== undefined && r.rev !== null) stoneRevs.set(id, String(r.rev));
+    stoneFinalizing.set(id, Date.now());
     stoneInFlight.delete(id);
     resolve(r);
     return true;
@@ -394,6 +407,30 @@ export function ackStoneUnresolved(id: string, rev: string | number): boolean {
 }
 
 /**
+ * Retornos conflitantes que passaram do limite do livro: o ack comum é recusado para sempre. Quando o gerente libera a
+ * trava (PIN e conferência com a adquirente feitos pela tela que a libera), a ponte encerra a pendência por uma resolução
+ * excepcional com nota, SEM apagar o histórico (P1-75-27). Sem isso a recuperação reapresentaria a trava depois de liberada.
+ */
+export function resolveStoneDroppedConflict(hold: { idempotency_key?: string | null; code?: string; order_id: string }): boolean {
+  const key = hold.idempotency_key ?? '';
+  if (!key) return false;
+  const bridge = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
+  if (!bridge?.resolve) return false;
+  const read = readStoneUnresolved();
+  const item = read.items.find((i) => i.idempotency_key === key && Number(i.conflicts_dropped ?? 0) > 0);
+  if (!item) return false;
+  try {
+    return bridge.resolve(item.id, String(item.rev ?? ''), `Gerente liberou a trava ${hold.code ?? ''} da comanda ${hold.order_id} depois de conferir com a adquirente`) === true;
+  } catch {
+    return false;
+  }
+}
+
+onReviewHoldCleared((h) => {
+  if (h.acquirer === 'STONE' && Number(h.evidence?.conflitos_descartados ?? 0) > 0) resolveStoneDroppedConflict(h);
+});
+
+/**
  * A cobrança `requestId` teve o desfecho gravado no app: a ponte pode tirá-la da lista de pendências. Só com a versão
  * do resultado que a tela recebeu; sem ela (timeout, falha) o ack espera a recuperação, que lê a versão atual.
  * `afterHold`: o desfecho é uma trava de conferência, que só conta se ficou gravada no aparelho (não só na memória).
@@ -404,7 +441,10 @@ export function acknowledgeStoneCharge(requestId: string, opts: { afterHold?: bo
   if (opts.afterHold && reviewHoldsUnsaved()) return false;
   try {
     const ok = ackStoneUnresolved(requestId, rev);
-    if (ok) stoneRevs.delete(requestId);
+    if (ok) {
+      stoneRevs.delete(requestId);
+      stoneFinalizing.delete(requestId);
+    }
     return ok;
   } catch {
     // Sem ack a cobrança continua pendente na ponte e reaparece na recuperação: seguro.
@@ -422,40 +462,42 @@ export async function acknowledgeStoneChargeDurably(requestId: string, durable: 
 }
 
 /**
- * Como terminou o ack de um desfecho da Stone:
- * - acked: a ponte tirou o resultado da lista (versão conferida).
- * - not_stone: a cobrança não veio do livro da Stone (sem versão guardada): nada a conferir aqui.
- * - not_durable: o desfecho ainda não está gravado no aparelho; a ponte o mantém e a recuperação confere. O resultado em si
- *   não mudou: quem chamou segue como antes.
- * - refused: a ponte recusou o ack porque o resultado MUDOU (retorno conflitante ou versão nova) ou não foi possível saber.
- *   O desfecho que a tela recebeu não vale mais sozinho: a reserva NÃO sai e a conta vai para conferência (P0-75-31).
+ * Como terminou o ack de um desfecho da Stone. SÓ `acked` (a ponte confirmou a versão exata que a tela recebeu) e
+ * `not_stone` (a cobrança não veio do livro da Stone) deixam a cobrança seguir. Qualquer outra coisa mantém a reserva e
+ * leva a conta para conferência (P0-75-31): a ausência do item em unresolved() NUNCA prova o ack (a recuperação periódica
+ * ou outra tela pode tê-lo retirado depois de uma versão mais nova), e uma ponte que sumiu também não prova nada.
+ * - not_durable: o desfecho não ficou gravado no aparelho; o ack nem foi tentado.
+ * - refused: a gravação ficou, mas a ponte não confirmou esta versão (retorno conflitante, versão nova, falha ao gravar).
  */
 export type StoneAckOutcome = 'acked' | 'not_stone' | 'not_durable' | 'refused';
 
 export const STONE_RESULT_CHANGED = 'STONE_RESULT_CHANGED';
-export const STONE_RESULT_CHANGED_MESSAGE = 'A Stone enviou outro retorno para esta cobrança depois do primeiro. Não cobre de novo e não libere o saldo: confira o comprovante e o extrato da maquininha.';
+export const STONE_RESULT_CHANGED_MESSAGE = 'A Stone enviou outro retorno para esta cobrança, ou a confirmação do desfecho não ficou gravada. Não cobre de novo e não libere o saldo: confira o comprovante e o extrato da maquininha.';
+
+/** O que a tela pode seguir fazendo depois do ack: só quando a ponte confirmou a versão ou a cobrança não é da Stone. */
+export const stoneAckProceeds = (o: StoneAckOutcome): boolean => o === 'acked' || o === 'not_stone';
+
+function stoneLedgerEvidence(requestId: string): Record<string, string> {
+  const read = readStoneUnresolved();
+  if (read.status !== 'ok') return { ledger_read: read.status };
+  const item = read.items.find((i) => i.id === requestId || i.request_id === requestId);
+  return item ? stoneEvidence(item) : { ledger_item: 'absent' };
+}
 
 export async function acknowledgeStoneChargeChecked(
   requestId: string,
   durable: () => Promise<boolean>,
 ): Promise<{ outcome: StoneAckOutcome; evidence?: Record<string, string> }> {
-  const rev = stoneRevs.get(requestId);
-  if (rev === undefined) return { outcome: 'not_stone' };
+  if (!stoneRevs.has(requestId)) return { outcome: 'not_stone' };
   let saved = false;
   try {
     saved = await durable();
   } catch {
     saved = false;
   }
-  if (saved && acknowledgeStoneCharge(requestId)) return { outcome: 'acked' };
-  // Não confirmou: o resultado mudou debaixo da tela? Lê o que a ponte guarda agora.
-  const read = readStoneUnresolved();
-  const item = read.items.find((i) => i.id === requestId || i.request_id === requestId);
-  if (read.status === 'error') return { outcome: 'refused', evidence: { ledger_read: 'error' } };
-  if (item && (item.state === 'conflict' || String(item.rev ?? '') !== rev || (item.conflicts ?? []).length > 0)) {
-    return { outcome: 'refused', evidence: stoneEvidence(item) };
-  }
-  return { outcome: saved && !item ? 'acked' : 'not_durable' };
+  if (!saved) return { outcome: 'not_durable', evidence: stoneLedgerEvidence(requestId) };
+  if (acknowledgeStoneCharge(requestId)) return { outcome: 'acked' };
+  return { outcome: 'refused', evidence: stoneLedgerEvidence(requestId) };
 }
 
 const EVIDENCE_KEYS = ['atk', 'itk', 'nsu', 'authorization_code', 'brand', 'amount', 'code', 'success', 'reason', 'response_code', 'type', 'installment_count', 'authorization_date_time', 'entry_mode'] as const;
@@ -552,6 +594,7 @@ export async function recoverStoneUnresolved(
       const requestId = item.request_id ?? '';
       const orderRef = item.order_ref ?? '';
       if (requestId && stoneInFlight.has(requestId)) continue; // a tela ainda espera: não é pendência
+      if (requestId && finalizingNow(requestId)) continue; // a tela está finalizando: a recuperação não disputa o ack (P0-75-31)
       const key = item.idempotency_key ?? '';
       const type = (item.transaction_type ?? '').toLowerCase();
       if (!requestId || !orderRef || !key || !item.amount_cents || !['credit', 'debit', 'pix'].includes(type)) {

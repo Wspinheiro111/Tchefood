@@ -3,7 +3,7 @@ import { ArrowLeft, Banknote, CheckCircle2, CreditCard, Divide, ListChecks, QrCo
 import { awaitPersisted, NFCE_ALREADY_ISSUED, useTcheStore } from '../store/useTcheStore';
 import type { ActionResult, OperationMode, Payment } from '../types';
 import { computeEqualShare, computeItemsShare, formatBRL, round2, toCents } from '../lib/money';
-import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
+import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, stoneAckProceeds, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
 import { cardReceiptLines, conferenceLines } from '../lib/receipts';
 import { uuid } from '../lib/ids';
 import { getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
@@ -310,7 +310,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
           });
         }
         const declinedAck = await acknowledgeStoneChargeChecked(req.request_id, awaitPersisted); // a recusa já está gravada no aparelho
-        if (declinedAck.outcome === 'refused') {
+        if (!stoneAckProceeds(declinedAck.outcome)) {
           // A Stone mandou outro retorno depois da recusa: a recusa não vale sozinha. A reserva NÃO sai; confere (P0-75-31).
           void (setReviewHold({
             order_id: orderId, amount, reason: STONE_RESULT_CHANGED_MESSAGE, code: STONE_RESULT_CHANGED, method,
@@ -358,7 +358,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         return;
       }
       const approvedAck = await acknowledgeStoneChargeChecked(req.request_id, awaitPersisted); // o pagamento já está gravado no aparelho (senão a recuperação confere e confirma)
-      if (approvedAck.outcome === 'refused') {
+      if (!stoneAckProceeds(approvedAck.outcome)) {
         // Retorno conflitante depois da aprovação: trava a conta para conferência (P0-75-31).
         void (setReviewHold({
           order_id: orderId, amount, reason: STONE_RESULT_CHANGED_MESSAGE, code: STONE_RESULT_CHANGED, method,
