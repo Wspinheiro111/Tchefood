@@ -1,16 +1,17 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { StonePosDriver, type ChargeRequest } from '../lib/payments/drivers';
-import { classifyStoneDeepLink, type StoneDeepLinkRaw } from '../lib/payments/terminalGuard';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ackStoneUnresolved, listStoneUnresolved, STONE_RESULT_TIMEOUT_MS, StonePosDriver, type ChargeRequest } from '../lib/payments/drivers';
+import { classifyStoneDeepLink, type StoneDeepLinkRaw, type StoneExpected } from '../lib/payments/terminalGuard';
 
 const g = globalThis as unknown as { window?: Record<string, unknown> };
-afterEach(() => { delete g.window; });
+afterEach(() => { delete g.window; vi.useRealTimers(); });
 
-// Retorno de sucesso no formato da doc da Stone (débito de R$ 1,00).
+// Retorno de sucesso no formato da doc da Stone (débito de R$ 1,00), já casado pela ponte com a cobrança r1.
 const ok: StoneDeepLinkRaw = {
-  code: '0', amount: '100', atk: '37820073187607', itk: 'PB0419AL60480-1.17.7-2278-0003', authorization_code: '187607',
-  brand: 'MASTERCARD', installment_count: '0', pan: '627303****2166', type: 'Débito', entry_mode: 'ICC', terminal_serial: 'S1',
+  request_id: 'r1', order_matched: 'true', code: '0', success: 'true', amount: '100', atk: '37820073187607', itk: 'PB0419AL60480-1.17.7-2278-0003',
+  authorization_code: '187607', brand: 'MASTERCARD', installment_count: '0', pan: '627303****2166', type: 'debit', entry_mode: 'ICC', terminal_serial: 'S1',
 };
-const expected = { amount_cents: 100 };
+const expected: StoneExpected = { request_id: 'r1', amount_cents: 100, method: 'debit' };
+const withNsu = { ...ok, nsu: '123456' };
 
 describe('classifyStoneDeepLink', () => {
   it('sem campo nsu explícito, aprovação vai para revisão manual (ATK não vale como NSU por padrão)', () => {
@@ -22,7 +23,7 @@ describe('classifyStoneDeepLink', () => {
   });
 
   it('um campo nsu explícito vale sempre', () => {
-    expect(classifyStoneDeepLink({ ...ok, nsu: '123456' }, expected)).toMatchObject({ status: 'APPROVED', nsu: '123456' });
+    expect(classifyStoneDeepLink(withNsu, expected)).toMatchObject({ status: 'APPROVED', nsu: '123456' });
   });
 
   it('exige autorização, valor igual e serial', () => {
@@ -34,26 +35,69 @@ describe('classifyStoneDeepLink', () => {
     expect(classifyStoneDeepLink({ ...ok, terminal_serial: '' }, { ...expected, registered_serial: 'CAD-9' }, p)).toMatchObject({ status: 'APPROVED', terminal_serial: 'CAD-9' });
   });
 
-  it('só a recusa explícita (-6 / 1016) é recusa; o resto é revisão manual', () => {
-    expect(classifyStoneDeepLink({ success: 'false', reason: '1016', response_code: '-6', code: '-6', message: 'Não autorizada' }, expected)).toMatchObject({ status: 'DECLINED', code: '1016' });
-    expect(classifyStoneDeepLink({ code: '2', message: 'Usuário encerrou o aplicativo' }, expected)).toMatchObject({ status: 'MANUAL_REVIEW', code: 'STONE_2' });
-    expect(classifyStoneDeepLink({}, expected)).toMatchObject({ status: 'MANUAL_REVIEW', code: 'STONE_UNKNOWN_RESULT' });
-    // A ponte nem abriu o app da Stone: nada foi cobrado.
-    expect(classifyStoneDeepLink({ code: 'TF_APP_NOT_FOUND', message: 'sem app' }, expected)).toMatchObject({ status: 'DECLINED', code: 'TF_APP_NOT_FOUND' });
-    // code=0 com success=false é contradição: não aprova.
-    expect(classifyStoneDeepLink({ ...ok, success: 'false' }, expected, { atkAsNsu: true }).status).toBe('MANUAL_REVIEW');
+  // P0-75-01: o resultado só vale para a cobrança que o livro da ponte casou pelo order_id.
+  it('resultado sem order_matched, ou de outra cobrança, nunca aprova nem recusa', () => {
+    const p = { atkAsNsu: true };
+    expect(classifyStoneDeepLink({ ...ok, order_matched: undefined }, expected, p)).toMatchObject({ status: 'MANUAL_REVIEW', code: 'STONE_UNMATCHED_RESULT' });
+    expect(classifyStoneDeepLink({ ...ok, order_matched: 'false' }, expected, p).code).toBe('STONE_UNMATCHED_RESULT');
+    expect(classifyStoneDeepLink({ ...ok, request_id: 'r2' }, expected, p)).toMatchObject({ status: 'MANUAL_REVIEW', code: 'STONE_RESULT_FOR_OTHER_CHARGE' });
+    expect(classifyStoneDeepLink({ ...ok, request_id: undefined }, expected, p).code).toBe('STONE_RESULT_FOR_OTHER_CHARGE');
+    // recusa sem dono também não recusa a cobrança de ninguém
+    expect(classifyStoneDeepLink({ request_id: 'r1', success: 'false', reason: '1016', response_code: '-6', code: '-6' }, expected).code).toBe('STONE_UNMATCHED_RESULT');
+  });
+
+  // P1-75-06: recusa só quando tudo concorda; reason=1016 sozinho ou recusa com sinais de aprovação é contradição.
+  it('só a recusa coerente do autorizador (code -6, success=false, sem ATK/autorização) é recusa', () => {
+    const decline = { request_id: 'r1', order_matched: 'true', success: 'false', reason: '1016', response_code: '-6', code: '-6', message: 'Não autorizada' };
+    expect(classifyStoneDeepLink(decline, expected)).toMatchObject({ status: 'DECLINED', code: '1016' });
+    expect(classifyStoneDeepLink({ ...decline, success: undefined }, expected)).toMatchObject({ status: 'MANUAL_REVIEW', code: 'STONE_CONTRADICTORY_RESULT' });
+    expect(classifyStoneDeepLink({ ...decline, code: undefined, response_code: undefined }, expected)).toMatchObject({ status: 'MANUAL_REVIEW', code: 'STONE_CONTRADICTORY_RESULT' });
+    expect(classifyStoneDeepLink({ ...decline, atk: '123' }, expected)).toMatchObject({ status: 'MANUAL_REVIEW', code: 'STONE_CONTRADICTORY_RESULT' });
+    expect(classifyStoneDeepLink({ ...decline, authorization_code: '1' }, expected).status).toBe('MANUAL_REVIEW');
+    expect(classifyStoneDeepLink({ request_id: 'r1', order_matched: 'true', code: '2', message: 'Usuário encerrou o aplicativo' }, expected)).toMatchObject({ status: 'MANUAL_REVIEW', code: 'STONE_2' });
+    expect(classifyStoneDeepLink({ request_id: 'r1', order_matched: 'true' }, expected)).toMatchObject({ status: 'MANUAL_REVIEW', code: 'STONE_UNKNOWN_RESULT' });
+  });
+
+  it('code 0 com qualquer sinal de falha é contradição, não aprovação', () => {
+    const p = { atkAsNsu: true };
+    for (const patch of [{ success: 'false' }, { success: 'nao' }, { reason: '1016' }, { response_code: '-6' }]) {
+      expect(classifyStoneDeepLink({ ...ok, ...patch }, expected, p)).toMatchObject({ status: 'MANUAL_REVIEW', code: 'STONE_CONTRADICTORY_RESULT' });
+    }
+    expect(classifyStoneDeepLink({ ...ok, reason: '0', response_code: '0' }, expected, p).status).toBe('APPROVED');
+  });
+
+  // P1-75-07: modalidade, parcelas e serial devolvidos têm de bater com o pedido e o cadastro.
+  it('confere modalidade, parcelas e serial', () => {
+    const p = { atkAsNsu: true };
+    expect(classifyStoneDeepLink({ ...ok, type: 'credit' }, expected, p)).toMatchObject({ status: 'MANUAL_REVIEW', code: 'STONE_TYPE_MISMATCH' });
+    expect(classifyStoneDeepLink({ ...ok, type: undefined }, expected, p).code).toBe('APPROVED_WITHOUT_TYPE');
+    expect(classifyStoneDeepLink({ ...ok, type: 'DEBIT' }, expected, p).status).toBe('APPROVED');
+    expect(classifyStoneDeepLink({ ...ok, installment_count: '3', type: 'credit' }, { ...expected, method: 'credit' }, p).code).toBe('STONE_INSTALLMENT_MISMATCH');
+    expect(classifyStoneDeepLink({ ...ok, installment_count: '1', type: 'credit' }, { ...expected, method: 'credit' }, p).status).toBe('APPROVED');
+    expect(classifyStoneDeepLink(ok, { ...expected, registered_serial: 'OUTRO' }, p)).toMatchObject({ status: 'MANUAL_REVIEW', code: 'STONE_SERIAL_MISMATCH' });
+    expect(classifyStoneDeepLink(ok, { ...expected, registered_serial: 'S1' }, p).status).toBe('APPROVED');
+  });
+
+  it('falhas locais da ponte: sem app aberto recusa; pode ter aberto ou repetida, revisão manual', () => {
+    const local = (code: string) => classifyStoneDeepLink({ request_id: 'r1', code }, expected);
+    for (const c of ['TF_APP_NOT_FOUND', 'TF_INVALID_REQUEST', 'TF_BUSY', 'TF_STORAGE', 'TF_UNTRUSTED_APP']) expect(local(c)).toMatchObject({ status: 'DECLINED', code: c });
+    for (const c of ['TF_REPEATED_REQUEST', 'TF_OPEN_FAILED', 'TF_ALGO_NOVO']) expect(local(c)).toMatchObject({ status: 'MANUAL_REVIEW', code: c });
   });
 });
 
 describe('StonePosDriver nativo', () => {
   const base = { idempotency_key: 'k', method: 'DEBIT' as const, table_label: 'Mesa 1', description: 'x' };
-  const req = (id: string, amount = 1): ChargeRequest => ({ ...base, request_id: id, amount, order_id: 'o' });
+  let n = 0;
+  let sfx = '';
+  beforeEach(() => { sfx = `-t${++n}`; });
+  const req = (id: string, amount = 1): ChargeRequest => ({ ...base, request_id: id + sfx, amount, order_id: 'o' });
   const withBridge = () => {
     const sent: Array<{ request_id: string; amount_cents: number; transaction_type: string }> = [];
     g.window = { StoneBridge: { pay: (json: string) => sent.push(JSON.parse(json)) } };
     return sent;
   };
   const deliver = (r: StoneDeepLinkRaw) => (g.window!.onStoneResult as (r: unknown) => boolean)(r);
+  const result = (id: string, extra: Partial<StoneDeepLinkRaw> = {}): StoneDeepLinkRaw => ({ ...withNsu, request_id: id + sfx, ...extra });
 
   it('manda centavos e tipo ao app Android e entrega cada resultado à cobrança de origem', async () => {
     const sent = withBridge();
@@ -61,17 +105,53 @@ describe('StonePosDriver nativo', () => {
     const p1 = d.charge(req('r1', 1));
     const busy = await d.charge(req('r2', 2));
     expect(busy.status).toBe('DECLINED');
-    expect(sent).toEqual([{ request_id: 'r1', amount_cents: 100, transaction_type: 'debit' }]);
-    expect(deliver({ request_id: 'outra', code: '0' })).toBe(false); // sem cobrança correspondente: não confirmado
-    expect(deliver({ ...ok, request_id: 'r1', nsu: '123456' })).toBe(true);
+    expect(sent).toEqual([{ request_id: 'r1' + sfx, amount_cents: 100, transaction_type: 'debit' }]);
+    expect(deliver({ request_id: 'outra' + sfx, code: '0' })).toBe(false); // sem cobrança correspondente: não confirmado
+    expect(deliver(result('r1'))).toBe(true);
     await expect(p1).resolves.toMatchObject({ status: 'APPROVED', acquirer: 'STONE', nsu: '123456', authorization_code: '187607', card_brand: 'MASTERCARD' });
+  });
+
+  // P0-75-01: nada de "única cobrança em andamento" como dono de um resultado sem request_id.
+  it('resultado sem request_id nunca é entregue, mesmo com uma só cobrança esperando', async () => {
+    withBridge();
+    const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
+    const p = d.charge(req('r1'));
+    expect(deliver({ ...withNsu, request_id: undefined })).toBe(false);
+    expect(deliver({ ...withNsu, request_id: null })).toBe(false);
+    expect(deliver(result('r1'))).toBe(true);
+    await expect(p).resolves.toMatchObject({ status: 'APPROVED' });
+  });
+
+  it('duas cobranças do mesmo valor, em sequência: o retorno tardio da primeira não aprova a segunda', async () => {
+    withBridge();
+    vi.useFakeTimers();
+    const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
+    const p1 = d.charge(req('A'));
+    await vi.advanceTimersByTimeAsync(STONE_RESULT_TIMEOUT_MS);
+    await expect(p1).resolves.toMatchObject({ status: 'MANUAL_REVIEW', failure_code: 'STONE_RESULT_TIMEOUT' });
+    const p2 = d.charge(req('B'));
+    // retorno atrasado de A (a ponte o rotula com request_id A): ninguém em espera é A
+    expect(deliver(result('A'))).toBe(false);
+    // e um retorno rotulado A nunca aprova B, nem se chegar a ser entregue por engano
+    expect(classifyStoneDeepLink(result('A'), { request_id: 'B' + sfx, amount_cents: 100, method: 'debit' }).code).toBe('STONE_RESULT_FOR_OTHER_CHARGE');
+    expect(deliver(result('B'))).toBe(true);
+    await expect(p2).resolves.toMatchObject({ status: 'APPROVED' });
+  });
+
+  it('retorno repetido não aprova duas vezes', async () => {
+    withBridge();
+    const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
+    const p = d.charge(req('r1'));
+    expect(deliver(result('r1'))).toBe(true);
+    await p;
+    expect(deliver(result('r1'))).toBe(false);
   });
 
   it('aprovação sem NSU vira revisão manual e nunca é cobrada de novo com o mesmo request_id', async () => {
     const sent = withBridge();
     const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
     const p = d.charge(req('r3'));
-    deliver({ ...ok, request_id: 'r3' });
+    deliver({ ...ok, request_id: 'r3' + sfx });
     const r = await p;
     expect(r).toMatchObject({ status: 'MANUAL_REVIEW', failure_code: 'APPROVED_WITHOUT_NSU' });
     await expect(d.charge(req('r3'))).resolves.toEqual(r);
@@ -80,24 +160,75 @@ describe('StonePosDriver nativo', () => {
     expect(sent).toHaveLength(1);
   });
 
+  // P1-75-05: sem retorno a tela não fica esperando para sempre.
+  it('sem retorno depois do prazo vira revisão manual; o retorno tardio não é perdido nem aprova', async () => {
+    withBridge();
+    vi.useFakeTimers();
+    const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
+    const p = d.charge(req('r1'));
+    await vi.advanceTimersByTimeAsync(STONE_RESULT_TIMEOUT_MS - 1);
+    let settled = false;
+    void p.then(() => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(p).resolves.toMatchObject({ status: 'MANUAL_REVIEW', failure_code: 'STONE_RESULT_TIMEOUT' });
+    expect(deliver(result('r1'))).toBe(false); // a ponte guarda em unresolved()
+    // a maquininha fica livre
+    const p2 = d.charge(req('r2'));
+    expect(deliver(result('r2'))).toBe(true);
+    await expect(p2).resolves.toMatchObject({ status: 'APPROVED' });
+  });
+
+  it('resultado que chega a tempo cancela o prazo', async () => {
+    withBridge();
+    vi.useFakeTimers();
+    const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
+    const p = d.charge(req('r1'));
+    deliver(result('r1'));
+    await expect(p).resolves.toMatchObject({ status: 'APPROVED' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('exceção da ponte vira revisão manual', async () => {
     g.window = { StoneBridge: { pay: () => { throw new Error('x'); } } };
     const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
     await expect(d.charge(req('r4'))).resolves.toMatchObject({ status: 'MANUAL_REVIEW', failure_code: 'STONE_BRIDGE_EXCEPTION' });
   });
 
+  it('cobrança repetida detectada pela ponte (reinício do app) vira revisão manual, nunca nova cobrança', async () => {
+    g.window = { StoneBridge: { pay: (json: string) => { const r = JSON.parse(json) as { request_id: string }; setTimeout(() => (g.window!.onStoneResult as (x: unknown) => boolean)({ request_id: r.request_id, code: 'TF_REPEATED_REQUEST' }), 0); } } };
+    const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
+    await expect(d.charge(req('r1'))).resolves.toMatchObject({ status: 'MANUAL_REVIEW', failure_code: 'TF_REPEATED_REQUEST' });
+  });
+
   it('abort de cobrança em andamento vira revisão manual, nunca recusa', async () => {
     withBridge();
     const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
     const p = d.charge(req('r5'));
-    d.abort('r5');
+    d.abort('r5' + sfx);
     await expect(p).resolves.toMatchObject({ status: 'MANUAL_REVIEW', failure_code: 'STONE_ABORTED_BY_OPERATOR' });
     // resultado que chega depois do abort não tem quem o espere: false, para a ponte guardá-lo
-    expect(deliver({ ...ok, request_id: 'r5', nsu: '1' })).toBe(false);
+    expect(deliver(result('r5', { nsu: '1' }))).toBe(false);
     // a maquininha fica livre para a próxima cobrança
     const p2 = d.charge(req('r6'));
-    deliver({ ...ok, request_id: 'r6', nsu: '123456' });
+    deliver(result('r6'));
     await expect(p2).resolves.toMatchObject({ status: 'APPROVED' });
+  });
+
+  // P0-75-03: o que a ponte guardou continua visível até alguém confirmar.
+  it('lista e confirma (ack) os resultados guardados pela ponte, sem apagar sozinho', () => {
+    const acked: string[] = [];
+    g.window = { StoneBridge: { unresolved: () => JSON.stringify([{ id: 'u-1', state: 'unmatched', code: '0', amount: '100' }]), ack: (id: string) => { acked.push(id); return true; } } };
+    expect(listStoneUnresolved()).toEqual([{ id: 'u-1', state: 'unmatched', code: '0', amount: '100' }]);
+    expect(listStoneUnresolved()).toHaveLength(1);
+    expect(acked).toEqual([]);
+    expect(ackStoneUnresolved('u-1')).toBe(true);
+    g.window = {};
+    expect(listStoneUnresolved()).toEqual([]);
+    expect(ackStoneUnresolved('u-1')).toBe(false);
+    g.window = { StoneBridge: { unresolved: () => 'lixo' } };
+    expect(listStoneUnresolved()).toEqual([]);
   });
 
   it('imprime pela ponte da Stone quando ela existe', async () => {

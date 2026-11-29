@@ -1,0 +1,206 @@
+package food.tche.smartpos;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.Before;
+import org.junit.Test;
+
+/**
+ * Livro de cobranças da Stone (P0-75-01, 03, 04): atribuição por order_id, durabilidade, repetição.
+ * Java puro (sem Android). Rodar: javac -d /tmp/slt -cp junit-4.13.2.jar:hamcrest-core-1.3.jar \
+ *   android/app/src/stone/java/food/tche/smartpos/StoneLedger.java android/app/src/test/java/food/tche/smartpos/StoneLedgerTest.java
+ * e java -cp /tmp/slt:junit-4.13.2.jar:hamcrest-core-1.3.jar org.junit.runner.JUnitCore food.tche.smartpos.StoneLedgerTest
+ * (os jars vêm do cache do Gradle em ~/.cache/tchefood-android/gradle-8.7/lib/).
+ */
+public class StoneLedgerTest {
+
+    private static final long STALE = 5 * 60 * 1000L;
+
+    static final class MemStore implements StoneLedger.Store {
+        String data = "";
+        boolean failWrites;
+
+        @Override
+        public String read() {
+            return data;
+        }
+
+        @Override
+        public boolean write(String all) {
+            if (failWrites) return false;
+            data = all;
+            return true;
+        }
+    }
+
+    private MemStore store;
+    private StoneLedger ledger;
+
+    @Before
+    public void setUp() {
+        store = new MemStore();
+        ledger = new StoneLedger(store);
+    }
+
+    private static Map<String, String> ret(String order, String extra) {
+        Map<String, String> m = new LinkedHashMap<>();
+        if (order != null) m.put("order_id", order);
+        m.put("code", "0");
+        if (extra != null) m.put("atk", extra);
+        return m;
+    }
+
+    private StoneLedger.Entry start(String req, long cents, long order, long now) {
+        StoneLedger.Begin b = ledger.begin(req, cents, "credit", order, now, STALE);
+        assertEquals(StoneLedger.Kind.NEW, b.kind);
+        assertTrue(ledger.markOpened(req, "com.stone.pay"));
+        return b.entry;
+    }
+
+    @Test
+    public void resultGoesOnlyToTheChargeWhoseOrderIdItCarries() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        StoneLedger.Receive r = ledger.receive(ret(a.orderId, "atk-a"), 2);
+        assertEquals(StoneLedger.Match.MATCHED, r.match);
+        assertEquals("A", r.entry.id);
+        assertEquals("atk-a", r.entry.result.get("atk"));
+    }
+
+    @Test
+    public void lateReturnOfFirstChargeNeverGoesToSecondWithSameAmount() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        // A perde o retorno e vira LOST; B começa com o mesmo valor.
+        long later = 1 + STALE + 1;
+        StoneLedger.Entry b = start("B", 1000, 222, later);
+        assertNotEquals(a.orderId, b.orderId);
+        // O retorno atrasado de A chega com o order_id de A.
+        StoneLedger.Receive r = ledger.receive(ret(a.orderId, "atk-a"), later + 1);
+        assertEquals(StoneLedger.Match.MATCHED, r.match);
+        assertEquals("A", r.entry.id);
+        assertEquals(StoneLedger.STARTED, ledger.get("B").state);
+        assertTrue(ledger.get("B").result.isEmpty());
+    }
+
+    @Test
+    public void returnWithoutOrderIdOrWithUnknownOneBelongsToNobody() {
+        start("A", 1000, 111, 1);
+        StoneLedger.Receive none = ledger.receive(ret(null, "atk"), 2);
+        StoneLedger.Receive forged = ledger.receive(ret("999999", "atk"), 3);
+        assertEquals(StoneLedger.Match.UNMATCHED, none.match);
+        assertEquals(StoneLedger.Match.UNMATCHED, forged.match);
+        assertEquals(StoneLedger.STARTED, ledger.get("A").state);
+        assertEquals(2, ledger.unresolved(4, STALE).size());
+    }
+
+    @Test
+    public void duplicateReturnIsNotDeliveredTwice() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        assertEquals(StoneLedger.Match.MATCHED, ledger.receive(ret(a.orderId, "x"), 2).match);
+        assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "y"), 3).match);
+        assertEquals("x", ledger.get("A").result.get("atk"));
+        assertTrue(ledger.markDelivered("A"));
+        assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "z"), 4).match);
+    }
+
+    @Test
+    public void resultStaysUnresolvedUntilAckAndNeverDisappears() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "x"), 2);
+        // A página não confirmou: continua, mesmo lendo várias vezes.
+        assertEquals(1, ledger.unresolved(3, STALE).size());
+        assertEquals(1, ledger.unresolved(4, STALE).size());
+        assertTrue(ledger.markDelivered("A"));
+        assertEquals(0, ledger.unresolved(5, STALE).size());
+        assertEquals(StoneLedger.DELIVERED, ledger.get("A").state);
+    }
+
+    @Test
+    public void persistedResultSurvivesRestart() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "x"), 2);
+        StoneLedger reborn = new StoneLedger(store);
+        List<StoneLedger.Entry> open = reborn.unresolved(3, STALE);
+        assertEquals(1, open.size());
+        assertEquals("A", open.get(0).id);
+        assertEquals("x", open.get(0).result.get("atk"));
+    }
+
+    @Test
+    public void requestIdNeverOpensTwiceEvenAfterRestartOrDelivery() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "x"), 2);
+        ledger.markDelivered("A");
+        StoneLedger reborn = new StoneLedger(store);
+        assertEquals(StoneLedger.Kind.REPEATED, reborn.begin("A", 1000, "credit", 5, 10, STALE).kind);
+    }
+
+    @Test
+    public void secondChargeWhileFirstIsOpenIsBusy() {
+        start("A", 1000, 111, 1);
+        assertEquals(StoneLedger.Kind.BUSY, ledger.begin("B", 500, "debit", 222, 2, STALE).kind);
+    }
+
+    @Test
+    public void staleChargeBecomesLostAndFreesTheTerminalButIsKept() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        long later = 1 + STALE;
+        StoneLedger.Begin b = ledger.begin("B", 500, "debit", 222, later, STALE);
+        assertEquals(StoneLedger.Kind.NEW, b.kind);
+        assertEquals(StoneLedger.LOST, ledger.get("A").state);
+        assertTrue(ledger.unresolved(later, STALE).stream().anyMatch(e -> e.id.equals("A")));
+        // O retorno tardio de A ainda é aceito e atribuído a A.
+        assertEquals(StoneLedger.Match.MATCHED, ledger.receive(ret(a.orderId, "late"), later + 1).match);
+    }
+
+    @Test
+    public void storageFailureOnBeginDoesNotLeaveAChargeBehind() {
+        store.failWrites = true;
+        StoneLedger.Begin b = ledger.begin("A", 1000, "credit", 111, 1, STALE);
+        assertEquals(StoneLedger.Kind.STORAGE_FAILED, b.kind);
+        store.failWrites = false;
+        assertEquals(StoneLedger.Kind.NEW, ledger.begin("A", 1000, "credit", 111, 2, STALE).kind);
+    }
+
+    @Test
+    public void notOpenedChargeCanBeDiscardedButOpenedOneCannot() {
+        ledger.begin("A", 1000, "credit", 111, 1, STALE);
+        ledger.discardNotOpened("A");
+        assertEquals(null, ledger.get("A"));
+        start("B", 1000, 222, 2);
+        ledger.discardNotOpened("B");
+        assertEquals(StoneLedger.STARTED, ledger.get("B").state);
+    }
+
+    @Test
+    public void orderIdsAreUniqueEvenWhenCandidateCollides() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "x"), 2);
+        StoneLedger.Begin b = ledger.begin("B", 1000, "credit", 111, 3, STALE);
+        assertNotEquals(a.orderId, b.entry.orderId);
+    }
+
+    @Test
+    public void pruningKeepsEverythingNotDelivered() {
+        for (int i = 0; i < StoneLedger.MAX_ENTRIES + 20; i++) {
+            ledger.receive(ret("zz" + i, "x"), i);
+        }
+        assertEquals(StoneLedger.MAX_ENTRIES + 20, ledger.unresolved(0, STALE).size());
+    }
+
+    @Test
+    public void weirdCharactersInParamsRoundTrip() {
+        StoneLedger.Entry a = start("A=&\nB", 1000, 111, 1);
+        Map<String, String> p = ret(a.orderId, "a=b&c\nd é");
+        ledger.receive(p, 2);
+        StoneLedger.Entry back = new StoneLedger(store).get("A=&\nB");
+        assertEquals("a=b&c\nd é", back.result.get("atk"));
+        assertFalse(back.result.isEmpty());
+    }
+}

@@ -22,12 +22,23 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
   para o `terminalGuard.ts` decidir. Nada inventa NSU.
 
 - `StoneBridge` (só `stone`): abre o app de pagamento da Stone pelo DeepLink `payment-app://pay` (valor em centavos,
-  `credit|debit|pix`, à vista) e devolve o retorno CRU (`code`, `atk`, `itk`, `authorization_code`, `brand`, `amount`...)
-  em `window.onStoneResult`. Quem decide é o `classifyStoneDeepLink` (`terminalGuard.ts`): só `code=0` com
-  autorização, serial, NSU e valor igual aprova; só a recusa explícita do autorizador (`-6`/`1016`) é recusa; o resto
-  vai para revisão manual. Falhas locais (`TF_*`, o app da Stone nem abriu) viram recusa, porque nada foi cobrado.
-  Imprime pelo `printer-app://print`. Não precisa do SDK da Stone nem do token do PackageCloud (o DeepLink usa os apps
-  que a Stone já instala na máquina).
+  `credit|debit|pix`, à vista) e devolve o retorno CRU (`code`, `atk`, `itk`, `authorization_code`, `brand`, `amount`,
+  `type`...) em `window.onStoneResult`. Quem decide é o `classifyStoneDeepLink` (`terminalGuard.ts`): só `code=0` com
+  autorização, serial, NSU, valor, modalidade e à vista iguais ao pedido aprova; só a recusa coerente do autorizador
+  (`code=-6`, `success=false`, sem ATK nem autorização) é recusa; o resto, inclusive qualquer contradição, vai para
+  revisão manual. Falhas locais em que o app da Stone nem abriu (`TF_APP_NOT_FOUND`, `TF_INVALID_REQUEST`, `TF_BUSY`,
+  `TF_STORAGE`, `TF_UNTRUSTED_APP`) viram recusa; `TF_REPEATED_REQUEST` e `TF_OPEN_FAILED` (pode ter aberto) viram
+  revisão manual. Imprime pelo `printer-app://print`. Não precisa do SDK da Stone nem do token do PackageCloud (o
+  DeepLink usa os apps que a Stone já instala na máquina).
+- Quem é o dono de cada retorno: a ponte gera um `order_id` aleatório por cobrança (63 bits), grava a cobrança num
+  livro durável (`StoneLedger`, SharedPreferences com `commit()` conferido) ANTES de abrir o app da Stone e só entrega
+  o retorno à cobrança cujo `order_id` ele devolve. Retorno sem `order_id`, com um desconhecido ou repetido nunca vai a
+  cobrança nenhuma: fica guardado e aparece em `StoneBridge.unresolved()` (no front: `listStoneUnresolved()`), até
+  alguém confirmar com `ack` (`ackStoneUnresolved()`). O DeepLink sai por intent explícita para o único app do sistema
+  que trata `payment-app://` (ou o pacote fixado em `stone_payment_package`), então outro app não vê nem forja o
+  `order_id`. Uma `request_id` que já esteve no livro nunca abre outra cobrança, nem depois de reiniciar o app.
+- Sem retorno em 5 minutos a tela vira revisão manual (`STONE_RESULT_TIMEOUT`); o retorno tardio é aceito pela ponte e
+  fica em `unresolved()`, nunca aprova uma cobrança nova.
 
 ### Stone: o que a doc da Stone não diz
 
@@ -38,9 +49,14 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
 - Serial: a ponte tenta ler o serial do Android (muitos firmwares bloqueiam); se não vier, vale o serial do cadastro
   da maquininha, como no PagBank. A leitura oficial (`Stone.getPosAndroidDevice()`) exige o SDK, que exige o token
   do PackageCloud entregue no credenciamento da Stone.
+- **Ajuste obrigatório na maquininha:** o `order_id` do DeepLink só funciona se estiver habilitado no app de
+  pagamento da Stone (Ajustes da maquininha). Sem isso a Stone não o devolve, todo retorno vira "sem dono" e nenhuma
+  cobrança aprova (por desenho: vai para revisão manual). Confirme no teste físico que o retorno traz `order_id`.
 - Se o Android recriar a tela enquanto o app da Stone está aberto, o resultado que chegar sem a página esperando fica
-  guardado em `StoneBridge.takeOrphan()` (nada é descartado); a conferência automática disso ainda não existe: confira
+  guardado no livro (`unresolved()`); a tela de conferência do gerente para esses resultados ainda não existe: confira
   o extrato da maquininha.
+- Impressão: o retorno do `printer-app://print` não diz se a bobina imprimiu; o app só sabe que o app de impressão
+  abriu. Uma falha depois disso não é detectada nem reimpressa sozinha.
 - O app de pagamento da Stone fecha sozinho com `ABORTED_BY_TIMEOUT` após 20 s sem interação do cliente.
 - A maquininha tem de ter os apps Stone instalados e estar ativada (StoneCode); o APK de revenda comum só instala
   por `adb`/fontes desconhecidas se a Stone liberar o modelo (processo de parceria).
@@ -74,7 +90,7 @@ próprio comando roda sem a trava, então um daemon que sobrevive ao build não 
 (já vêm no Linux e no Mac).
 
 ```bash
-bash scripts/build-apk.sh            # pagbank, stone e tablet
+bash scripts/build-apk.sh            # pagbank e tablet (a Stone só com o comando abaixo)
 bash scripts/build-apk.sh pagbank    # só a Moderninha Smart
 bash scripts/build-apk.sh stone      # só a maquininha Android da Stone
 ```

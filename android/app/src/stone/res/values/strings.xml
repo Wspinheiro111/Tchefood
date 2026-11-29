@@ -2,4 +2,6 @@
 <resources>
     <!-- Esquema de retorno do DeepLink da Stone (return_scheme / SCHEME_RETURN). Precisa ser igual ao do manifest. -->
     <string name="stone_return_scheme" translatable="false">tchefood</string>
+    <!-- Pacote do app de pagamento da Stone, se for preciso fixar um (vazio = o único app do sistema que trata payment-app://). -->
+    <string name="stone_payment_package" translatable="false"></string>
 </resources>

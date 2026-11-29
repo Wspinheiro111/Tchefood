@@ -278,30 +278,64 @@ interface StoneBridge {
   pay?: (json: string) => void;
   /** Imprime linhas de texto na bobina pelo app de impressão da Stone (DeepLink). false = nem abriu. */
   print?: (linesJson: string) => boolean;
+  /** Resultados que a ponte guardou e ainda não chegaram a uma cobrança (JSON array); não apaga nada. */
+  unresolved?: () => string;
+  /** Tira um resultado de unresolved() depois de o app guardá-lo ou o operador conferi-lo. */
+  ack?: (id: string) => boolean;
 }
 
-/**
- * Cobranças nativas da Stone em andamento. A maquininha processa uma por vez,
- * e cada resultado do callback window.onStoneResult é entregue à cobrança
- * que o originou (pelo request_id), nunca à última que foi iniciada.
- */
+/** Sem retorno da Stone depois disso, a cobrança vira revisão manual (a ponte também a marca como perdida). */
+export const STONE_RESULT_TIMEOUT_MS = 5 * 60 * 1000;
+
 const stoneIdempotency = new IdempotencyRegistry<ChargeRequest, TerminalResult>(
   (r) => `${r.idempotency_key}|${Math.round(r.amount * 100)}|${r.method}|${r.order_id}`,
 );
+
+/**
+ * Cobranças nativas da Stone em andamento. A maquininha processa uma por vez, e cada resultado do callback
+ * window.onStoneResult é entregue SÓ à cobrança dona dele (o request_id que a ponte tira do order_id devolvido
+ * pela Stone), nunca à última que foi iniciada. A idempotência que vale é a do livro da ponte Android
+ * (sobrevive a reinício); aqui o registro só devolve o mesmo resultado à mesma tela enquanto ela vive.
+ */
 const stoneInFlight = new Map<string, (r: StoneDeepLinkRaw) => void>();
 
 function installStoneCallback(): void {
   const w = window as unknown as { onStoneResult?: (r: StoneDeepLinkRaw) => boolean };
   // Devolve true só quando uma cobrança em espera recebeu o resultado. Sem correspondência (ex.: depois de um
-  // abort) devolve false e a ponte Android guarda o resultado em takeOrphan(), sem perder a evidência.
+  // timeout ou abort) devolve false e a ponte mantém o resultado em unresolved(), sem perder a evidência.
   w.onStoneResult = (r) => {
-    const id = r.request_id ?? (stoneInFlight.size === 1 ? stoneInFlight.keys().next().value : undefined);
+    const id = r.request_id ?? undefined;
     const resolve = id ? stoneInFlight.get(id) : undefined;
     if (!id || !resolve) return false;
     stoneInFlight.delete(id);
     resolve(r);
     return true;
   };
+}
+
+/** Item de unresolved(): resultado da Stone que a ponte guardou e nenhuma cobrança em espera recebeu. */
+export interface StoneUnresolvedItem extends StoneDeepLinkRaw {
+  id: string;
+  state: 'result' | 'lost' | 'unmatched' | string;
+  amount_cents?: number;
+}
+
+/** Lista o que a ponte guardou sem dono ou sem entrega (para conferência do gerente). Nunca apaga. */
+export function listStoneUnresolved(): StoneUnresolvedItem[] {
+  const bridge = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
+  if (!bridge?.unresolved) return [];
+  try {
+    const parsed = JSON.parse(bridge.unresolved()) as unknown;
+    return Array.isArray(parsed) ? (parsed as StoneUnresolvedItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Só depois de o resultado estar guardado no app (ou conferido pelo gerente). */
+export function ackStoneUnresolved(id: string): boolean {
+  const bridge = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
+  return bridge?.ack?.(id) === true;
 }
 
 export class StonePosDriver implements IPaymentTerminalDriver {
@@ -332,7 +366,10 @@ export class StonePosDriver implements IPaymentTerminalDriver {
     if (this.mode === 'SMARTPOS_EMBEDDED' && bridge?.pay) {
       const serial = this.terminal?.serial_number ?? 'STONE-EMBEDDED';
       const terminalId = this.terminal?.id ?? null;
-      // Integração nativa: o app Android devolve o resultado via callback window.onStoneResult.
+      const review = (code: string): TerminalManualReview => ({
+        status: 'MANUAL_REVIEW', acquirer: 'STONE', reason: manualReviewMessage('STONE', code), failure_code: code, terminal_serial: serial, terminal_id: terminalId,
+      });
+      // Outra cobrança espera o retorno: esta nem abre o app de pagamento.
       if (stoneInFlight.size > 0 && !stoneInFlight.has(req.request_id)) {
         return {
           status: 'DECLINED',
@@ -342,25 +379,36 @@ export class StonePosDriver implements IPaymentTerminalDriver {
           terminal_id: terminalId,
         };
       }
-      installStoneCallback();
-      const amountCents = Math.round(req.amount * 100);
-      const review = (code: string): TerminalManualReview => ({
-        status: 'MANUAL_REVIEW', acquirer: 'STONE', reason: manualReviewMessage('STONE', code), failure_code: code, terminal_serial: serial, terminal_id: terminalId,
-      });
       // Mesmo request_id não cobra duas vezes; com outro valor/forma é conflito.
       return stoneIdempotency.run(req.request_id, req, async (): Promise<TerminalResult> => {
+        installStoneCallback();
+        const payload = StonePosDriver.payload(req);
         const raw = await new Promise<StoneDeepLinkRaw>((resolve) => {
-          stoneInFlight.set(req.request_id, resolve);
+          const timer = setTimeout(() => {
+            // Sem retorno: a Stone pode ter cobrado. Revisão manual; o retorno tardio fica em unresolved().
+            if (stoneInFlight.delete(req.request_id)) resolve({ request_id: req.request_id, code: 'STONE_RESULT_TIMEOUT' });
+          }, STONE_RESULT_TIMEOUT_MS);
+          stoneInFlight.set(req.request_id, (r) => {
+            clearTimeout(timer);
+            resolve(r);
+          });
           try {
-            bridge.pay?.(JSON.stringify(StonePosDriver.payload(req)));
+            bridge.pay?.(JSON.stringify(payload));
           } catch {
             // A ponte caiu depois de talvez abrir o app de pagamento: a cobrança pode ter passado.
+            clearTimeout(timer);
             stoneInFlight.delete(req.request_id);
-            resolve({ code: 'BRIDGE_EXCEPTION' });
+            resolve({ request_id: req.request_id, code: 'BRIDGE_EXCEPTION' });
           }
         });
         // Aprovação só com prova completa; qualquer coisa incerta vira revisão manual (regra do Tchê Vendas).
-        const verdict = classifyStoneDeepLink(raw, { amount_cents: amountCents, registered_serial: this.terminal?.serial_number ?? null });
+        if (raw.code === 'STONE_RESULT_TIMEOUT' || raw.code === 'BRIDGE_EXCEPTION' || raw.code === 'ABORTED_BY_OPERATOR') return review(raw.code.startsWith('STONE_') ? raw.code : `STONE_${raw.code}`);
+        const verdict = classifyStoneDeepLink(raw, {
+          request_id: req.request_id,
+          amount_cents: payload.amount_cents,
+          method: payload.transaction_type,
+          registered_serial: this.terminal?.serial_number ?? null,
+        });
         if (verdict.status === 'MANUAL_REVIEW') return review(verdict.code);
         if (verdict.status !== 'APPROVED') {
           return { status: 'DECLINED', acquirer: 'STONE', reason: `${verdict.message ?? 'Recusada'} (${verdict.code})`, terminal_serial: serial, terminal_id: terminalId };

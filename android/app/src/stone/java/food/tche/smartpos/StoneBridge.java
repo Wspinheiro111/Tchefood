@@ -5,10 +5,18 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+
+import java.security.SecureRandom;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -18,17 +26,18 @@ import org.json.JSONObject;
  * Ponte JS -> app de pagamento da Stone (DeepLink), para a maquininha Android da Stone.
  * Doc: https://sdkandroid.stone.com.br (Integração com Deeplink: Pagamento, Impressão).
  *
- *  - pay(json): abre payment-app://pay com valor em centavos e o tipo (credit|debit|pix), à vista.
- *    O retorno chega em onNewIntent (host pay-response) e vai para window.onStoneResult(obj),
- *    com os parâmetros da URL de retorno CRUS (code, atk, itk, authorization_code, brand, amount...)
- *    mais request_id e terminal_serial. Quem decide aprovado / recusado / revisão manual é o
- *    front-end (src/lib/payments/terminalGuard.ts#classifyStoneDeepLink). Nada aqui inventa NSU,
- *    autorização, serial ou valor;
- *  - uma cobrança por vez. Falhas locais, em que o app da Stone nem chegou a abrir, voltam com
- *    code TF_*: o front-end trata como recusa, porque nada foi cobrado;
- *  - o estado da cobrança em andamento fica em SharedPreferences. Se o Android recriar a tela, o
- *    resultado que chegar sem a página esperando é guardado em takeOrphan() para conferência,
- *    nunca descartado em silêncio;
+ *  - pay(json): abre payment-app://pay com valor em centavos, o tipo (credit|debit|pix), à vista e um `order_id`
+ *    aleatório de 63 bits por cobrança. O retorno chega em onNewIntent (host pay-response) e só vai para a cobrança
+ *    cujo order_id ele devolve (StoneLedger). Sem order_id, ou com um desconhecido, o resultado NÃO é entregue a
+ *    cobrança nenhuma: fica em unresolved() para conferência. Quem decide aprovado / recusado / revisão manual é o
+ *    front-end (src/lib/payments/terminalGuard.ts#classifyStoneDeepLink). Nada aqui inventa NSU, autorização,
+ *    serial ou valor;
+ *  - o order_id é o segredo que prova a origem do retorno: o DeepLink sai por intent EXPLÍCITA para o único app de
+ *    pagamento do sistema (ou o pacote configurado em stone_payment_package), então outro app não o vê nem o forja;
+ *  - o livro (StoneLedger, SharedPreferences, commit conferido) grava a cobrança antes de abrir o app da Stone e o
+ *    resultado antes de entregá-lo; uma request_id que já esteve no livro nunca abre outra cobrança, nem depois de
+ *    reiniciar o app. Falhas locais, em que o app da Stone nem chegou a abrir, voltam com code TF_*;
+ *  - unresolved() lista (sem apagar) o que não foi entregue; ack(id) só depois de o app guardar o resultado;
  *  - print(json): printer-app://print com linhas de texto simples.
  *
  * Nunca guarda nem expõe PAN completo, PIN ou CVV (a Stone devolve só o PAN mascarado).
@@ -36,8 +45,7 @@ import org.json.JSONObject;
 final class StoneBridge {
 
     private static final String PREFS = "stone_bridge";
-    private static final String KEY_PENDING = "pending";
-    private static final String KEY_ORPHAN = "orphan";
+    private static final String KEY_LEDGER = "ledger";
     private static final long MAX_CENTS = 999_999_999L;
     /** Cobrança sem retorno há mais que isso deixa de segurar a maquininha (a Stone fecha sozinha em 20 s sem toque). */
     private static final long STALE_PENDING_MS = 5 * 60 * 1000L;
@@ -45,28 +53,24 @@ final class StoneBridge {
     private final Context context;
     private final WebView webView;
     private final SharedPreferences prefs;
-    private final Object lock = new Object();
+    private final StoneLedger ledger;
+    private final SecureRandom random = new SecureRandom();
 
     StoneBridge(Context context, WebView webView) {
         this.context = context;
         this.webView = webView;
         this.prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-    }
+        this.ledger = new StoneLedger(new StoneLedger.Store() {
+            @Override
+            public String read() {
+                return prefs.getString(KEY_LEDGER, "");
+            }
 
-    /** Move uma cobrança pendente há mais de maxAgeMs para takeOrphan(), em vez de apagá-la ou segurá-la para sempre. */
-    private void expirePending(long maxAgeMs) {
-        String pending = prefs.getString(KEY_PENDING, "");
-        if (pending.isEmpty()) return;
-        try {
-            JSONObject p = new JSONObject(pending);
-            if (System.currentTimeMillis() - p.optLong("started_at", 0) < maxAgeMs) return;
-            JSONObject lost = failure(p.optString("request_id", ""), "TF_LOST_RESULT", "Resultado da cobrança não chegou");
-            lost.put("amount_cents", p.optLong("amount_cents", 0));
-            addOrphan(lost);
-            prefs.edit().remove(KEY_PENDING).commit();
-        } catch (JSONException e) {
-            prefs.edit().remove(KEY_PENDING).commit();
-        }
+            @Override
+            public boolean write(String all) {
+                return prefs.edit().putString(KEY_LEDGER, all).commit();
+            }
+        });
     }
 
     private String returnScheme() {
@@ -84,16 +88,31 @@ final class StoneBridge {
             String type = req.optString("transaction_type", "");
             boolean typeOk = type.equals("credit") || type.equals("debit") || type.equals("pix");
             if (requestId.isEmpty() || cents < 1 || cents > MAX_CENTS || !typeOk) {
-                deliver(failure(requestId, "TF_INVALID_REQUEST", "Pedido de cobrança inválido"));
+                deliver(failure(requestId, "TF_INVALID_REQUEST", "Pedido de cobrança inválido"), null);
                 return;
             }
-            synchronized (lock) {
-                expirePending(STALE_PENDING_MS);
-                if (prefs.contains(KEY_PENDING)) {
-                    deliver(failure(requestId, "TF_BUSY", "Maquininha ocupada com outra cobrança"));
+            // Antes de abrir o app da Stone: o app que vai receber o DeepLink precisa ser o de pagamento do sistema.
+            String pkg = trustedPaymentPackage();
+            if (pkg == null) {
+                deliver(failure(requestId, "TF_UNTRUSTED_APP", "App de pagamento da Stone não encontrado ou não confiável"), null);
+                return;
+            }
+            long orderCandidate = random.nextLong() & Long.MAX_VALUE;
+            StoneLedger.Begin begin = ledger.begin(requestId, cents, type, orderCandidate, System.currentTimeMillis(), STALE_PENDING_MS);
+            switch (begin.kind) {
+                case REPEATED:
+                    // Esta cobrança já foi aberta (talvez cobrada): nunca abre outra com a mesma request_id.
+                    deliver(failure(requestId, "TF_REPEATED_REQUEST", "Esta cobrança já foi iniciada; confira o resultado"), null);
                     return;
-                }
-                prefs.edit().putString(KEY_PENDING, new JSONObject().put("request_id", requestId).put("amount_cents", cents).put("started_at", System.currentTimeMillis()).toString()).commit();
+                case BUSY:
+                    deliver(failure(requestId, "TF_BUSY", "Maquininha ocupada com outra cobrança"), null);
+                    return;
+                case STORAGE_FAILED:
+                    ledger.discardNotOpened(requestId);
+                    deliver(failure(requestId, "TF_STORAGE", "Não foi possível gravar a cobrança; nada foi cobrado"), null);
+                    return;
+                default:
+                    break;
             }
             Uri uri = new Uri.Builder()
                     .scheme("payment-app")
@@ -103,15 +122,20 @@ final class StoneBridge {
                     .appendQueryParameter("editable_amount", "0")
                     .appendQueryParameter("transaction_type", type)
                     .appendQueryParameter("installment_type", "none")
+                    .appendQueryParameter("order_id", begin.entry.orderId)
                     .build();
-            if (!open(uri)) {
-                synchronized (lock) {
-                    prefs.edit().remove(KEY_PENDING).commit();
-                }
-                deliver(failure(requestId, "TF_APP_NOT_FOUND", "App de pagamento da Stone não encontrado"));
+            // Marca antes de abrir: se o processo morrer logo depois, o livro já diz que o app pode ter sido aberto.
+            if (!ledger.markOpened(requestId, pkg)) {
+                ledger.discardNotOpened(requestId);
+                deliver(failure(requestId, "TF_STORAGE", "Não foi possível gravar a cobrança; nada foi cobrado"), null);
+                return;
+            }
+            if (!open(uri, pkg)) {
+                // markOpened já valeu: o livro guarda a cobrança como possivelmente aberta (nunca some em silêncio).
+                deliver(failure(requestId, "TF_OPEN_FAILED", "Não foi possível abrir o app de pagamento da Stone; confira antes de cobrar de novo"), null);
             }
         } catch (JSONException e) {
-            deliver(failure(requestId, "TF_INVALID_REQUEST", "Pedido de cobrança inválido"));
+            deliver(failure(requestId, "TF_INVALID_REQUEST", "Pedido de cobrança inválido"), null);
         }
     }
 
@@ -131,38 +155,79 @@ final class StoneBridge {
                     .appendQueryParameter("SCHEME_RETURN", returnScheme())
                     .appendQueryParameter("PRINTABLE_CONTENT", content.toString())
                     .build();
-            return open(uri);
+            return open(uri, null);
         } catch (JSONException e) {
             return false;
         }
     }
 
-    /** Junta ao que já estava guardado: um resultado perdido nunca apaga outro. Chamar com o lock. */
-    private void addOrphan(JSONObject result) {
-        JSONArray all;
-        try {
-            all = new JSONArray(prefs.getString(KEY_ORPHAN, "[]"));
-        } catch (JSONException e) {
-            all = new JSONArray();
-        }
-        all.put(result);
-        prefs.edit().putString(KEY_ORPHAN, all.toString()).commit();
-    }
-
-    /** Resultados de pagamento que chegaram sem a página esperando (tela recriada, cobrança abandonada): JSON array, devolvido uma vez. */
+    /**
+     * Resultados que ainda não chegaram a uma cobrança (JSON array), sem apagar nada: retorno sem dono, retorno que a
+     * página não recebeu, cobrança sem retorno. Cada item tem id, state, request_id (quando há), amount_cents e os
+     * parâmetros crus. Só ack(id) tira da lista.
+     */
     @JavascriptInterface
-    public String takeOrphan() {
-        synchronized (lock) {
-            String orphan = prefs.getString(KEY_ORPHAN, "[]");
-            prefs.edit().remove(KEY_ORPHAN).commit();
-            return orphan;
+    public String unresolved() {
+        JSONArray out = new JSONArray();
+        for (StoneLedger.Entry e : ledger.unresolved(System.currentTimeMillis(), STALE_PENDING_MS)) {
+            out.put(entryJson(e));
         }
+        return out.toString();
     }
 
-    private boolean open(Uri uri) {
+    /** O app guardou o resultado (ou o operador o conferiu): sai de unresolved(), continua no livro. */
+    @JavascriptInterface
+    public boolean ack(String id) {
+        return ledger.markDelivered(id);
+    }
+
+    private JSONObject entryJson(StoneLedger.Entry e) {
+        JSONObject o = new JSONObject();
+        try {
+            for (Map.Entry<String, String> r : e.result.entrySet()) o.put(r.getKey(), r.getValue());
+            o.remove("request_id");
+            o.remove("order_matched");
+            o.remove("terminal_serial");
+            o.put("id", e.id).put("state", e.state).put("amount_cents", e.amountCents);
+            if (!StoneLedger.UNMATCHED.equals(e.state)) {
+                o.put("request_id", e.id);
+                o.put("order_matched", "true");
+            }
+            String serial = deviceSerial();
+            if (serial != null) o.put("terminal_serial", serial);
+        } catch (JSONException ignored) {
+            // JSONObject.put só falha com chave nula.
+        }
+        return o;
+    }
+
+    /** O único app que resolve payment-app://, se for do sistema (ou o pacote configurado em stone_payment_package). */
+    private String trustedPaymentPackage() {
+        PackageManager pm = context.getPackageManager();
+        Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("payment-app://pay"));
+        List<ResolveInfo> found = pm.queryIntentActivities(probe, 0);
+        if (found == null || found.isEmpty()) return null;
+        String configured = context.getString(R.string.stone_payment_package).trim();
+        if (!configured.isEmpty()) {
+            // Pacote fixado: só ele serve, mesmo que haja outros que tratem o mesmo esquema.
+            for (ResolveInfo info : found) {
+                if (info.activityInfo != null && configured.equals(info.activityInfo.packageName)) return configured;
+            }
+            return null;
+        }
+        // Sem pacote fixado: precisa haver um único app e ele ser do sistema.
+        if (found.size() != 1 || found.get(0).activityInfo == null) return null;
+        ApplicationInfo app = found.get(0).activityInfo.applicationInfo;
+        boolean system = (app.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+        return system ? app.packageName : null;
+    }
+
+    private boolean open(Uri uri, String pkg) {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, uri);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            // Intent explícita: só o app conferido recebe o order_id.
+            if (pkg != null) intent.setPackage(pkg);
             context.startActivity(intent);
             return true;
         } catch (ActivityNotFoundException e) {
@@ -179,54 +244,41 @@ final class StoneBridge {
     }
 
     private void handlePayment(Uri data) {
-        String requestId;
-        synchronized (lock) {
-            String pending = prefs.getString(KEY_PENDING, "");
-            requestId = "";
-            if (!pending.isEmpty()) {
-                try {
-                    requestId = new JSONObject(pending).optString("request_id", "");
-                } catch (JSONException ignored) {
-                    // Pendência ilegível: o resultado segue sem request_id e vira revisão manual.
-                }
-            }
-            prefs.edit().remove(KEY_PENDING).commit();
+        Map<String, String> params = new LinkedHashMap<>();
+        for (String name : data.getQueryParameterNames()) {
+            // Campos que só a ponte pode preencher nunca vêm da URL de retorno.
+            if (name.equals("request_id") || name.equals("order_matched") || name.equals("terminal_serial")) continue;
+            params.put(name, data.getQueryParameter(name));
+        }
+        StoneLedger.Receive r = ledger.receive(params, System.currentTimeMillis());
+        if (r.match != StoneLedger.Match.MATCHED) {
+            // Sem dono (order_id ausente ou desconhecido) ou repetido: fica no livro para conferência; nunca vai a uma cobrança.
+            return;
         }
         JSONObject out = new JSONObject();
         try {
-            for (String name : data.getQueryParameterNames()) {
-                out.put(name, data.getQueryParameter(name));
-            }
-            if (!requestId.isEmpty()) out.put("request_id", requestId);
+            for (Map.Entry<String, String> p : params.entrySet()) out.put(p.getKey(), p.getValue());
+            out.put("request_id", r.entry.id);
+            out.put("order_matched", "true");
             String serial = deviceSerial();
             if (serial != null) out.put("terminal_serial", serial);
         } catch (JSONException ignored) {
             // JSONObject.put só falha com chave nula.
         }
-        deliver(out);
+        deliver(out, r.entry.id);
     }
 
-    private void deliver(JSONObject result) {
+    /** ledgerId != null: resultado de cobrança; só vira "entregue" quando a página confirma o recebimento. */
+    private void deliver(JSONObject result, final String ledgerId) {
         final String payload = safeJs(result.toString());
         // true só quando o app confirma que uma cobrança em espera recebeu o resultado (onStoneResult devolve true).
-        // Página ainda carregando, ou sem cobrança correspondente (ex.: depois de abort) = false: o resultado é guardado.
         final String script = "(function(){try{if(typeof window.onStoneResult!=='function')return false;"
                 + "return window.onStoneResult(" + payload + ")===true}catch(e){return false}})()";
-        final boolean charged = !result.optString("code", "").startsWith("TF_");
-        if (!(context instanceof Activity)) {
-            if (charged) keepOrphan(result);
-            return;
-        }
+        if (!(context instanceof Activity)) return;
         ((Activity) context).runOnUiThread(() -> webView.evaluateJavascript(script, value -> {
-            if (!"true".equals(value) && charged) keepOrphan(result);
+            // Página não recebeu: o resultado já está no livro (state result) e aparece em unresolved().
+            if ("true".equals(value) && ledgerId != null) ledger.markDelivered(ledgerId);
         }));
-    }
-
-    /** Guarda um resultado de cobrança que a página não recebeu, para o app conferir depois. */
-    private void keepOrphan(JSONObject result) {
-        synchronized (lock) {
-            addOrphan(result);
-        }
     }
 
     private static JSONObject failure(String requestId, String code, String message) {
