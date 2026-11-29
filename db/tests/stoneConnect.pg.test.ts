@@ -303,7 +303,7 @@ describe.skipIf(!target)('Stone Connect pela nuvem no banco real', () => {
       const o = order(10);
       const base = `tenant_id, idempotency_key, order_id, terminal_id, external_terminal_id, method, amount_cents, created_by`;
       const vals = (k: string) => `'${TENANT}', '${k}', '${o}', '${STONE_TERMINAL}', '${SERIAL}', 'CREDIT', 100, '${STAFF}'`;
-      for (const [col, val] of [['status', "'approved'"], ['external_order_id', "'or_AAAAAAAA4'"], ['nsu', "'N'"], ['dispatched_at', 'now()'], ['paid_amount_cents', '100']]) {
+      for (const [col, val] of [['status', "'approved'"], ['external_order_id', "'or_AAAAAAAA4'"], ['nsu', "'N'"], ['dispatched_at', 'now()'], ['closed_at', 'now()'], ['paid_amount_cents', '100']]) {
         const r = sql(`SELECT 1`) && psql(target!, `INSERT INTO stone_charges (${base}, status, ${col}) VALUES (${vals(key('x'))}, 'creating', ${val})`, DB);
         if (col === 'status') {
           expect(psql(target!, `INSERT INTO stone_charges (${base}, status) VALUES (${vals(key('x'))}, 'approved')`, DB)).toMatchObject({ ok: false, sqlstate: 'TF007' });

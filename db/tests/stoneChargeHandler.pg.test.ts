@@ -507,6 +507,87 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     fake.byReference.delete(c.k);
   });
 
+  // GPT r3 P0-76-08: a identidade do pedido vale também na conferência do gerente (mesma função da criação e da consulta).
+  it('conferência: pedido cancelado sem maquininha não liga nem cancela, mesmo com PIN e depois dos 120 s; o pedido legítimo depois é recuperado (GPT P0-76-08)', async () => {
+    const c = setup(1000);
+    fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+    await call('Bearer jwt-a', c.create);
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ body: { status: 'MANUAL_REVIEW' } });
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    const noSerial = orderResult({ externalOrderId: 'or_cxl_noserial', externalReference: c.k, amountCents: 1000, status: 'cancelled', rawStatus: 'canceled', externalTerminalId: null });
+    fake.byReference.set(c.k, noSerial);
+    fake.orders.set('or_cxl_noserial', noSerial);
+    fake.offset = CANCEL_SETTLE_MS + 5000;
+    for (let i = 0; i < 2; i++) {
+      expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+      expect(sql(`SELECT status || '|' || coalesce(external_order_id, '-') || '|' || (closed_at IS NULL)::text FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('manual_review|-|true');
+    }
+    expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'STONE_CHARGE_RESOLVED' AND metadata->>'idempotency_key' = '${c.k}'`)).toBe('0');
+    // O pedido legítimo (com a maquininha) aparece: a conferência o liga, conta a espera e só então cancela.
+    const good = orderResult({ externalOrderId: 'or_cxl_good', externalReference: c.k, amountCents: 1000, status: 'cancelled', rawStatus: 'canceled' });
+    fake.byReference.set(c.k, good);
+    fake.orders.set('or_cxl_good', good);
+    await call('Bearer jwt-a', rec);
+    expect(orderOf(c.k)).toBe('or_cxl_good');
+    passSettle(c.k);
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+    expect(row(c.k)).toMatch(/^cancelled\|or_cxl_good/);
+    fake.offset = 0;
+    fake.byReference.delete(c.k);
+  });
+
+  // GPT r3 P1-76-02: pedido sem maquininha que volta sempre não segura a cobrança em "creating" para sempre.
+  it('pedido sem maquininha que volta sempre: PENDING dentro do prazo, depois revisão manual sem ligar o pedido; encerramento pedido também (GPT P1-76-02)', async () => {
+    const c = setup(1000);
+    const prov = orderResult({ externalOrderId: 'or_always_prov', externalReference: c.k, amountCents: 1000, externalTerminalId: null });
+    fake.byReference.set(c.k, prov);
+    fake.orders.set('or_always_prov', prov);
+    fake.next = async () => prov;
+    const created = await call('Bearer jwt-a', c.create);
+    expect(created).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    fake.offset = UNKNOWN_GRACE_MS + 2000;
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    expect(row(c.k)).toBe('manual_review|-|ORDER_WITHOUT_TERMINAL');
+    expect(sql(`SELECT raw_status FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('provisional_order:or_always_prov');
+    // O gerente consegue conferir sem autorizar nada enquanto a identidade for incompleta.
+    expect(await call('Bearer jwt-a', { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' })).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    fake.offset = 0;
+    // Encerramento pedido antes do prazo: também revisão manual, sem ligar o pedido provisório.
+    const d = setup(1000);
+    const prov2 = orderResult({ externalOrderId: 'or_always_prov2', externalReference: d.k, amountCents: 1000, externalTerminalId: null });
+    fake.byReference.set(d.k, prov2);
+    fake.next = async () => prov2;
+    await call('Bearer jwt-a', d.create);
+    expect(await call('Bearer jwt-a', cancelBody(d, 1000))).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    expect(row(d.k)).toBe('manual_review|-|ORDER_WITHOUT_TERMINAL');
+    fake.byReference.delete(c.k);
+    fake.byReference.delete(d.k);
+  });
+
+  // GPT r3 P2-76-09: identificador de pedido acima da coluna: revisão manual com HTTP 200, nunca 500 nem cortado.
+  it('pedido com identificador de 101 caracteres: revisão manual com HTTP 200 na criação e na conferência, sem gravar nem encerrar na Stone (GPT P2-76-09)', async () => {
+    const longId = `or_${'x'.repeat(98)}`;
+    expect(longId.length).toBe(101);
+    const c = setup(1000);
+    const cancelsBefore = fake.cancels.length;
+    fake.next = async () => orderResult({ externalOrderId: longId, externalReference: c.k, amountCents: 1000 });
+    const created = await call('Bearer jwt-a', c.create);
+    expect(created).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    expect(row(c.k)).toBe('manual_review|-|ORDER_ID_TOO_LONG');
+    expect(fake.cancels.length).toBe(cancelsBefore);
+    // Conferência: revisão sem pedido, a Stone devolve o pedido de 101 caracteres já fechado.
+    const d = setup(1000);
+    fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+    await call('Bearer jwt-a', d.create);
+    await call('Bearer jwt-a', cancelBody(d, 1000));
+    fake.byReference.set(d.k, orderResult({ externalOrderId: longId, externalReference: d.k, amountCents: 1000, status: 'cancelled', rawStatus: 'canceled' }));
+    const r = await call('Bearer jwt-a', { action: 'reconcile', idempotency_key: d.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' });
+    expect(r).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    expect(sql(`SELECT coalesce(external_order_id, '-') FROM stone_charges WHERE idempotency_key = '${d.k}'`)).toBe('-');
+    fake.byReference.delete(d.k);
+  });
+
   // GPT r2 P2-76-05: charge_id maior que a coluna: revisão manual com HTTP 200, nunca 500 nem truncado.
   it('charge_id de 51 caracteres vai para revisão manual com HTTP 200 (CHARGE_ID_TOO_LONG)', async () => {
     const c = setup(1000);

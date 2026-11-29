@@ -107,8 +107,8 @@ BEGIN
     IF TG_OP = 'INSERT' THEN
         IF NEW.status <> 'creating' OR NEW.external_order_id IS NOT NULL OR NEW.external_charge_id IS NOT NULL OR NEW.nsu IS NOT NULL
            OR NEW.authorization_code IS NOT NULL OR NEW.card_brand IS NOT NULL OR NEW.paid_amount_cents IS NOT NULL
-           OR NEW.dispatched_at IS NOT NULL OR NEW.cancel_requested_at IS NOT NULL THEN
-            RAISE EXCEPTION 'TCHEFOOD_COBRANCA: a cobrança Stone nasce "creating", sem pedido, comprovante, envio nem encerramento.' USING ERRCODE = 'TF007';
+           OR NEW.dispatched_at IS NOT NULL OR NEW.cancel_requested_at IS NOT NULL OR NEW.closed_at IS NOT NULL THEN
+            RAISE EXCEPTION 'TCHEFOOD_COBRANCA: a cobrança Stone nasce "creating", sem pedido, comprovante, envio, fechamento nem encerramento.' USING ERRCODE = 'TF007';
         END IF;
         RETURN NEW;
     END IF;

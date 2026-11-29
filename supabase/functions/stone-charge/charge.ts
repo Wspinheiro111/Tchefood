@@ -344,7 +344,7 @@ async function sendCreate(ctx: ChargeContext, row: StoneChargeRow, allowFirst: b
 }
 
 /** Divergências que dizem que o pedido NÃO é desta cobrança (não se liga). */
-const IDENTITY_MISMATCH = new Set(['ORDER_WITHOUT_ID', 'WITHOUT_REFERENCE', 'REFERENCE_MISMATCH', 'AMOUNT_MISMATCH', 'TERMINAL_MISMATCH']);
+const IDENTITY_MISMATCH = new Set(['ORDER_WITHOUT_ID', 'ORDER_ID_TOO_LONG', 'WITHOUT_REFERENCE', 'REFERENCE_MISMATCH', 'AMOUNT_MISMATCH', 'TERMINAL_MISMATCH']);
 
 /** Liga o pedido devolvido à cobrança (duas tentativas) e confere o estado dele. */
 async function attachAndApply(ctx: ChargeContext, row: StoneChargeRow, order: PaymentTerminalChargeResult): Promise<StoneChargeRow> {
@@ -358,7 +358,7 @@ async function attachAndApply(ctx: ChargeContext, row: StoneChargeRow, order: Pa
   }
   // Identidade provisória: pedido que não devolve a maquininha ainda não provou ser desta. Não se liga (o banco não deixa
   // trocar o pedido ligado): fica como evidência e a próxima leitura (por referência) o liga quando a maquininha vier.
-  if (order.externalTerminalId === null && !row.external_order_id) {
+  if (identity.kind === 'mismatch' && identity.code === 'ORDER_WITHOUT_TERMINAL') {
     return ctx.store.update(row, { raw_status: clip(`provisional_order:${order.externalOrderId}`, 50), raw_status_detail: 'ORDER_WITHOUT_TERMINAL' });
   }
   const patch: StoneChargePatch = { external_order_id: order.externalOrderId, status: row.status === 'creating' ? 'pending' : row.status, raw_status: clip(order.rawStatus, 50) };
@@ -403,13 +403,18 @@ async function recoverSent(ctx: ChargeContext, row: StoneChargeRow): Promise<Sto
   } catch {
     found = null;
   }
-  if (found) {
-    if (found.externalReference !== row.idempotency_key) return toReview(ctx, row, 'REFERENCE_MISMATCH', found.externalOrderId);
-    return attachAndApply(ctx, row, found);
-  }
   const sentAt = Date.parse(row.dispatched_at);
   const waited = Number.isFinite(sentAt) ? now(ctx) - sentAt : Number.POSITIVE_INFINITY;
-  if (row.cancel_requested_at || waited >= UNKNOWN_GRACE_MS) return toReview(ctx, row, 'DISPATCH_UNKNOWN');
+  const overdue = Boolean(row.cancel_requested_at) || waited >= UNKNOWN_GRACE_MS;
+  if (found) {
+    if (found.externalReference !== row.idempotency_key) return toReview(ctx, row, 'REFERENCE_MISMATCH', found.externalOrderId);
+    const attached = await attachAndApply(ctx, row, found);
+    // Pedido de identidade provisória (sem maquininha) não liga: não pode segurar a cobrança em "creating" para sempre.
+    // Passado o prazo, ou com encerramento pedido, revisão manual SEM ligar o pedido e segurando a reserva.
+    if (overdue && attached.status === 'creating' && !attached.external_order_id) return toReview(ctx, attached, 'ORDER_WITHOUT_TERMINAL', attached.raw_status);
+    return attached;
+  }
+  if (overdue) return toReview(ctx, row, 'DISPATCH_UNKNOWN');
   return row;
 }
 
@@ -433,10 +438,28 @@ type Verdict =
  * Veredito sobre o pedido da Stone para esta cobrança, sem gravar nada. É a ÚNICA conferência de aprovação: a consulta
  * normal (applyOrder) e a conferência da revisão manual (reconcileCharge) usam esta mesma função.
  */
+/** Identificador do pedido cabe na coluna (VARCHAR(100)); maior que isso nunca é gravado nem cortado. */
+const MAX_ORDER_ID = 100;
+
+/**
+ * Identidade do pedido da Stone para esta cobrança: referência, valor, maquininha e identificador. Devolve o código da
+ * divergência ou null. Pedido ainda NÃO ligado à cobrança precisa trazer a maquininha: sem ela a identidade é provisória
+ * (ORDER_WITHOUT_TERMINAL) e o pedido não se liga nem vira fim (aprovado, recusado ou cancelado) por nenhum caminho.
+ */
+export function orderIdentityProblem(row: StoneChargeRow, order: PaymentTerminalChargeResult): string | null {
+  if (order.externalOrderId === null || order.externalOrderId === '') return 'ORDER_WITHOUT_ID';
+  if (order.externalOrderId.length > MAX_ORDER_ID) return 'ORDER_ID_TOO_LONG';
+  if (order.externalReference !== row.idempotency_key) return order.externalReference === null ? 'WITHOUT_REFERENCE' : 'REFERENCE_MISMATCH';
+  if (order.amountCents !== row.amount_cents) return 'AMOUNT_MISMATCH';
+  if (order.externalTerminalId !== null && order.externalTerminalId.toUpperCase() !== row.external_terminal_id.toUpperCase()) return 'TERMINAL_MISMATCH';
+  if (order.externalTerminalId === null && !row.external_order_id) return 'ORDER_WITHOUT_TERMINAL';
+  return null;
+}
+
 function judgeOrder(row: StoneChargeRow, order: PaymentTerminalChargeResult): Verdict {
   const serial = row.external_terminal_id.toUpperCase();
   const base: StoneChargePatch = {
-    ...(order.externalOrderId !== null && order.externalOrderId.length <= 100 ? { external_order_id: order.externalOrderId } : {}),
+    ...(order.externalOrderId !== null && order.externalOrderId.length <= MAX_ORDER_ID ? { external_order_id: order.externalOrderId } : {}),
     raw_status: clip(order.rawStatus, 50),
     raw_status_detail: clip(order.rawStatusDetail, 80),
     paid_amount_cents: order.paidAmountCents,
@@ -444,12 +467,10 @@ function judgeOrder(row: StoneChargeRow, order: PaymentTerminalChargeResult): Ve
     ...(order.externalPaymentId !== null && order.externalPaymentId.length <= 50 ? { external_charge_id: order.externalPaymentId } : {}),
   };
   const mismatch = (code: string): Verdict => ({ kind: 'mismatch', code, patch: { ...base, raw_status_detail: code } });
-  if (order.externalOrderId === null || order.externalOrderId === '') return mismatch('ORDER_WITHOUT_ID');
-  // O pedido precisa ser esta cobrança mesmo quando ainda não terminou: referência e valor sempre.
-  if (order.externalReference !== row.idempotency_key) return mismatch(order.externalReference === null ? 'WITHOUT_REFERENCE' : 'REFERENCE_MISMATCH');
-  if (order.amountCents !== row.amount_cents) return mismatch('AMOUNT_MISMATCH');
-  // A maquininha ecoada (quando o Pagar.me a devolve) é a da cobrança.
-  if (order.externalTerminalId !== null && order.externalTerminalId.toUpperCase() !== serial) return mismatch('TERMINAL_MISMATCH');
+  // Identidade do pedido: UMA conferência, a mesma na criação, na consulta, no encerramento e na conferência do gerente.
+  // Pedido ainda não ligado só vale com referência, valor E maquininha ecoada (nunca truncar o identificador).
+  const identity = orderIdentityProblem(row, order);
+  if (identity) return mismatch(identity);
 
   switch (order.status) {
     case 'pending':
