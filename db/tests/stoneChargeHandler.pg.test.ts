@@ -1,0 +1,314 @@
+/**
+ * A Edge Function stone-charge de verdade (supabase/functions/stone-charge/handler.ts, o mesmo código que index.ts liga
+ * no Deno) contra o banco de verdade e um Pagar.me falso. Prova o que o Connect não garante sozinho:
+ *  - o pedido é enviado UMA vez por cobrança (repetir a criação, ou um envio sem resposta, nunca manda outro);
+ *  - aprovada só com a prova completa lida do Pagar.me (referência, série, valor, NSU, autorização, bandeira, forma);
+ *  - o que falta ou não bate vai para revisão manual e segura a reserva; a revisão só sai com PIN de gerente + leitura;
+ *  - encerrar não estorna: "cancelada" só depois da espera e um pagamento que aparece antes vence.
+ *
+ * Só roda com TCHEFOOD_PG=host:porta:usuario (ex.: /var/tmp/tfpg:5499:postgres).
+ */
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { PaymentTerminalProviderError, type PaymentTerminalChargeResult, type PaymentTerminalProvider } from '../../server/shared/paymentTerminal';
+import { handleStoneCharge } from '../../supabase/functions/stone-charge/handler';
+import { CANCEL_SETTLE_MS, UNKNOWN_GRACE_MS } from '../../supabase/functions/stone-charge/charge';
+import { createSupabaseLikeDb, pgTargetFromEnv, psql, psqlFile } from './postgrestEmulator';
+import { serviceDb } from './serviceDb';
+
+const target = pgTargetFromEnv();
+const DB = 'tchefood_stone_handler_' + process.pid;
+const ROOT = join(__dirname, '..', '..');
+const A = '1a1a1a1a-1a1a-41a1-81a1-1a1a1a1a1a1a';
+const B = '2b2b2b2b-2b2b-42b2-82b2-2b2b2b2b2b2b';
+const C = '3c3c3c3c-3c3c-43c3-83c3-3c3c3c3c3c3c';
+const STAFF = '7a7a7a7a-7a7a-47a7-87a7-7a7a7a7a7a7a';
+const MANAGER = '7b7b7b7b-7b7b-47b7-87b7-7b7b7b7b7b7b';
+const T_STONE = '4d4d4d4d-4d4d-44d4-84d4-4d4d4d4d4d4d';
+const T_MP = '5e5e5e5e-5e5e-45e5-85e5-5e5e5e5e5e5e';
+const SERIAL = 'STONE-01';
+const SECRET = 'sk_test_abcdefgh12345678';
+const SESSIONS: Record<string, Record<string, unknown>> = {
+  'jwt-a': { role: 'authenticated', tenant_id: A, sub: 'a' },
+  'jwt-b': { role: 'authenticated', tenant_id: B, sub: 'b' },
+  'jwt-c': { role: 'authenticated', tenant_id: C, sub: 'c' },
+};
+
+/** Pagar.me falso: guarda os pedidos criados e deixa o teste escolher o que cada consulta devolve. */
+const fake = {
+  creates: [] as { externalReference: string; externalTerminalId: string; amountCents: number; method?: string }[],
+  cancels: [] as string[],
+  closes: [] as string[],
+  secrets: [] as string[],
+  next: null as null | (() => Promise<PaymentTerminalChargeResult>),
+  orders: new Map<string, PaymentTerminalChargeResult>(),
+  byReference: new Map<string, PaymentTerminalChargeResult>(),
+  seq: 0,
+  offset: 0,
+};
+function orderResult(over: Partial<PaymentTerminalChargeResult> & { externalOrderId: string; externalReference: string; amountCents: number }): PaymentTerminalChargeResult {
+  return {
+    provider: 'stone_connect', externalPaymentId: null, externalTransactionId: null, externalTerminalId: SERIAL, status: 'pending', rawStatus: 'pending', rawStatusDetail: null,
+    paidAmountCents: null, paymentMethodId: null, paymentMethodType: null, installments: null, ...over,
+  };
+}
+const approvedOver = (ref: string, cents: number, extra: Partial<PaymentTerminalChargeResult> = {}): Partial<PaymentTerminalChargeResult> => ({
+  status: 'approved', rawStatus: 'paid', externalPaymentId: 'ch_12345678', paidAmountCents: cents, paymentMethodType: 'credit_card', installments: 1,
+  cardBrand: 'Visa', authorizationCode: 'AUT123', nsu: `N${ref.slice(-6)}${++fake.seq}`, ...extra,
+});
+function provider(secret: string): PaymentTerminalProvider {
+  fake.secrets.push(secret);
+  return {
+    key: 'stone_connect', createRetryPolicy: 'never', approvalIdentity: 'reference_and_terminal', supportedMethods: ['credit', 'debit'],
+    listTerminals: async () => [],
+    createCharge: async (r) => {
+      fake.creates.push({ externalReference: r.externalReference, externalTerminalId: r.externalTerminalId, amountCents: r.amountCents, method: r.method });
+      if (fake.next) {
+        const run = fake.next;
+        fake.next = null;
+        return run();
+      }
+      const res = orderResult({ externalOrderId: `or_${String(++fake.seq).padStart(8, '0')}`, externalReference: r.externalReference, amountCents: r.amountCents });
+      fake.orders.set(res.externalOrderId, res);
+      return res;
+    },
+    getCharge: async (id) => {
+      const o = fake.orders.get(id);
+      if (!o) throw new PaymentTerminalProviderError('not_found');
+      return o;
+    },
+    cancelCharge: async (id) => { fake.cancels.push(id); return { outcome: 'cancellation_pending', charge: fake.orders.get(id) ?? null }; },
+    closeApprovedOrder: async (id) => { fake.closes.push(id); },
+    findChargeByReference: async (ref) => fake.byReference.get(ref) ?? null,
+  };
+}
+
+async function call(auth: string, body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+  const res = await handleStoneCharge(
+    new Request('http://cloud.test/functions/v1/stone-charge', { method: 'POST', headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    {
+      callerDb: (h) => serviceDb(target!, DB, { role: 'authenticated', claims: SESSIONS[h.replace(/^Bearer\s+/, '')] ?? { role: 'authenticated', sub: 'x' } }),
+      adminDb: () => serviceDb(target!, DB),
+      provider,
+      nowMs: () => Date.now() + fake.offset,
+    },
+  );
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+}
+
+function sql(q: string, asRole?: { tenant: string }): string {
+  const stmt = asRole
+    ? `BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claims', '{"tenant_id":"${asRole.tenant}"}', true) \\g /dev/null\n${q}; COMMIT;`
+    : q;
+  const r = psql(target!, stmt, DB);
+  if (!r.ok) throw new Error(r.message ?? 'sql');
+  return r.out.split('\n').filter(Boolean).pop() ?? '';
+}
+
+let seq = 0;
+function order(cents: number): string {
+  seq += 1;
+  const id = `f0f0f0f0-0000-4000-8000-${String(seq).padStart(12, '0')}`;
+  sql(`INSERT INTO dining_tables (tenant_id, number, label) VALUES ('${A}', ${3000 + seq}, 'Mesa ${seq}');
+       INSERT INTO orders (id, tenant_id, table_id, opened_by_user_id) VALUES ('${id}', '${A}', (SELECT id FROM dining_tables WHERE number = ${3000 + seq} AND tenant_id = '${A}'), '${STAFF}');
+       BEGIN; SET LOCAL session_replication_role = replica;
+       INSERT INTO order_items (order_id, product_id, waiter_id, quantity, unit_price, total_item_price, sector) VALUES ('${id}', gen_random_uuid(), '${STAFF}', 1, ${cents / 100}, ${cents / 100}, 'NONE');
+       UPDATE orders SET charge_service_fee = false, subtotal_items = ${cents / 100}, total_amount = ${cents / 100}, paid_amount = 0, remaining_balance = ${cents / 100} WHERE id = '${id}';
+       COMMIT;`);
+  return id;
+}
+const token = (k: string) => Buffer.from(k.padEnd(32, 'x')).toString('hex').slice(0, 64).padEnd(64, '0');
+const key = (label: string) => `${label}-${crypto.randomUUID().slice(0, 8)}`;
+
+/** Reserva do aparelho + corpo da criação. */
+function setup(cents = 1000, method = 'CREDIT'): { k: string; o: string; create: Record<string, unknown> } {
+  const o = order(cents);
+  const k = key('hd');
+  sql(`SELECT tchefood_claim_payment('${k}', '${o}', '${method}', 'STONE', ${cents}, ${cents}, '${STAFF}', '${token(k)}')`, { tenant: A });
+  return { k, o, create: { action: 'create', terminal_id: T_STONE, idempotency_key: k, order_id: o, amount_cents: cents, method, staff_id: STAFF } };
+}
+const cancelBody = (c: { k: string; o: string }, cents: number, over: Record<string, unknown> = {}) => ({ action: 'cancel', idempotency_key: c.k, order_id: c.o, amount_cents: cents, method: 'CREDIT', reason: 'operator', staff_id: STAFF, ...over });
+const row = (k: string) => sql(`SELECT status || '|' || coalesce(external_order_id, '-') || '|' || coalesce(raw_status_detail, '-') FROM stone_charges WHERE idempotency_key = '${k}'`);
+const orderOf = (k: string) => sql(`SELECT external_order_id FROM stone_charges WHERE idempotency_key = '${k}'`);
+const setOrder = (id: string, over: Partial<PaymentTerminalChargeResult>) => { fake.orders.set(id, { ...fake.orders.get(id)!, ...over }); };
+
+describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => {
+  beforeAll(() => {
+    createSupabaseLikeDb(target!, DB);
+    psqlFile(target!, join(ROOT, 'db', 'schema.sql'), DB);
+    const dir = join(ROOT, 'supabase', 'migrations');
+    for (const f of readdirSync(dir).filter((x) => x.endsWith('.sql')).sort()) psqlFile(target!, join(dir, f), DB);
+    sql(`INSERT INTO tenants (id, name, legal_name, cnpj) VALUES ('${A}', 'A', 'A Ltda', '11222333000181'), ('${B}', 'B', 'B Ltda', '11444777000161'), ('${C}', 'C', 'C Ltda', '19131243000197');
+         INSERT INTO payment_provider_secrets (tenant_id, provider, access_token) VALUES ('${A}', 'stone_connect', '${SECRET}'), ('${B}', 'stone_connect', 'sk_test_outraloja123456');
+         INSERT INTO staff_users (id, tenant_id, name, role, pin_code) VALUES ('${STAFF}', '${A}', 'Caixa', 'CASHIER', '5162'), ('${MANAGER}', '${A}', 'Gerente', 'MANAGER', '8642');
+         INSERT INTO pos_terminals (id, tenant_id, name, serial_number, acquirer) VALUES ('${T_STONE}', '${A}', 'Stone 01', '${SERIAL}', 'STONE'), ('${T_MP}', '${A}', 'Point', 'NEWLAND_N950__X1', 'MERCADO_PAGO');`);
+  }, 120_000);
+
+  it('cria uma vez, acompanha e aprova só com a prova completa; fecha o pedido pago', async () => {
+    const c = setup(2450);
+    const created = await call('Bearer jwt-a', c.create);
+    expect(created).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+    expect(fake.secrets.at(-1)).toBe(SECRET);
+    expect(fake.creates.filter((x) => x.externalReference === c.k)).toEqual([{ externalReference: c.k, externalTerminalId: SERIAL, amountCents: 2450, method: 'credit' }]);
+    // Repetir a criação (resposta perdida) não manda outro pedido.
+    expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+    expect(fake.creates.filter((x) => x.externalReference === c.k)).toHaveLength(1);
+    const id = orderOf(c.k);
+    setOrder(id, { status: 'at_terminal', rawStatus: 'waiting_payment' });
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    setOrder(id, approvedOver(c.k, 2450));
+    const done = await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k });
+    expect(done).toMatchObject({ status: 200, body: { status: 'APPROVED', terminal_serial: SERIAL, amount_cents: 2450, method: 'CREDIT', card_brand: 'VISA', authorization_code: 'AUT123' } });
+    expect(String(done.body.nsu)).toMatch(/^N/);
+    expect(fake.closes).toContain(id);
+    expect(row(c.k)).toMatch(/^approved\|/);
+    // Estado final não é reconsultado.
+    const before = fake.closes.length;
+    await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k });
+    expect(fake.closes.length).toBe(before);
+  });
+
+  it('recusa definitiva do envio: DECLINED e a reserva pode ser liberada', async () => {
+    const c = setup();
+    fake.next = async () => { throw new PaymentTerminalProviderError('terminal_busy', { httpStatus: 409 }); };
+    expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+    expect(row(c.k)).toMatch(/^rejected\|-/);
+    expect(sql(`SELECT tchefood_release_payment_claim('${c.k}', '${STAFF}', '${token(c.k)}', 'recusada')`, { tenant: A })).not.toBe('');
+  });
+
+  it('envio sem resposta nunca é repetido: acha o pedido pela referência ou, passado o prazo, revisão manual segurando a reserva', async () => {
+    const c = setup();
+    fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+    expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+    expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+    expect(fake.creates.filter((x) => x.externalReference === c.k)).toHaveLength(1);
+    // O pedido aparece na listagem: segue com ele.
+    const found = orderResult({ externalOrderId: 'or_found0001', externalReference: c.k, amountCents: 1000 });
+    fake.byReference.set(c.k, found);
+    fake.orders.set('or_found0001', found);
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    expect(row(c.k)).toMatch(/^pending\|or_found0001/);
+
+    const d = setup();
+    fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+    await call('Bearer jwt-a', d.create);
+    fake.offset = UNKNOWN_GRACE_MS + 1000;
+    const review = await call('Bearer jwt-a', { action: 'status', idempotency_key: d.k });
+    expect(review).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW', code: 'DISPATCH_UNKNOWN' } });
+    expect(fake.creates.filter((x) => x.externalReference === d.k)).toHaveLength(1);
+    // A reserva fica: liberar é recusado.
+    expect(() => sql(`SELECT tchefood_release_payment_claim('${d.k}', '${STAFF}', '${token(d.k)}', 'x')`, { tenant: A })).toThrow();
+    fake.offset = 0;
+  });
+
+  it.each([
+    ['valor pago diferente', (k: string) => approvedOver(k, 999), 'PAID_AMOUNT_MISMATCH'],
+    ['sem NSU', (k: string) => approvedOver(k, 1000, { nsu: null }), 'APPROVED_WITHOUT_NSU'],
+    ['sem autorização', (k: string) => approvedOver(k, 1000, { authorizationCode: null }), 'APPROVED_WITHOUT_AUTHORIZATION'],
+    ['bandeira desconhecida', (k: string) => approvedOver(k, 1000, { cardBrand: 'Amex' }), 'UNSUPPORTED_BRAND'],
+    ['débito numa cobrança de crédito', (k: string) => approvedOver(k, 1000, { paymentMethodType: 'debit_card' }), 'METHOD_MISMATCH'],
+    ['parcelado', (k: string) => approvedOver(k, 1000, { installments: 3 }), 'INSTALLMENTS_MISMATCH'],
+    ['outra maquininha', (k: string) => approvedOver(k, 1000, { externalTerminalId: 'OUTRA-99' }), 'TERMINAL_MISMATCH'],
+    ['sem maquininha ecoada', (k: string) => approvedOver(k, 1000, { externalTerminalId: null }), 'APPROVED_WITHOUT_TERMINAL'],
+    ['outra referência', () => approvedOver('outra-ref', 1000, {}), 'REFERENCE_MISMATCH'],
+    ['sem charge', (k: string) => approvedOver(k, 1000, { externalPaymentId: null }), 'APPROVED_WITHOUT_CHARGE'],
+  ])('aprovação incompleta ou diferente (%s) vai para revisão manual e segura a reserva', async (_name, over, code) => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const id = orderOf(c.k);
+    setOrder(id, { ...over(c.k), ...(code === 'REFERENCE_MISMATCH' ? { externalReference: 'outra-ref' } : {}) });
+    const r = await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k });
+    expect(r).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW', code } });
+    expect(row(c.k)).toBe(`manual_review|${id}|${code}`);
+    expect(() => sql(`SELECT tchefood_release_payment_claim('${c.k}', '${STAFF}', '${token(c.k)}', 'x')`, { tenant: A })).toThrow();
+  });
+
+  it('encerrar não estorna: só "cancelada" depois da espera, e pagamento que aparece antes vence', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const id = orderOf(c.k);
+    // Prazo do cartão ainda corre: o encerramento por tempo é recusado pelo banco.
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000, { reason: 'timeout', staff_id: undefined }))).toMatchObject({ status: 409, body: { error: 'too_early' } });
+    // Conta, valor ou forma diferentes: recusa.
+    expect(await call('Bearer jwt-a', cancelBody(c, 999))).toMatchObject({ status: 409, body: { error: 'idempotency_conflict' } });
+    const asked = await call('Bearer jwt-a', cancelBody(c, 1000));
+    expect(asked).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+    expect(fake.cancels).toContain(id);
+    // A Stone já devolve "fechado sem charge", mas dentro da espera a maquininha ainda aceita cartão: segue PENDING.
+    setOrder(id, { status: 'cancelled', rawStatus: 'canceled' });
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    // Passada a espera, vale o fim.
+    fake.offset = CANCEL_SETTLE_MS + 1000;
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'DECLINED' } });
+    expect(row(c.k)).toMatch(/^cancelled\|/);
+    fake.offset = 0;
+
+    // Pagamento que aparece depois do pedido de encerramento vence.
+    const d = setup(1000);
+    await call('Bearer jwt-a', d.create);
+    const did = orderOf(d.k);
+    await call('Bearer jwt-a', cancelBody(d, 1000));
+    setOrder(did, approvedOver(d.k, 1000));
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: d.k })).toMatchObject({ body: { status: 'APPROVED' } });
+  });
+
+  it('cobrança nunca enviada que é encerrada vira "cancelada" no banco, sem nada ir à Stone', async () => {
+    const c = setup(1000);
+    // Aberta no banco (a reserva já existe), mas o envio nunca saiu daqui.
+    sql(`BEGIN; SET LOCAL ROLE service_role; SELECT tchefood_open_stone_charge('${A}', '${c.k}', '${T_STONE}', '${STAFF}'); COMMIT;`);
+    const before = { creates: fake.creates.length, cancels: fake.cancels.length };
+    const r = await call('Bearer jwt-a', cancelBody(c, 1000));
+    expect(r).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+    expect(row(c.k)).toBe('cancelled|-|-');
+    expect({ creates: fake.creates.length, cancels: fake.cancels.length }).toEqual(before);
+    // A criação atrasada do mesmo pedido não chega mais à Stone.
+    expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+    expect(fake.creates.length).toBe(before.creates);
+  });
+
+  it('revisão manual: PIN errado não confere nada; PIN certo + o que a Stone prova libera', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const id = orderOf(c.k);
+    setOrder(id, approvedOver(c.k, 999));
+    await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k });
+    expect(row(c.k)).toMatch(/^manual_review/);
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    // A Stone ainda mostra valor diferente: segue em revisão e não gasta PIN.
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    // O pedido aparece paga no valor certo.
+    setOrder(id, approvedOver(c.k, 1000));
+    expect(await call('Bearer jwt-a', { ...rec, manager_pin: '1111' })).toMatchObject({ status: 403, body: { error: 'manager_denied' } });
+    expect(row(c.k)).toMatch(/^manual_review/);
+    expect(await call('Bearer jwt-a', { ...rec, manager_pin: '' })).toMatchObject({ status: 403, body: { error: 'manager_required' } });
+    const ok = await call('Bearer jwt-a', rec);
+    expect(ok).toMatchObject({ status: 200, body: { status: 'APPROVED' } });
+    expect(row(c.k)).toMatch(/^approved\|/);
+    expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'STONE_CHARGE_RESOLVED' AND metadata->>'idempotency_key' = '${c.k}'`)).toBe('1');
+  });
+
+  it('chave e cobrança: loja, maquininha, Secret Key e chaves inválidas', async () => {
+    const c = setup();
+    expect(await call('Bearer jwt-b', c.create)).toMatchObject({ status: 404, body: { error: 'not_found' } });
+    expect(await call('Bearer jwt-b', { action: 'status', idempotency_key: c.k })).toMatchObject({ status: 404 });
+    expect(await call('Bearer jwt-c', { ...c.create, terminal_id: T_STONE })).toMatchObject({ status: 404 });
+    expect(await call('Bearer jwt-a', { ...c.create, terminal_id: T_MP })).toMatchObject({ status: 400, body: { error: 'not_stone' } });
+    expect(await call('Bearer jwt-a', { ...c.create, idempotency_key: 'x-cancel' })).toMatchObject({ status: 400, body: { error: 'invalid_key' } });
+    expect(await call('', c.create)).toMatchObject({ status: 401 });
+    expect(await call('Bearer jwt-a', { action: 'estornar', idempotency_key: c.k })).toMatchObject({ status: 400, body: { error: 'action' } });
+    // Sem reserva da chave, nada é cobrado.
+    const o = order(500);
+    const nokey = key('semreserva');
+    const before = fake.creates.length;
+    expect(await call('Bearer jwt-a', { ...c.create, idempotency_key: nokey, order_id: o, amount_cents: 500 })).toMatchObject({ status: 409, body: { error: 'claim_required' } });
+    expect(fake.creates.length).toBe(before);
+    // Pedido do aparelho diferente da reserva: recusa e nada vai à Stone.
+    const w = setup(1000);
+    expect(await call('Bearer jwt-a', { ...w.create, amount_cents: 1200 })).toMatchObject({ status: 409, body: { error: 'idempotency_conflict' } });
+    expect(fake.creates.filter((x) => x.externalReference === w.k)).toHaveLength(0);
+    // Loja sem Secret Key.
+    sql(`INSERT INTO pos_terminals (id, tenant_id, name, serial_number, acquirer) VALUES ('${'6f6f6f6f-6f6f-46f6-86f6-6f6f6f6f6f6f'}', '${C}', 'Stone C', 'STONE-C1', 'STONE')`);
+    expect(await call('Bearer jwt-c', { ...c.create, terminal_id: '6f6f6f6f-6f6f-46f6-86f6-6f6f6f6f6f6f' })).toMatchObject({ status: 412, body: { error: 'not_configured' } });
+  });
+});
