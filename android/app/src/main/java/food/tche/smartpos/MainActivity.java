@@ -82,6 +82,15 @@ public class MainActivity extends Activity {
         } else {
             webView.loadUrl(origin.startUrl);
         }
+        // Tela recriada pelo retorno de um app de pagamento: a intent que a abriu carrega o resultado.
+        NativeBridges.onNewIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        NativeBridges.onNewIntent(intent);
     }
 
     private void openOutside(Uri url) {

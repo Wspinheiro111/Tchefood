@@ -261,6 +261,7 @@ v="$(sed -n 1p "$apk")"; v="\${v##*-}"
 vc="\${FAKE_VC:-412}"
 case "$v" in
   pagbank) pacote="\${FAKE_PACOTE_PAGBANK:-food.tche.smartpos}"; vc="\${FAKE_VC_PAGBANK:-$vc}" ;;
+  stone) pacote="\${FAKE_PACOTE_STONE:-food.tche.smartpos.stone}"; vc="\${FAKE_VC_STONE:-$vc}" ;;
   tablet) pacote="\${FAKE_PACOTE_TABLET:-food.tche.smartpos.tablet}"; vc="\${FAKE_VC_TABLET:-$vc}" ;;
   *) pacote="desconhecido" ;;
 esac
@@ -543,6 +544,21 @@ describe.skipIf(process.platform === 'win32')('scripts/build-apk.sh', () => {
     expect(rodar(raiz, 'pagbank', { gerar: 'pagbank', build: 'A' }).codigo).toBe(0);
     expect(rodar(raiz, 'tablet', { gerar: 'tablet', build: 'B' }).codigo).toBe(0);
     expect(apks(raiz)).toEqual({ 'tchefood-tablet-debug.apk': 'B-tablet' });
+  });
+
+  it('stone: gera só o APK da Stone, com o pacote próprio, e troca o conjunto anterior', () => {
+    const raiz = criarRepo();
+    expect(rodar(raiz, 'pagbank', { gerar: 'pagbank', build: 'A' }).codigo).toBe(0);
+    const r = rodar(raiz, 'stone', { gerar: 'stone', build: 'B' });
+    expect(r.codigo).toBe(0);
+    expect(apks(raiz)).toEqual({ 'tchefood-stone-debug.apk': 'B-stone' });
+  });
+
+  it('stone: um APK com o pacote de outra variante é recusado', () => {
+    const raiz = criarRepo();
+    const r = rodar(raiz, 'stone', { gerar: 'stone', build: 'A', extra: { FAKE_PACOTE_STONE: 'food.tche.smartpos' } });
+    expect(r.codigo).not.toBe(0);
+    expect(apks(raiz)).toEqual({});
   });
 
   it('o Gradle falha: o último conjunto válido fica intacto', () => {
@@ -1191,10 +1207,13 @@ describe.skipIf(process.platform === 'win32')('scripts/build-apk.sh', () => {
       const gradle = readFileSync(resolve(__dirname, '..', 'android', 'app', 'build.gradle.kts'), 'utf8');
       const script = readFileSync(SCRIPT, 'utf8');
       const base = /applicationId = "([^"]+)"/.exec(gradle)?.[1];
-      const sufixo = /applicationIdSuffix = "([^"]+)"/.exec(gradle)?.[1];
+      const sufixoDe = (v: string) => new RegExp(`create\\("${v}"\\) \\{[^}]*?applicationIdSuffix = "([^"]+)"`).exec(gradle)?.[1];
       expect(base).toBe('food.tche.smartpos');
       expect(script).toContain(`pagbank) echo "${base}" ;;`);
-      expect(script).toContain(`tablet) echo "${base}${sufixo}" ;;`);
+      expect(script).toContain(`stone) echo "${base}${sufixoDe('stone')}" ;;`);
+      expect(script).toContain(`tablet) echo "${base}${sufixoDe('tablet')}" ;;`);
+      expect(sufixoDe('stone')).toBe('.stone');
+      expect(sufixoDe('tablet')).toBe('.tablet');
     });
 
     it('depois de publicado, uma saída fechada não transforma o build em falha', async () => {

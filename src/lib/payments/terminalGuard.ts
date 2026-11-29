@@ -35,6 +35,84 @@ export interface PlugPagRawResult {
   terminalSerialNumber?: string | null;
 }
 
+/**
+ * Retorno cru do DeepLink de pagamento da Stone (payment-app://pay), como a ponte Android o repassa:
+ * os parâmetros da URL de retorno, sem interpretação. Doc: sdkandroid.stone.com.br (Pagamento — DeepLink).
+ * O retorno traz atk/itk (chaves da transação), authorization_code, brand, amount (centavos) e code
+ * ("0" = sucesso). Não traz serial da maquininha nem um campo chamado NSU.
+ */
+export interface StoneDeepLinkRaw {
+  request_id?: string | null;
+  code?: string | null;
+  success?: string | null;
+  reason?: string | null;
+  response_code?: string | null;
+  message?: string | null;
+  atk?: string | null;
+  itk?: string | null;
+  nsu?: string | null;
+  authorization_code?: string | null;
+  brand?: string | null;
+  installment_count?: string | null;
+  pan?: string | null;
+  type?: string | null;
+  entry_mode?: string | null;
+  /** Valor em centavos, como a Stone devolve no retorno. */
+  amount?: string | number | null;
+  authorization_date_time?: string | null;
+  /** Serial lido do aparelho pela ponte Android (pode faltar). */
+  terminal_serial?: string | null;
+}
+
+/**
+ * Política de prova da Stone embarcada. A doc do DeepLink não diz que o ATK é o NSU do comprovante:
+ * enquanto o Will não conferir isso num comprovante real, só um campo `nsu` explícito vale como NSU
+ * e toda aprovação sem ele vai para revisão manual. Depois da conferência, troque para true.
+ */
+export const STONE_PROOF_POLICY = { atkAsNsu: false } as const;
+
+export interface StoneVerdict {
+  status: GuardStatus;
+  code: string;
+  message: string | null;
+  nsu: string | null;
+  authorization_code: string | null;
+  terminal_serial: string | null;
+}
+
+/** Não autorizada pelo emissor (exemplo da doc: success=false, reason=1016, code=-6). */
+const STONE_NOT_AUTHORIZED = new Set(['-6']);
+/** Falhas locais da ponte Android: o app de pagamento da Stone nem chegou a abrir, nada foi cobrado. */
+const STONE_NOT_STARTED = new Set(['TF_APP_NOT_FOUND', 'TF_INVALID_REQUEST', 'TF_BUSY']);
+
+export function classifyStoneDeepLink(
+  raw: StoneDeepLinkRaw,
+  expected: { amount_cents: number; registered_serial?: string | null },
+  policy: { atkAsNsu: boolean } = STONE_PROOF_POLICY,
+): StoneVerdict {
+  const code = clean(raw.code);
+  const message = clean(raw.message) || null;
+  const base = { nsu: null, authorization_code: null, terminal_serial: null };
+  const failed = clean(raw.success).toLowerCase() === 'false';
+  if (code !== '0' || failed) {
+    // Só a recusa explícita do autorizador é recusa. Qualquer outra falha (app encerrado, timeout, código
+    // desconhecido) pode ter acontecido depois da cobrança: revisão manual, nunca repetir sozinho.
+    if (STONE_NOT_STARTED.has(code)) return { status: 'DECLINED', code, message, ...base };
+    if (STONE_NOT_AUTHORIZED.has(code) || clean(raw.reason) === '1016') {
+      return { status: 'DECLINED', code: clean(raw.reason) || code, message, ...base };
+    }
+    return { status: 'MANUAL_REVIEW', code: code ? `STONE_${code}` : 'STONE_UNKNOWN_RESULT', message, ...base };
+  }
+  const nsu = clean(raw.nsu) || (policy.atkAsNsu ? clean(raw.atk) : '');
+  const serial = clean(raw.terminal_serial) || clean(expected.registered_serial);
+  const paid = parseCents(raw.amount);
+  const proof = { nsu: nsu || null, authorization_code: clean(raw.authorization_code) || null, terminal_serial: serial || null };
+  // A Stone devolve o valor cobrado: sem ele não dá para conferir e não se aprova.
+  const missing = paid === null ? 'APPROVED_WITHOUT_AMOUNT' : missingApprovalProof({ ...proof, paid_amount_cents: paid }, { amount_cents: expected.amount_cents });
+  if (missing) return { status: 'MANUAL_REVIEW', code: missing, message, ...proof };
+  return { status: 'APPROVED', code: '0', message, ...proof };
+}
+
 export type GuardStatus = 'APPROVED' | 'DECLINED' | 'CANCELLED' | 'BUSY' | 'MANUAL_REVIEW';
 
 export interface GuardVerdict {

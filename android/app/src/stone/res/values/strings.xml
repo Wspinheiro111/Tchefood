@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Esquema de retorno do DeepLink da Stone (return_scheme / SCHEME_RETURN). Precisa ser igual ao do manifest. -->
+    <string name="stone_return_scheme" translatable="false">tchefood</string>
+</resources>

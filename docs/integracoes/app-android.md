@@ -3,14 +3,15 @@
 Projeto em `android/`. É uma casca nativa: uma WebView com o Tchê Food e as pontes de hardware.
 O sistema é o mesmo do navegador (`npm run build` → `dist/`), então toda tela nova já entra no APK.
 
-## Dois APKs
+## Três APKs
 
 | Variante | Onde instalar | Cobrança | Impressão |
 |---|---|---|---|
 | `pagbank` (`food.tche.smartpos`) | Moderninha Smart / SmartPOS PagBank | PlugPag dentro da máquina (`window.PlugPagBridge`) | Bobina pelo PlugPag; rede e Bluetooth pelo `SmartPosNative` |
+| `stone` (`food.tche.smartpos.stone`) | Maquininha Android da Stone (apps Stone já instalados) | App de pagamento da Stone por DeepLink (`window.StoneBridge`) | Bobina pelo app de impressão da Stone; rede e Bluetooth pelo `SmartPosNative` |
 | `tablet` (`food.tche.smartpos.tablet`) | Celular ou tablet Android comum | Pela nuvem: Stone Connect, Mercado Pago Point (ou simulador) | Rede e Bluetooth pelo `SmartPosNative` |
 
-As duas podem ficar instaladas juntas. No iPhone/iPad o caminho é o PWA (instalar pelo navegador), com TEF pela nuvem.
+As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/iPad o caminho é o PWA (instalar pelo navegador), com TEF pela nuvem.
 
 ## Pontes
 
@@ -19,6 +20,30 @@ As duas podem ficar instaladas juntas. No iPhone/iPad o caminho é o PWA (instal
 - `PlugPagJsBridge` (só `pagbank`): pagamento, última transação aprovada e impressão. Mesmas regras do
   W9 Smart PagBank do Tchê Vendas: uma instância, comandos serializados, `isServiceBusy()` antes, resultado cru
   para o `terminalGuard.ts` decidir. Nada inventa NSU.
+
+- `StoneBridge` (só `stone`): abre o app de pagamento da Stone pelo DeepLink `payment-app://pay` (valor em centavos,
+  `credit|debit|pix`, à vista) e devolve o retorno CRU (`code`, `atk`, `itk`, `authorization_code`, `brand`, `amount`...)
+  em `window.onStoneResult`. Quem decide é o `classifyStoneDeepLink` (`terminalGuard.ts`): só `code=0` com
+  autorização, serial, NSU e valor igual aprova; só a recusa explícita do autorizador (`-6`/`1016`) é recusa; o resto
+  vai para revisão manual. Falhas locais (`TF_*`, o app da Stone nem abriu) viram recusa, porque nada foi cobrado.
+  Imprime pelo `printer-app://print`. Não precisa do SDK da Stone nem do token do PackageCloud (o DeepLink usa os apps
+  que a Stone já instala na máquina).
+
+### Stone: o que a doc da Stone não diz
+
+- O retorno do DeepLink traz `atk` (chave da transação no autorizador), mas não um campo chamado NSU, e não traz o
+  serial da maquininha. Por isso `STONE_PROOF_POLICY.atkAsNsu` nasce `false`: toda aprovação sem NSU explícito vai
+  para revisão manual até o Will conferir, num comprovante real, que o ATK é o NSU impresso. Depois disso, troque
+  para `true` num PR pequeno.
+- Serial: a ponte tenta ler o serial do Android (muitos firmwares bloqueiam); se não vier, vale o serial do cadastro
+  da maquininha, como no PagBank. A leitura oficial (`Stone.getPosAndroidDevice()`) exige o SDK, que exige o token
+  do PackageCloud entregue no credenciamento da Stone.
+- Se o Android recriar a tela enquanto o app da Stone está aberto, o resultado que chegar sem a página esperando fica
+  guardado em `StoneBridge.takeOrphan()` (nada é descartado); a conferência automática disso ainda não existe: confira
+  o extrato da maquininha.
+- O app de pagamento da Stone fecha sozinho com `ABORTED_BY_TIMEOUT` após 20 s sem interação do cliente.
+- A maquininha tem de ter os apps Stone instalados e estar ativada (StoneCode); o APK de revenda comum só instala
+  por `adb`/fontes desconhecidas se a Stone liberar o modelo (processo de parceria).
 
 A WebView só navega na origem do app. Links externos (WhatsApp, consulta da NFC-e) abrem fora, para as pontes
 nunca ficarem visíveis a uma página de terceiros.
@@ -49,8 +74,9 @@ próprio comando roda sem a trava, então um daemon que sobrevive ao build não 
 (já vêm no Linux e no Mac).
 
 ```bash
-bash scripts/build-apk.sh            # pagbank e tablet
+bash scripts/build-apk.sh            # pagbank, stone e tablet
 bash scripts/build-apk.sh pagbank    # só a Moderninha Smart
+bash scripts/build-apk.sh stone      # só a maquininha Android da Stone
 ```
 
 **Google Cloud Shell** (grátis, só precisa de conta Google; abre em shell.cloud.google.com):
@@ -79,6 +105,7 @@ PagBank exige cadastro de desenvolvedor PagBank e APK de release assinado com a 
 
 ## Ainda não feito
 
-- Stone embarcado (`window.StoneBridge`, deeplink `stone-sdk://pay`): a Stone hoje vai pelo Connect 2.0, pela nuvem.
+- Stone embarcado: teste na maquininha real (retorno do DeepLink, serial, ATK × NSU) e cancelamento/estorno por
+  DeepLink (`cancel-app://cancel`, que pede o ATK).
 - Publicação nas lojas (PagBank, Play). O APK de release assinado já sai do `scripts/build-apk.sh`
   (`docs/apk-release.md`).

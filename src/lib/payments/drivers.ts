@@ -14,11 +14,13 @@ import {
   IdempotencyRegistry,
   SerialQueue,
   classifyPlugPagResult,
+  classifyStoneDeepLink,
   manualReviewMessage,
   missingApprovalProof,
   parseCents,
   terminalUserReference,
   type PlugPagRawResult,
+  type StoneDeepLinkRaw,
 } from './terminalGuard';
 import { UniversalEscPosBuilder } from '../../services/printer/escposBuilder';
 import { MercadoPagoPointDriver } from './mercadoPagoPointDriver';
@@ -272,20 +274,24 @@ export class MockTerminalDriver implements IPaymentTerminalDriver {
 // StonePosDriver — TEF POS Sem Fio (Stone Connect) + DeepLink local
 // ---------------------------------------------------------------------------
 interface StoneBridge {
+  /** Abre o app de pagamento da Stone (DeepLink) e devolve o retorno em window.onStoneResult. */
   pay?: (json: string) => void;
+  /** Imprime linhas de texto na bobina pelo app de impressão da Stone (DeepLink). false = nem abriu. */
+  print?: (linesJson: string) => boolean;
 }
-
-type StoneNativeResult = TerminalResult & { request_id?: string };
 
 /**
  * Cobranças nativas da Stone em andamento. A maquininha processa uma por vez,
  * e cada resultado do callback window.onStoneResult é entregue à cobrança
  * que o originou (pelo request_id), nunca à última que foi iniciada.
  */
-const stoneInFlight = new Map<string, (r: TerminalResult) => void>();
+const stoneIdempotency = new IdempotencyRegistry<ChargeRequest, TerminalResult>(
+  (r) => `${r.idempotency_key}|${Math.round(r.amount * 100)}|${r.method}|${r.order_id}`,
+);
+const stoneInFlight = new Map<string, (r: StoneDeepLinkRaw) => void>();
 
 function installStoneCallback(): void {
-  const w = window as unknown as { onStoneResult?: (r: StoneNativeResult) => void };
+  const w = window as unknown as { onStoneResult?: (r: StoneDeepLinkRaw) => void };
   w.onStoneResult = (r) => {
     const id = r.request_id ?? (stoneInFlight.size === 1 ? stoneInFlight.keys().next().value : undefined);
     const resolve = id ? stoneInFlight.get(id) : undefined;
@@ -306,39 +312,71 @@ export class StonePosDriver implements IPaymentTerminalDriver {
     this.fallback = new MockTerminalDriver('STONE', mode, terminal);
   }
 
-  /** URL do DeepLink usada quando o app roda embarcado na Stone (stone-sdk://pay). */
-  static deepLink(req: ChargeRequest): string {
-    const type = req.method === 'CREDIT' ? 'credit' : req.method === 'DEBIT' ? 'debit' : 'pix';
-    const params = new URLSearchParams({
-      amount: Math.round(req.amount * 100).toString(),
-      editable_amount: '0',
-      transaction_type: type,
-      installment_type: 'none',
-      order_id: req.idempotency_key,
-      return_scheme: 'tchefood',
-    });
-    return `stone-sdk://pay?${params.toString()}`;
+  /**
+   * Pedido que a ponte Android transforma no DeepLink payment-app://pay (a URL é montada no Android, com
+   * Uri.Builder, para a codificação ser a do sistema). Valor em centavos; sem parcelamento: à vista.
+   */
+  static payload(req: ChargeRequest): { request_id: string; amount_cents: number; transaction_type: 'credit' | 'debit' | 'pix' } {
+    return {
+      request_id: req.request_id,
+      amount_cents: Math.round(req.amount * 100),
+      transaction_type: req.method === 'CREDIT' ? 'credit' : req.method === 'DEBIT' ? 'debit' : 'pix',
+    };
   }
 
   async charge(req: ChargeRequest): Promise<TerminalResult> {
     const bridge = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
     if (this.mode === 'SMARTPOS_EMBEDDED' && bridge?.pay) {
+      const serial = this.terminal?.serial_number ?? 'STONE-EMBEDDED';
+      const terminalId = this.terminal?.id ?? null;
       // Integração nativa: o app Android devolve o resultado via callback window.onStoneResult.
-      if (stoneInFlight.size > 0) {
+      if (stoneInFlight.size > 0 && !stoneInFlight.has(req.request_id)) {
         return {
           status: 'DECLINED',
           acquirer: 'STONE',
           reason: 'Maquininha ocupada com outra cobrança. Aguarde a resposta.',
-          terminal_serial: this.terminal?.serial_number ?? 'STONE-EMBEDDED',
-          terminal_id: this.terminal?.id ?? null,
+          terminal_serial: serial,
+          terminal_id: terminalId,
         };
       }
       installStoneCallback();
-      // Aprovação sem NSU/autorização/serial vira revisão manual (regra do Tchê Vendas).
-      return new Promise<TerminalResult>((resolve) => {
-        stoneInFlight.set(req.request_id, (r) => resolve(guardApproved(r, req)));
-        bridge.pay?.(JSON.stringify({ deeplink: StonePosDriver.deepLink(req), ...req }));
+      const amountCents = Math.round(req.amount * 100);
+      const review = (code: string): TerminalManualReview => ({
+        status: 'MANUAL_REVIEW', acquirer: 'STONE', reason: manualReviewMessage('STONE', code), failure_code: code, terminal_serial: serial, terminal_id: terminalId,
       });
+      // Mesmo request_id não cobra duas vezes; com outro valor/forma é conflito.
+      return stoneIdempotency.run(req.request_id, req, async (): Promise<TerminalResult> => {
+        const raw = await new Promise<StoneDeepLinkRaw>((resolve) => {
+          stoneInFlight.set(req.request_id, resolve);
+          try {
+            bridge.pay?.(JSON.stringify(StonePosDriver.payload(req)));
+          } catch {
+            // A ponte caiu depois de talvez abrir o app de pagamento: a cobrança pode ter passado.
+            stoneInFlight.delete(req.request_id);
+            resolve({ code: 'BRIDGE_EXCEPTION' });
+          }
+        });
+        // Aprovação só com prova completa; qualquer coisa incerta vira revisão manual (regra do Tchê Vendas).
+        const verdict = classifyStoneDeepLink(raw, { amount_cents: amountCents, registered_serial: this.terminal?.serial_number ?? null });
+        if (verdict.status === 'MANUAL_REVIEW') return review(verdict.code);
+        if (verdict.status !== 'APPROVED') {
+          return { status: 'DECLINED', acquirer: 'STONE', reason: `${verdict.message ?? 'Recusada'} (${verdict.code})`, terminal_serial: serial, terminal_id: terminalId };
+        }
+        const brandRaw = (raw.brand ?? '').trim().toUpperCase();
+        const brand: CardBrand = req.method === 'PIX' ? 'PIX' : brandRaw.includes('MASTER') ? 'MASTERCARD' : brandRaw.includes('ELO') ? 'ELO' : brandRaw.includes('VISA') ? 'VISA' : (brandRaw as CardBrand);
+        return {
+          status: 'APPROVED',
+          acquirer: 'STONE',
+          acquirer_cnpj: ACQUIRER_CNPJ.STONE,
+          card_brand: brand,
+          nsu: verdict.nsu ?? '',
+          authorization_code: verdict.authorization_code ?? '',
+          terminal_serial: verdict.terminal_serial ?? serial,
+          terminal_id: terminalId,
+          masked_pan: null,
+          mode: this.mode,
+        };
+      }, () => review('IDEMPOTENCY_CONFLICT'));
     }
     // TEF POS Sem Fio: em produção a cobrança vai para a fila do terminal
     // (serial STONE-01/02) via Stone Connect. Sem credenciais, o terminal
@@ -347,6 +385,11 @@ export class StonePosDriver implements IPaymentTerminalDriver {
   }
 
   async print(lines: string[]): Promise<void> {
+    const stone = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
+    if (this.mode === 'SMARTPOS_EMBEDDED' && stone?.print) {
+      if (!stone.print(JSON.stringify(lines))) throw new Error('App de impressão da Stone não encontrado');
+      return;
+    }
     // Stone embarcada: bobina interna pela ponte ESC/POS do app Android (SmartPosJsBridge).
     const native = (window as unknown as { SmartPosNative?: { printInternalEscPos?: (b64: string) => string } }).SmartPosNative;
     if (this.mode === 'SMARTPOS_EMBEDDED' && native?.printInternalEscPos) {
@@ -362,6 +405,14 @@ export class StonePosDriver implements IPaymentTerminalDriver {
   }
 
   abort(requestId: string): void {
+    // Cobrança nativa em andamento: o operador desistiu de esperar, mas a Stone pode ter cobrado. Nunca
+    // vira "recusada": vai para revisão manual (confira o extrato da maquininha).
+    const pending = stoneInFlight.get(requestId);
+    if (pending) {
+      stoneInFlight.delete(requestId);
+      pending({ code: 'ABORTED_BY_OPERATOR' });
+      return;
+    }
     this.fallback.abort(requestId);
   }
 }

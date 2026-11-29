@@ -54,7 +54,7 @@ Opcionais: `TCHEFOOD_KEY_ALIAS` (padrão `tchefood`), `TCHEFOOD_VERSION_CODE` e 
    já publicados.
 4. **Confere cada APK pronto, antes de publicar**: assinatura válida, exatamente um signatário, certificado igual
    ao oficial, esquema v2 presente e nenhum v3 ou v3.1 (que poderiam trazer uma troca de chave embutida),
-   alinhamento, pacote da variante (`food.tche.smartpos` no pagbank, `food.tche.smartpos.tablet` no tablet),
+   alinhamento, pacote da variante (`food.tche.smartpos` no pagbank, `food.tche.smartpos.stone` no stone, `food.tche.smartpos.tablet` no tablet),
    `versionCode` e `versionName` legíveis e iguais nas duas variantes, e APK não depurável. O script assina sem
    o esquema v1 (o app exige Android 7.1 ou mais novo, que usa o v2); a conferência não tem como provar a
    ausência do v1, porque o `apksigner` não o avalia para essa versão mínima do Android.
