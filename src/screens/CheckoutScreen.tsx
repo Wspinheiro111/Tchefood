@@ -3,7 +3,7 @@ import { ArrowLeft, Banknote, CheckCircle2, CreditCard, Divide, ListChecks, QrCo
 import { awaitPersisted, NFCE_ALREADY_ISSUED, useTcheStore } from '../store/useTcheStore';
 import type { ActionResult, OperationMode, Payment } from '../types';
 import { computeEqualShare, computeItemsShare, formatBRL, round2, toCents } from '../lib/money';
-import { acknowledgeStoneCharge, acknowledgeStoneChargeDurably, createDriver, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
+import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
 import { cardReceiptLines, conferenceLines } from '../lib/receipts';
 import { uuid } from '../lib/ids';
 import { getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
@@ -309,7 +309,18 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
             charge_request_id: req.request_id,
           });
         }
-        await acknowledgeStoneChargeDurably(req.request_id, awaitPersisted); // a recusa já está gravada no aparelho
+        const declinedAck = await acknowledgeStoneChargeChecked(req.request_id, awaitPersisted); // a recusa já está gravada no aparelho
+        if (declinedAck.outcome === 'refused') {
+          // A Stone mandou outro retorno depois da recusa: a recusa não vale sozinha. A reserva NÃO sai; confere (P0-75-31).
+          void (setReviewHold({
+            order_id: orderId, amount, reason: STONE_RESULT_CHANGED_MESSAGE, code: STONE_RESULT_CHANGED, method,
+            acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
+            idempotency_key, item_ids: itemIds, evidence: { ...(declinedAck.evidence ?? {}) },
+          }));
+          settleClaim();
+          toast.alert(`⚠️ ${STONE_RESULT_CHANGED_MESSAGE}`);
+          return;
+        }
         // Nada cobrado: a reserva sai.
         noCharge(`Maquininha recusou: ${result.reason}`);
         toast.error(`❌ ${declineMessage(result.reason).text}`);
@@ -346,7 +357,17 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         toast.alert(`⚠️ Aprovado na maquininha, mas não registrado: ${r.error}`);
         return;
       }
-      await acknowledgeStoneChargeDurably(req.request_id, awaitPersisted); // o pagamento já está gravado no aparelho (senão a recuperação confere e confirma)
+      const approvedAck = await acknowledgeStoneChargeChecked(req.request_id, awaitPersisted); // o pagamento já está gravado no aparelho (senão a recuperação confere e confirma)
+      if (approvedAck.outcome === 'refused') {
+        // Retorno conflitante depois da aprovação: trava a conta para conferência (P0-75-31).
+        void (setReviewHold({
+          order_id: orderId, amount, reason: STONE_RESULT_CHANGED_MESSAGE, code: STONE_RESULT_CHANGED, method,
+          acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
+          idempotency_key, item_ids: itemIds, evidence: { ...(result.evidence ?? {}), ...(approvedAck.evidence ?? {}) },
+        }));
+        toast.alert(`⚠️ ${STONE_RESULT_CHANGED_MESSAGE}`);
+        return;
+      }
       afterApproved(r.data.payment, r.data.closed, result.masked_pan, driver);
     } catch (e) {
       // Fim desconhecido: a reserva (se houver) fica no servidor e aparece na lista de reservas presas.

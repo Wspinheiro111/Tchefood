@@ -285,14 +285,14 @@ describe('StonePosDriver nativo', () => {
   describe('pagamento já registrado com a mesma chave', () => {
     const approvedRaw = { id: 'p1', state: 'result', request_id: 'p1', order_matched: 'true', order_ref: 'ord-1', idempotency_key: 'KPAID', transaction_type: 'debit', amount_cents: 20000, rev: 3, code: '0', success: 'true', amount: '20000', atk: 'A1', nsu: '555', authorization_code: 'AUT1', type: 'debit', terminal_serial: 'S1' };
     const declinedRaw = { id: 'p1', state: 'result', request_id: 'p1', order_matched: 'true', order_ref: 'ord-1', idempotency_key: 'KPAID', transaction_type: 'debit', amount_cents: 20000, rev: 3, code: '-6', success: 'false', reason: '1016', response_code: '-6' };
-    const run = async (item: Record<string, unknown>, payment: { status: string; amount: number; method: string; nsu: string | null; authorization_code: string | null } | null) => {
+    const run = async (item: Record<string, unknown>, payment: { status: string; amount: number; method: string; nsu: string | null; authorization_code: string | null; order_id?: string; acquirer?: string; terminal_serial?: string | null } | null) => {
       const acked: string[] = [];
       g.window = { StoneBridge: { unresolved: () => JSON.stringify([item]), ack: (id: string, rev: string) => { acked.push(`${id}@${rev}`); return true; } } };
       const holds: Array<Record<string, unknown>> = [];
       const out = await recoverStoneUnresolved({ hold: (h) => holds.push(h as unknown as Record<string, unknown>), findPayment: () => payment, durable: async () => true });
       return { acked, holds, out };
     };
-    const paid = { status: 'APPROVED', amount: 200, method: 'DEBIT', nsu: '555', authorization_code: 'AUT1' };
+    const paid = { status: 'APPROVED', amount: 200, method: 'DEBIT', nsu: '555', authorization_code: 'AUT1', order_id: 'ord-1', acquirer: 'STONE', terminal_serial: 'S1' };
 
     it('aprovado e igual em tudo: só o ack, sem trava', async () => {
       const r = await run(approvedRaw, paid);

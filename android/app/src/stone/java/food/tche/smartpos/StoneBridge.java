@@ -242,6 +242,7 @@ final class StoneBridge {
             String serial = deviceSerial();
             if (serial != null) o.put("terminal_serial", serial);
             if (e.storageFailed) o.put("storage_failed", "true");
+            if (e.conflictsDropped > 0) o.put("conflicts_dropped", Integer.toString(e.conflictsDropped));
             if (!e.conflicts.isEmpty()) {
                 JSONArray cs = new JSONArray();
                 for (Map<String, String> c : e.conflicts) {

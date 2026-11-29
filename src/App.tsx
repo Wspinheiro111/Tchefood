@@ -118,7 +118,7 @@ function AppBody() {
           // O pagamento inteiro (não só a chave): a recuperação só confirma o que bate em tudo com o retorno da Stone.
           findPayment: (k) => {
             const p = useTcheStore.getState().payments.find((x) => x.idempotency_key === k);
-            return p ? { status: p.status, amount: p.amount, method: p.method, nsu: p.nsu, authorization_code: p.authorization_code } : null;
+            return p ? { status: p.status, amount: p.amount, method: p.method, nsu: p.nsu, authorization_code: p.authorization_code, order_id: p.order_id, acquirer: p.acquirer, terminal_serial: p.terminal_serial } : null;
           },
           existingHold: (k) => getReviewHoldByKey(k),
           durable: awaitPersisted,

@@ -355,6 +355,10 @@ export interface StoneUnresolvedItem extends StoneDeepLinkRaw {
   storage_failed?: string;
   /** Retornos diferentes do primeiro para a mesma cobrança (estado "conflict"): nada foi descartado. */
   conflicts?: Array<Record<string, unknown>>;
+  /** Retornos distintos que passaram do limite do livro e não ficaram guardados (o ack definitivo é recusado). */
+  conflicts_dropped?: number | string;
+  /** Serial lido do aparelho pela ponte no momento da leitura. */
+  terminal_serial?: string | null;
 }
 
 /** Como foi a leitura das pendências da ponte: sem ponte, lida (talvez vazia) ou com erro (não se sabe o que há). */
@@ -414,14 +418,44 @@ export function acknowledgeStoneCharge(requestId: string, opts: { afterHold?: bo
  * da ponte. `durable` confirma a gravação (awaitPersisted); sem confirmação o ack espera a recuperação (P0 durabilidade).
  */
 export async function acknowledgeStoneChargeDurably(requestId: string, durable: () => Promise<boolean>): Promise<boolean> {
-  if (!stoneRevs.has(requestId)) return false;
+  return (await acknowledgeStoneChargeChecked(requestId, durable)).outcome === 'acked';
+}
+
+/**
+ * Como terminou o ack de um desfecho da Stone:
+ * - acked: a ponte tirou o resultado da lista (versão conferida).
+ * - not_stone: a cobrança não veio do livro da Stone (sem versão guardada): nada a conferir aqui.
+ * - not_durable: o desfecho ainda não está gravado no aparelho; a ponte o mantém e a recuperação confere. O resultado em si
+ *   não mudou: quem chamou segue como antes.
+ * - refused: a ponte recusou o ack porque o resultado MUDOU (retorno conflitante ou versão nova) ou não foi possível saber.
+ *   O desfecho que a tela recebeu não vale mais sozinho: a reserva NÃO sai e a conta vai para conferência (P0-75-31).
+ */
+export type StoneAckOutcome = 'acked' | 'not_stone' | 'not_durable' | 'refused';
+
+export const STONE_RESULT_CHANGED = 'STONE_RESULT_CHANGED';
+export const STONE_RESULT_CHANGED_MESSAGE = 'A Stone enviou outro retorno para esta cobrança depois do primeiro. Não cobre de novo e não libere o saldo: confira o comprovante e o extrato da maquininha.';
+
+export async function acknowledgeStoneChargeChecked(
+  requestId: string,
+  durable: () => Promise<boolean>,
+): Promise<{ outcome: StoneAckOutcome; evidence?: Record<string, string> }> {
+  const rev = stoneRevs.get(requestId);
+  if (rev === undefined) return { outcome: 'not_stone' };
   let saved = false;
   try {
     saved = await durable();
   } catch {
     saved = false;
   }
-  return saved ? acknowledgeStoneCharge(requestId) : false;
+  if (saved && acknowledgeStoneCharge(requestId)) return { outcome: 'acked' };
+  // Não confirmou: o resultado mudou debaixo da tela? Lê o que a ponte guarda agora.
+  const read = readStoneUnresolved();
+  const item = read.items.find((i) => i.id === requestId || i.request_id === requestId);
+  if (read.status === 'error') return { outcome: 'refused', evidence: { ledger_read: 'error' } };
+  if (item && (item.state === 'conflict' || String(item.rev ?? '') !== rev || (item.conflicts ?? []).length > 0)) {
+    return { outcome: 'refused', evidence: stoneEvidence(item) };
+  }
+  return { outcome: saved && !item ? 'acked' : 'not_durable' };
 }
 
 const EVIDENCE_KEYS = ['atk', 'itk', 'nsu', 'authorization_code', 'brand', 'amount', 'code', 'success', 'reason', 'response_code', 'type', 'installment_count', 'authorization_date_time', 'entry_mode'] as const;
@@ -437,15 +471,20 @@ export function stoneEvidence(item: Partial<StoneUnresolvedItem>): Record<string
   };
   pick(item as unknown as Record<string, unknown>, '');
   // Retornos conflitantes (P1-75-27): guardados com prefixo, nunca misturados ao primeiro.
-  (item.conflicts ?? []).slice(0, 5).forEach((c, i) => pick(c, `conflito${i + 1}_`));
+  (item.conflicts ?? []).slice(0, 50).forEach((c, i) => pick(c, `conflito${i + 1}_`));
   if (item.state !== undefined) ev.ledger_state = String(item.state);
   if (item.storage_failed) ev.storage_failed = item.storage_failed;
+  if (item.conflicts_dropped !== undefined && Number(item.conflicts_dropped) > 0) ev.conflitos_descartados = String(item.conflicts_dropped);
   return ev;
 }
 
 /** Pagamento já registrado com a chave da operação, só o que a recuperação confere. */
 export interface StonePaymentView {
   status: string;
+  /** Comanda, adquirente e serial gravados no pagamento: a recuperação confere a identidade, não só o valor (P1-75-25). */
+  order_id?: string;
+  acquirer?: string;
+  terminal_serial?: string | null;
   /** Em reais, como o Payment do app. */
   amount: number;
   method: string;
@@ -472,13 +511,20 @@ export interface StoneRecoveryDeps {
  * conflito, sem resultado ou ambíguo nunca confere: vira trava de conferência.
  */
 export function stonePaymentMatches(item: StoneUnresolvedItem, p: StonePaymentView): boolean {
-  if (item.state !== 'result' || (item.conflicts ?? []).length > 0) return false;
+  if (item.state !== 'result' || (item.conflicts ?? []).length > 0 || Number(item.conflicts_dropped ?? 0) > 0) return false;
+  // Identidade da operação original: a mesma comanda, a mesma adquirente e a mesma maquininha (P1-75-25).
+  if (p.order_id !== undefined && item.order_ref && p.order_id !== item.order_ref) return false;
+  if (p.acquirer !== undefined && p.acquirer !== 'STONE') return false;
   const cents = Number(item.amount_cents);
   const type = (item.transaction_type ?? '').toLowerCase() as 'credit' | 'debit' | 'pix';
   if (!Number.isFinite(cents) || Math.round(p.amount * 100) !== cents || p.method.toLowerCase() !== type) return false;
   const verdict = classifyStoneDeepLink(item, { request_id: item.request_id ?? '', amount_cents: cents, method: type, registered_serial: null });
   if (p.status === 'DECLINED') return verdict.status === 'DECLINED';
   if (p.status === 'APPROVED') {
+    // Aprovado: o serial lido da maquininha no retorno e o do pagamento precisam existir e ser o mesmo.
+    const returned = (item.terminal_serial ?? '').trim();
+    const registered = (p.terminal_serial ?? '').trim();
+    if (!returned || !registered || returned !== registered) return false;
     return verdict.status === 'APPROVED' && (p.nsu ?? '') === (verdict.nsu ?? '') && (p.authorization_code ?? '') === (verdict.authorization_code ?? '');
   }
   return false;

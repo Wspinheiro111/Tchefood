@@ -46,16 +46,22 @@ final class StoneLedger {
     static final String UNMATCHED = "unmatched";
     /** Retorno diferente do já guardado para o mesmo order_id: nada é descartado, o gerente confere (P1-75-27). */
     static final String CONFLICT = "conflict";
-    /** No máximo estes retornos conflitantes ficam guardados por cobrança (os demais só sobem a versão). */
-    static final int MAX_CONFLICTS = 5;
+    /**
+     * No máximo estes retornos DISTINTOS ficam guardados por cobrança (retransmissão idêntica não conta). Passou disso, o
+     * primeiro e o mais recente ficam, o do meio sai (só a impressão digital dele permanece) e `conflictsDropped` sobe: com
+     * evidência não preservada o ack definitivo é recusado e a pendência continua visível (P1-75-27).
+     */
+    static final int MAX_CONFLICTS = 50;
+    /** Limite das impressões digitais guardadas por cobrança (para reconhecer retransmissões depois da poda). */
+    static final int MAX_FINGERPRINTS = 200;
 
     /** Campos do retorno da Stone que o livro aceita; tudo o mais (PIN, CVV, PAN completo...) é descartado. */
     private static final java.util.Set<String> ALLOWED = new java.util.HashSet<>(java.util.Arrays.asList(
             "order_id", "code", "success", "reason", "response_code", "message", "atk", "itk", "nsu", "authorization_code",
-            "brand", "amount", "type", "installment_count", "authorization_date_time", "entry_mode", "pan"));
+            "brand", "amount", "type", "installment_count", "authorization_date_time", "entry_mode"));
     private static final int MAX_VALUE_LEN = 256;
 
-    /** Só os campos permitidos, com tamanho limitado; "pan" só mascarado (nunca 7 dígitos seguidos). */
+    /** Só os campos permitidos, com tamanho limitado. Número de cartão (pan) nunca entra, mascarado ou não (P2-75-29). */
     static Map<String, String> sanitize(Map<String, String> params) {
         Map<String, String> out = new LinkedHashMap<>();
         for (Map.Entry<String, String> p : params.entrySet()) {
@@ -63,7 +69,6 @@ final class StoneLedger {
             String v = p.getValue();
             if (k == null || v == null || !ALLOWED.contains(k)) continue;
             if (v.length() > MAX_VALUE_LEN) v = v.substring(0, MAX_VALUE_LEN);
-            if (k.equals("pan") && v.matches(".*\\d{7,}.*")) continue;
             out.put(k, v);
         }
         return out;
@@ -95,6 +100,10 @@ final class StoneLedger {
         final Map<String, String> result = new LinkedHashMap<>();
         /** Retornos diferentes do primeiro, recebidos depois para o mesmo order_id (P1-75-27). */
         final List<Map<String, String>> conflicts = new ArrayList<>();
+        /** Retornos distintos que passaram do limite e não puderam ficar guardados (só a impressão digital resta). */
+        int conflictsDropped;
+        /** Impressões digitais (SHA-256) de todo retorno já recebido para esta cobrança: sobrevivem à poda do resultado cru. */
+        final java.util.LinkedHashSet<String> fingerprints = new java.util.LinkedHashSet<>();
     }
 
     /** Cópia imutável de uma cobrança, feita dentro da seção sincronizada do livro (P0-75-20). */
@@ -110,6 +119,7 @@ final class StoneLedger {
         final long rev;
         final Map<String, String> result;
         final List<Map<String, String>> conflicts;
+        final int conflictsDropped;
         /** O disco não gravou a última mudança: este é o único exemplar da evidência. */
         final boolean storageFailed;
 
@@ -127,6 +137,7 @@ final class StoneLedger {
             List<Map<String, String>> cs = new ArrayList<>();
             for (Map<String, String> c : e.conflicts) cs.add(java.util.Collections.unmodifiableMap(new LinkedHashMap<>(c)));
             this.conflicts = java.util.Collections.unmodifiableList(cs);
+            this.conflictsDropped = e.conflictsDropped;
             this.storageFailed = storageFailed;
         }
     }
@@ -279,11 +290,19 @@ final class StoneLedger {
         if (!STARTED.equals(hit.state) && !LOST.equals(hit.state) && !LOST_ACKED.equals(hit.state)) {
             // Só a retransmissão IDÊNTICA é duplicata. Um retorno diferente (ex.: incerto e depois aprovado, ou outra
             // autorização) é evidência nova: nunca é descartada nem registra pagamento sozinha (P1-75-27).
+            String fp = fingerprint(params);
+            if (hit.fingerprints.contains(fp)) return new Receive(Match.DUPLICATE, new Snapshot(hit, false), true);
             if (!hit.result.isEmpty() && hit.result.equals(params)) return new Receive(Match.DUPLICATE, new Snapshot(hit, false), true);
             for (Map<String, String> c : hit.conflicts) {
                 if (c.equals(params)) return new Receive(Match.DUPLICATE, new Snapshot(hit, false), true);
             }
-            if (hit.conflicts.size() < MAX_CONFLICTS) hit.conflicts.add(new LinkedHashMap<>(params));
+            if (hit.conflicts.size() >= MAX_CONFLICTS) {
+                // O primeiro e o mais recente ficam; o do meio sai e isso é marcado (nunca some em silêncio).
+                hit.conflicts.remove(1);
+                hit.conflictsDropped++;
+            }
+            hit.conflicts.add(new LinkedHashMap<>(params));
+            remember(hit, fp);
             hit.state = CONFLICT;
             hit.rev++;
             boolean ok = save(all);
@@ -293,6 +312,7 @@ final class StoneLedger {
         hit.rev++;
         hit.result.clear();
         hit.result.putAll(params);
+        remember(hit, fingerprint(params));
         boolean ok = save(all);
         return new Receive(Match.MATCHED, new Snapshot(hit, !ok), ok);
     }
@@ -306,6 +326,8 @@ final class StoneLedger {
         Entry e = find(all, id);
         if (e == null) return false;
         if (e.rev != expectedRev) return false;
+        // Evidência que não coube no livro: o ack definitivo não vale, a pendência continua visível para o gerente.
+        if (CONFLICT.equals(e.state) && e.conflictsDropped > 0) return false;
         if (RESULT.equals(e.state) || UNMATCHED.equals(e.state) || CONFLICT.equals(e.state)) e.state = DELIVERED;
         else if (LOST.equals(e.state)) e.state = LOST_ACKED; // ainda não chegou resposta: o retorno tardio não pode ser descartado
         else return true; // já entregue/conferido: nada a mudar
@@ -330,6 +352,25 @@ final class StoneLedger {
     }
 
     // ---- interno -------------------------------------------------------------------------------------------
+
+    private static void remember(Entry e, String fp) {
+        if (e.fingerprints.size() < MAX_FINGERPRINTS) e.fingerprints.add(fp);
+    }
+
+    /** Impressão digital estável (SHA-256) do retorno já filtrado: mesmos campos e valores, qualquer ordem. */
+    static String fingerprint(Map<String, String> params) {
+        try {
+            java.util.TreeMap<String, String> sorted = new java.util.TreeMap<>(params);
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<String, String> p : sorted.entrySet()) sb.append(p.getKey().length()).append(':').append(p.getKey()).append('=').append(p.getValue().length()).append(':').append(p.getValue()).append('\n');
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(sb.toString().getBytes("UTF-8"));
+            StringBuilder hex = new StringBuilder();
+            for (byte b : d) hex.append(String.format("%02x", b));
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException | UnsupportedEncodingException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     private static boolean orderTaken(List<Entry> all, String order) {
         for (Entry e : all) {
@@ -408,6 +449,8 @@ final class StoneLedger {
                     case "items": e.itemIds = v; break;
                     case "opened": e.opened = "1".equals(v); break;
                     case "rev": e.rev = Math.max(1, parseLong(v)); break;
+                    case "kdrop": e.conflictsDropped = (int) Math.max(0, parseLong(v)); break;
+                    case "fps": for (String f : v.split(",")) if (!f.isEmpty()) e.fingerprints.add(f); break;
                     default:
                         if (k.startsWith("r.")) e.result.put(k.substring(2), v);
                         else if (k.matches("k\\d+\\..+")) {
@@ -438,6 +481,8 @@ final class StoneLedger {
             put(sb, "items", e.itemIds);
             put(sb, "opened", e.opened ? "1" : "0");
             put(sb, "rev", Long.toString(e.rev));
+            if (e.conflictsDropped > 0) put(sb, "kdrop", Integer.toString(e.conflictsDropped));
+            if (!e.fingerprints.isEmpty()) put(sb, "fps", String.join(",", e.fingerprints));
             for (Map.Entry<String, String> r : e.result.entrySet()) put(sb, "r." + r.getKey(), r.getValue() == null ? "" : r.getValue());
             for (int n = 0; n < e.conflicts.size(); n++) {
                 for (Map.Entry<String, String> r : e.conflicts.get(n).entrySet()) put(sb, "k" + n + "." + r.getKey(), r.getValue() == null ? "" : r.getValue());

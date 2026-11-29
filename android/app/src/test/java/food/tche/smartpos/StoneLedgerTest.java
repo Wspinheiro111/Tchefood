@@ -431,13 +431,104 @@ public class StoneLedgerTest {
             assertFalse(bad, store.data.contains("r." + bad));
         }
         assertEquals("123456", r.entry.result.get("authorization_code"));
-        // PAN mascarado é aceito; também em retorno sem dono.
-        Map<String, String> masked = ret("999", "y");
-        masked.put("pan", "411111******1111");
-        masked.put("cvv", "999");
-        StoneLedger.Snapshot u = ledger.receive(masked, 3).entry;
-        assertEquals("411111******1111", u.result.get("pan"));
+        // Retorno sem dono: o filtro é o mesmo.
+        Map<String, String> orphan = ret("999", "y");
+        orphan.put("pan", "4111 1111 1111 1111");
+        orphan.put("cvv", "999");
+        StoneLedger.Snapshot u = ledger.receive(orphan, 3).entry;
+        assertFalse(u.result.containsKey("pan"));
         assertFalse(u.result.containsKey("cvv"));
+    }
+
+    /** P2-75-29: o livro nunca guarda número de cartão, com ou sem separadores, mascarado ou não. */
+    @Test
+    public void cardNumberIsNeverStoredInAnyFormat() {
+        String[] numbers = {"4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111", "4111.1111.1111.1111", "4111/1111/1111/1111",
+                "0000 0000 0000 0000", "411111******1111", "411111 ** **** 1111", "************1111", "4111_1111_1111_1111", "41 11 11 11 11 11 11 11"};
+        for (int i = 0; i < numbers.length; i++) {
+            StoneLedger.Entry a = start("P" + i, 1000, 500 + i, 1 + i);
+            Map<String, String> m = ret(a.orderId, "k" + i);
+            m.put("pan", numbers[i]);
+            StoneLedger.Receive r = ledger.receive(m, 100 + i);
+            assertFalse(numbers[i], r.entry.result.containsKey("pan"));
+            // Conflito: o retorno diferente também chega sem o número.
+            Map<String, String> other = ret(a.orderId, "other" + i);
+            other.put("pan", numbers[i]);
+            StoneLedger.Receive c = ledger.receive(other, 200 + i);
+            assertEquals(StoneLedger.Match.CONFLICT, c.match);
+            for (Map<String, String> cf : c.entry.conflicts) assertFalse(numbers[i], cf.containsKey("pan"));
+        }
+        assertFalse(store.data.contains("pan"));
+        assertFalse(store.data.contains("4111"));
+        assertFalse(store.data.contains("0000"));
+    }
+
+    /** P1-75-27: seis, 50 e mais retornos distintos; o último sempre fica recuperável depois de reiniciar. */
+    @Test
+    public void everyDistinctConflictingReturnIsPreservedAndSurvivesARestart() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "first"), 2);
+        for (int i = 1; i <= 7; i++) ledger.receive(ret(a.orderId, "c" + i), 2 + i);
+        Map<String, String> approval = ret(a.orderId, "approved");
+        approval.put("nsu", "999999");
+        approval.put("authorization_code", "ZZZ999");
+        StoneLedger.Receive last = ledger.receive(approval, 20);
+        assertEquals(StoneLedger.Match.CONFLICT, last.match);
+        assertEquals(8, last.entry.conflicts.size());
+        assertEquals("ZZZ999", last.entry.conflicts.get(7).get("authorization_code"));
+        StoneLedger reopened = new StoneLedger(store);
+        StoneLedger.Snapshot s = reopened.unresolved(21, STALE).get(0);
+        assertEquals(8, s.conflicts.size());
+        assertEquals("999999", s.conflicts.get(7).get("nsu"));
+        // Retransmissão idêntica de qualquer um deles continua sendo duplicata.
+        assertEquals(StoneLedger.Match.DUPLICATE, reopened.receive(approval, 22).match);
+        assertEquals(StoneLedger.Match.DUPLICATE, reopened.receive(ret(a.orderId, "c3"), 23).match);
+    }
+
+    @Test
+    public void overflowKeepsFirstAndLatestAndRefusesTheDefinitiveAck() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "first"), 2);
+        int total = StoneLedger.MAX_CONFLICTS + 3;
+        for (int i = 1; i <= total; i++) ledger.receive(ret(a.orderId, "c" + i), 2 + i);
+        StoneLedger.Snapshot s = ledger.unresolved(999, STALE).get(0);
+        assertEquals(StoneLedger.MAX_CONFLICTS, s.conflicts.size());
+        assertEquals(3, s.conflictsDropped);
+        assertEquals("c1", s.conflicts.get(0).get("atk"));
+        assertEquals("c" + total, s.conflicts.get(StoneLedger.MAX_CONFLICTS - 1).get("atk"));
+        // Evidência que não coube: o ack definitivo é recusado e a pendência continua à vista.
+        assertFalse(ledger.markDelivered("A", s.rev));
+        assertEquals(1, ledger.unresolved(1000, STALE).size());
+        // Reinício preserva a marca; uma retransmissão do que já saiu do livro continua sendo duplicata.
+        StoneLedger reopened = new StoneLedger(store);
+        assertEquals(3, reopened.unresolved(1001, STALE).get(0).conflictsDropped);
+        assertEquals(StoneLedger.Match.DUPLICATE, reopened.receive(ret(a.orderId, "c2"), 1002).match);
+    }
+
+    /** P2-75-32: depois da poda do resultado cru, a retransmissão idêntica continua sendo duplicata. */
+    @Test
+    public void identicalReturnAfterPruningIsStillADuplicate() {
+        StoneLedger.Entry first = start("A", 1000, 111, 1);
+        Map<String, String> original = ret(first.orderId, "first");
+        original.put("nsu", "123456");
+        ledger.receive(original, 2);
+        assertTrue(ack("A"));
+        for (int i = 0; i < StoneLedger.MAX_ENTRIES + 1; i++) {
+            String req = "B" + i;
+            StoneLedger.Entry e = start(req, 1000, 1000 + i, 10 + i);
+            ledger.receive(ret(e.orderId, "r" + i), 11 + i);
+            assertTrue(ack(req));
+        }
+        assertTrue(ledger.get("A").result.isEmpty()); // podado
+        assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(original, 9999).match);
+        assertEquals(0, ledger.unresolved(10000, STALE).size());
+        // Um retorno de fato diferente continua sendo conflito.
+        Map<String, String> different = ret(first.orderId, "first");
+        different.put("nsu", "654321");
+        assertEquals(StoneLedger.Match.CONFLICT, ledger.receive(different, 10001).match);
+        // E o reinício mantém o reconhecimento.
+        StoneLedger reopened = new StoneLedger(store);
+        assertEquals(StoneLedger.Match.DUPLICATE, reopened.receive(original, 10002).match);
     }
 
     @Test
