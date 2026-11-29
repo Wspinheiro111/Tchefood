@@ -58,7 +58,7 @@ public class StoneLedgerTest {
     }
 
     private StoneLedger.Entry start(String req, long cents, long order, long now) {
-        StoneLedger.Begin b = ledger.begin(req, cents, "credit", order, now, STALE);
+        StoneLedger.Begin b = ledger.begin(req, cents, "credit", order, now, STALE, "", "");
         assertEquals(StoneLedger.Kind.NEW, b.kind);
         assertTrue(ledger.markOpened(req, "com.stone.pay"));
         return b.entry;
@@ -138,20 +138,20 @@ public class StoneLedgerTest {
         ledger.receive(ret(a.orderId, "x"), 2);
         ledger.markDelivered("A");
         StoneLedger reborn = new StoneLedger(store);
-        assertEquals(StoneLedger.Kind.REPEATED, reborn.begin("A", 1000, "credit", 5, 10, STALE).kind);
+        assertEquals(StoneLedger.Kind.REPEATED, reborn.begin("A", 1000, "credit", 5, 10, STALE, "", "").kind);
     }
 
     @Test
     public void secondChargeWhileFirstIsOpenIsBusy() {
         start("A", 1000, 111, 1);
-        assertEquals(StoneLedger.Kind.BUSY, ledger.begin("B", 500, "debit", 222, 2, STALE).kind);
+        assertEquals(StoneLedger.Kind.BUSY, ledger.begin("B", 500, "debit", 222, 2, STALE, "", "").kind);
     }
 
     @Test
     public void staleChargeBecomesLostAndFreesTheTerminalButIsKept() {
         StoneLedger.Entry a = start("A", 1000, 111, 1);
         long later = 1 + STALE;
-        StoneLedger.Begin b = ledger.begin("B", 500, "debit", 222, later, STALE);
+        StoneLedger.Begin b = ledger.begin("B", 500, "debit", 222, later, STALE, "", "");
         assertEquals(StoneLedger.Kind.NEW, b.kind);
         assertEquals(StoneLedger.LOST, ledger.get("A").state);
         assertTrue(ledger.unresolved(later, STALE).stream().anyMatch(e -> e.id.equals("A")));
@@ -162,16 +162,16 @@ public class StoneLedgerTest {
     @Test
     public void storageFailureOnBeginDoesNotLeaveAChargeBehind() {
         store.failWrites = true;
-        StoneLedger.Begin b = ledger.begin("A", 1000, "credit", 111, 1, STALE);
+        StoneLedger.Begin b = ledger.begin("A", 1000, "credit", 111, 1, STALE, "", "");
         assertEquals(StoneLedger.Kind.STORAGE_FAILED, b.kind);
         ledger.discardNotOpened("A"); // como a ponte faz
         store.failWrites = false;
-        assertEquals(StoneLedger.Kind.NEW, ledger.begin("A", 1000, "credit", 111, 2, STALE).kind);
+        assertEquals(StoneLedger.Kind.NEW, ledger.begin("A", 1000, "credit", 111, 2, STALE, "", "").kind);
     }
 
     @Test
     public void notOpenedChargeCanBeDiscardedButOpenedOneCannot() {
-        ledger.begin("A", 1000, "credit", 111, 1, STALE);
+        ledger.begin("A", 1000, "credit", 111, 1, STALE, "", "");
         ledger.discardNotOpened("A");
         assertEquals(null, ledger.get("A"));
         start("B", 1000, 222, 2);
@@ -183,7 +183,7 @@ public class StoneLedgerTest {
     public void orderIdsAreUniqueEvenWhenCandidateCollides() {
         StoneLedger.Entry a = start("A", 1000, 111, 1);
         ledger.receive(ret(a.orderId, "x"), 2);
-        StoneLedger.Begin b = ledger.begin("B", 1000, "credit", 111, 3, STALE);
+        StoneLedger.Begin b = ledger.begin("B", 1000, "credit", 111, 3, STALE, "", "");
         assertNotEquals(a.orderId, b.entry.orderId);
     }
 
@@ -224,7 +224,7 @@ public class StoneLedgerTest {
         }
         // O resultado cru dos mais antigos saiu, mas nenhuma request_id pode ser cobrada de novo.
         assertTrue(ledger.get("R0").result.isEmpty());
-        assertEquals(StoneLedger.Kind.REPEATED, ledger.begin("R0", 100, "credit", 5, 99999, STALE).kind);
+        assertEquals(StoneLedger.Kind.REPEATED, ledger.begin("R0", 100, "credit", 5, 99999, STALE, "", "").kind);
         assertFalse(ledger.get("R" + (StoneLedger.MAX_ENTRIES + 19)).result.isEmpty());
     }
 
@@ -242,6 +242,47 @@ public class StoneLedgerTest {
         // Depois do segundo ack, agora com resultado, é entregue de verdade.
         assertTrue(ledger.markDelivered("A"));
         assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "again"), later + 4).match);
+    }
+
+    @Test
+    public void sameFinancialOperationWithAnotherRequestIdIsRepeatedEvenAfterRestart() {
+        assertEquals(StoneLedger.Kind.NEW, ledger.begin("A", 1000, "credit", 111, 1, STALE, "K1", "mesa-10").kind);
+        ledger.markOpened("A", "p");
+        assertEquals(StoneLedger.Kind.REPEATED, ledger.begin("B", 1000, "credit", 222, 2 + STALE, STALE, "K1", "mesa-10").kind);
+        // Depois do timeout, do resultado e do ack, e depois de reiniciar.
+        StoneLedger reborn = new StoneLedger(store);
+        assertEquals(StoneLedger.Kind.REPEATED, reborn.begin("C", 1000, "credit", 333, 9 + STALE, STALE, "K1", "mesa-10").kind);
+        // Outra tentativa de pagamento (chave própria, ex.: pagamento parcial) abre normalmente.
+        assertEquals(StoneLedger.Kind.NEW, reborn.begin("D", 500, "debit", 444, 10 + STALE, STALE, "K2", "mesa-10").kind);
+    }
+
+    @Test
+    public void noNewChargeWhileTheDiskRefusesToSave() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        store.failWrites = true;
+        ledger.receive(ret(a.orderId, "x"), 2);
+        assertEquals(StoneLedger.Kind.STORAGE_FAILED, ledger.begin("B", 500, "debit", 222, 3, STALE, "", "").kind);
+        store.failWrites = false;
+        // O disco voltou: a evidência é regravada e só então a cobrança nova abre.
+        assertEquals(StoneLedger.Kind.NEW, ledger.begin("B", 500, "debit", 222, 4, STALE, "", "").kind);
+        assertEquals("x", new StoneLedger(store).get("A").result.get("atk"));
+    }
+
+    @Test
+    public void tenThousandRememberedChargesStillRepeatAfterRestart() {
+        // Livro já gravado com 10 mil cobranças entregues (formato do disco): o primeiro e o último não repetem.
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 10_000; i++) {
+            sb.append("id=R").append(i).append("&order=").append(1000 + i).append("&state=delivered&amount=100&type=credit&at=")
+                    .append(i).append("&pkg=&idem=&oref=&opened=1\n");
+        }
+        store.data = sb.toString();
+        StoneLedger reborn = new StoneLedger(store);
+        assertEquals(StoneLedger.Kind.REPEATED, reborn.begin("R0", 100, "credit", 5, 999_999, STALE, "", "").kind);
+        assertEquals(StoneLedger.Kind.REPEATED, reborn.begin("R9999", 100, "credit", 5, 999_999, STALE, "", "").kind);
+        assertEquals(StoneLedger.Kind.NEW, reborn.begin("R10000", 100, "credit", 5, 999_999, STALE, "", "").kind);
+        // A gravação seguinte não perde nenhum rastro.
+        assertEquals(StoneLedger.Kind.REPEATED, new StoneLedger(store).begin("R0", 100, "credit", 6, 999_999, STALE, "", "").kind);
     }
 
     @Test

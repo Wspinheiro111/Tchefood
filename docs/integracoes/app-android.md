@@ -37,6 +37,18 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
   alguém confirmar com `ack` (`ackStoneUnresolved()`). O DeepLink sai por intent explícita para o único app do sistema
   que trata `payment-app://` (ou o pacote fixado em `stone_payment_package`), então outro app não vê nem forja o
   `order_id`. Uma `request_id` que já esteve no livro nunca abre outra cobrança, nem depois de reiniciar o app.
+- O resultado só sai de `unresolved()` com `ack`, que o app dá DEPOIS de gravar o pagamento, a recusa ou a trava de
+  conferência (`acknowledgeStoneCharge`); receber o retorno na página não basta. A chave da operação financeira
+  (`idempotency_key`) e a comanda vão para o livro: a mesma operação reenviada com outro `request_id` também é
+  `TF_REPEATED_REQUEST`. Se o disco recusar gravar, a evidência fica na memória, é regravada a cada operação e nenhuma
+  cobrança nova abre enquanto isso (`TF_STORAGE`). O livro guarda para sempre o rastro de cada `request_id` (só o
+  resultado cru das entregues é descartado depois de 500).
+- Ao abrir o app, `recoverStoneUnresolved` (App.tsx) transforma cada cobrança sem desfecho gravado (reinício no meio,
+  retorno tardio, ack perdido) em trava de conferência da comanda, pelo mesmo caminho do MANUAL_REVIEW (o gerente
+  confere o comprovante e registra ou libera, com PIN e auditoria), e só então dá o ack. Retorno sem comanda (sem
+  `order_id` válido) não tem onde virar trava: o operador é avisado e o item continua em `unresolved()`.
+- Serial: só vale o serial que a ponte leu do aparelho. Se o firmware não deixar ler, toda aprovação vai para revisão
+  manual (`APPROVED_WITHOUT_TERMINAL`): o serial do cadastro não prova qual maquininha cobrou.
 - Sem retorno em 5 minutos a tela vira revisão manual (`STONE_RESULT_TIMEOUT`); o retorno tardio é aceito pela ponte e
   fica em `unresolved()`, nunca aprova uma cobrança nova.
 
@@ -46,15 +58,14 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
   serial da maquininha. Por isso `STONE_PROOF_POLICY.atkAsNsu` nasce `false`: toda aprovação sem NSU explícito vai
   para revisão manual até o Will conferir, num comprovante real, que o ATK é o NSU impresso. Depois disso, troque
   para `true` num PR pequeno.
-- Serial: a ponte tenta ler o serial do Android (muitos firmwares bloqueiam); se não vier, vale o serial do cadastro
-  da maquininha, como no PagBank. A leitura oficial (`Stone.getPosAndroidDevice()`) exige o SDK, que exige o token
-  do PackageCloud entregue no credenciamento da Stone.
+- Serial: a ponte tenta ler o serial do Android (muitos firmwares bloqueiam). Sem ele, nenhuma aprovação passa: confirme
+  no teste físico que `Build.getSerial()` funciona nessa maquininha; a leitura oficial (`Stone.getPosAndroidDevice()`)
+  exige o SDK, que exige o token do PackageCloud entregue no credenciamento da Stone.
 - **Ajuste obrigatório na maquininha:** o `order_id` do DeepLink só funciona se estiver habilitado no app de
   pagamento da Stone (Ajustes da maquininha). Sem isso a Stone não o devolve, todo retorno vira "sem dono" e nenhuma
   cobrança aprova (por desenho: vai para revisão manual). Confirme no teste físico que o retorno traz `order_id`.
 - Se o Android recriar a tela enquanto o app da Stone está aberto, o resultado que chegar sem a página esperando fica
-  guardado no livro (`unresolved()`); a tela de conferência do gerente para esses resultados ainda não existe: confira
-  o extrato da maquininha.
+  guardado no livro (`unresolved()`); a conferência é a das travas de conferência já existentes (acima).
 - Impressão: o retorno do `printer-app://print` não diz se a bobina imprimiu; o app só sabe que o app de impressão
   abriu. Uma falha depois disso não é detectada nem reimpressa sozinha.
 - O app de pagamento da Stone fecha sozinho com `ABORTED_BY_TIMEOUT` após 20 s sem interação do cliente.

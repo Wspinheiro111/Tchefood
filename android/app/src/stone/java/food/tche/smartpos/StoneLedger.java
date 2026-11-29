@@ -51,6 +51,9 @@ final class StoneLedger {
         String type = "";
         long startedAt;
         String pkg = "";
+        /** Chave da operação financeira do app (uma por tentativa de pagamento) e a comanda a que pertence. */
+        String idemKey = "";
+        String orderRef = "";
         boolean opened;
         final Map<String, String> result = new LinkedHashMap<>();
     }
@@ -94,11 +97,16 @@ final class StoneLedger {
     // ---- API -----------------------------------------------------------------------------------------------
 
     /** Abre a cobrança no livro ANTES de abrir o app da Stone. */
-    synchronized Begin begin(String requestId, long amountCents, String type, long orderIdCandidate, long now, long staleMs) {
+    synchronized Begin begin(String requestId, long amountCents, String type, long orderIdCandidate, long now, long staleMs,
+            String idemKey, String orderRef) {
         List<Entry> all = load();
         expire(all, now, staleMs);
+        // Sem armazenamento confiável não há como garantir a recuperação: nenhuma cobrança nova.
+        if (unsavedCache != null && !save(all)) return new Begin(Kind.STORAGE_FAILED, null);
         for (Entry e : all) {
             if (e.id.equals(requestId)) return new Begin(Kind.REPEATED, e);
+            // A mesma operação financeira reenviada com outra request_id também é repetição.
+            if (idemKey != null && !idemKey.isEmpty() && idemKey.equals(e.idemKey)) return new Begin(Kind.REPEATED, e);
         }
         for (Entry e : all) {
             if (STARTED.equals(e.state)) return new Begin(Kind.BUSY, e);
@@ -110,6 +118,8 @@ final class StoneLedger {
         n.orderId = Long.toString(order);
         n.amountCents = amountCents;
         n.type = type;
+        n.idemKey = idemKey == null ? "" : idemKey;
+        n.orderRef = orderRef == null ? "" : orderRef;
         n.startedAt = now;
         all.add(n);
         prune(all);
@@ -275,6 +285,8 @@ final class StoneLedger {
                     case "type": e.type = v; break;
                     case "at": e.startedAt = parseLong(v); break;
                     case "pkg": e.pkg = v; break;
+                    case "idem": e.idemKey = v; break;
+                    case "oref": e.orderRef = v; break;
                     case "opened": e.opened = "1".equals(v); break;
                     default:
                         if (k.startsWith("r.")) e.result.put(k.substring(2), v);
@@ -295,6 +307,8 @@ final class StoneLedger {
             put(sb, "type", e.type);
             put(sb, "at", Long.toString(e.startedAt));
             put(sb, "pkg", e.pkg);
+            put(sb, "idem", e.idemKey);
+            put(sb, "oref", e.orderRef);
             put(sb, "opened", e.opened ? "1" : "0");
             for (Map.Entry<String, String> r : e.result.entrySet()) put(sb, "r." + r.getKey(), r.getValue() == null ? "" : r.getValue());
             sb.append('\n');

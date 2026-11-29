@@ -3,7 +3,7 @@ import { ArrowLeft, Banknote, CheckCircle2, CreditCard, Divide, ListChecks, QrCo
 import { NFCE_ALREADY_ISSUED, useTcheStore } from '../store/useTcheStore';
 import type { ActionResult, OperationMode, Payment } from '../types';
 import { computeEqualShare, computeItemsShare, formatBRL, round2, toCents } from '../lib/money';
-import { createDriver, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
+import { acknowledgeStoneCharge, createDriver, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
 import { cardReceiptLines, conferenceLines } from '../lib/receipts';
 import { uuid } from '../lib/ids';
 import { getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
@@ -294,6 +294,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
           idempotency_key, item_ids: itemIds,
         }));
+        acknowledgeStoneCharge(req.request_id); // a trava de conferência já foi gravada
         // Resultado incerto: a reserva fica (a trava de conferência resolve).
         settleClaim();
         toast.alert(`⚠️ ${result.reason}`);
@@ -308,6 +309,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
             charge_request_id: req.request_id,
           });
         }
+        acknowledgeStoneCharge(req.request_id); // a recusa já foi registrada
         // Nada cobrado: a reserva sai.
         noCharge(`Maquininha recusou: ${result.reason}`);
         toast.error(`❌ ${declineMessage(result.reason).text}`);
@@ -322,6 +324,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
           idempotency_key, item_ids: itemIds,
         }));
+        acknowledgeStoneCharge(req.request_id);
         settleClaim();
         toast.alert(`⚠️ ${check.reason}`);
         return;
@@ -339,9 +342,11 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
           idempotency_key, item_ids: itemIds,
         }));
+        acknowledgeStoneCharge(req.request_id); // a trava de conferência já foi gravada
         toast.alert(`⚠️ Aprovado na maquininha, mas não registrado: ${r.error}`);
         return;
       }
+      acknowledgeStoneCharge(req.request_id); // o pagamento já foi registrado
       afterApproved(r.data.payment, r.data.closed, result.masked_pan, driver);
     } catch (e) {
       // Fim desconhecido: a reserva (se houver) fica no servidor e aparece na lista de reservas presas.

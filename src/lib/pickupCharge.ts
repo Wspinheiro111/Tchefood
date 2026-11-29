@@ -2,7 +2,7 @@ import { useTcheStore } from '../store/useTcheStore';
 import type { PaymentMethod } from '../types';
 import { round2, toCents } from './money';
 import { uuid } from './ids';
-import { createDriver, useTerminalBus, type Chassis, type ChargeRequest } from './payments/drivers';
+import { acknowledgeStoneCharge, createDriver, useTerminalBus, type Chassis, type ChargeRequest } from './payments/drivers';
 import { getReviewHold, setReviewHold, holdAcquirer } from './payments/reviewHolds';
 import { requirePaymentClaim } from './payments/paymentClaim';
 import { startPaymentClaim, type ClaimHandle } from './payments/claimFlow';
@@ -92,6 +92,7 @@ export async function chargePickupOrder(params: {
         order_id: order.id, amount, reason: check.reason, code: check.code, method: params.method,
         acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial, idempotency_key,
       });
+      acknowledgeStoneCharge(req.request_id);
       return { status: 'MANUAL_REVIEW', reason: check.reason };
     }
     if (result.status !== 'DECLINED') claim.settle();
@@ -101,11 +102,13 @@ export async function chargePickupOrder(params: {
         order_id: order.id, amount, reason: result.reason, code: result.failure_code, method: params.method,
         acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial, idempotency_key,
       });
+      acknowledgeStoneCharge(req.request_id);
       return { status: 'MANUAL_REVIEW', reason: result.reason };
     }
     if (result.status === 'DECLINED') {
       st.registerPayment({ orderId: order.id, amount, method: params.method, status: 'DECLINED', terminal_id: result.terminal_id, acquirer: result.acquirer, acquirer_cnpj: null, card_brand: null, nsu: null, authorization_code: null, terminal_serial: result.terminal_serial, idempotency_key, item_ids: [], charge_request_id: req.request_id });
       // Nada cobrado: a reserva sai (com novas tentativas; se não der, fica pendente e aparece para o gerente).
+      acknowledgeStoneCharge(req.request_id);
       claim.noCharge(`Maquininha recusou: ${result.reason}`);
       return { status: 'DECLINED', reason: result.reason };
     }
@@ -120,8 +123,10 @@ export async function chargePickupOrder(params: {
         order_id: order.id, amount, reason: `Aprovado na maquininha, mas não registrado: ${r.error}`, code: 'REGISTER_FAILED', method: params.method,
         acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial, idempotency_key,
       });
+      acknowledgeStoneCharge(req.request_id);
       return { status: 'MANUAL_REVIEW', reason: r.error };
     }
+    acknowledgeStoneCharge(req.request_id);
     finishPaidPickup(order.id, params.chassis, result.masked_pan, r.data.payment.id, preview);
     return { status: 'APPROVED', change: 0 };
   } finally {

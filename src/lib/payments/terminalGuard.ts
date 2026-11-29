@@ -45,6 +45,8 @@ export interface PlugPagRawResult {
 export interface StoneDeepLinkRaw {
   /** Cobrança dona do resultado, conforme o livro da ponte (order_id devolvido pela Stone). */
   request_id?: string | null;
+  /** "true" só nas falhas geradas pela própria ponte (TF_*); a ponte nunca deixa a URL de retorno preencher isto. */
+  bridge_local?: string | null;
   /** "true" só quando a ponte casou o order_id do retorno com uma cobrança aberta por ela. */
   order_matched?: string | null;
   code?: string | null;
@@ -108,20 +110,24 @@ export function classifyStoneDeepLink(
   const message = clean(raw.message) || null;
   const base = { nsu: null, authorization_code: null, terminal_serial: null };
   const review = (c: string): StoneVerdict => ({ status: 'MANUAL_REVIEW', code: c, message, ...base });
-  // Falhas locais da ponte (antes ou sem retorno da Stone): não trazem order_id, valem só para a cobrança que as pediu.
   if (clean(raw.request_id) !== expected.request_id) return review('STONE_RESULT_FOR_OTHER_CHARGE');
-  if (STONE_MAYBE_CHARGED.has(code)) return review(code);
-  if (STONE_NOT_STARTED.has(code)) return { status: 'DECLINED', code, message, ...base };
-  if (code.startsWith('TF_')) return review(code);
+  // Falhas locais: só valem as geradas pela própria ponte (bridge_local), nunca um code TF_* vindo no retorno da Stone.
+  if (clean(raw.bridge_local) === 'true') {
+    if (STONE_MAYBE_CHARGED.has(code)) return review(code);
+    if (STONE_NOT_STARTED.has(code)) return { status: 'DECLINED', code, message, ...base };
+    return review(code || 'STONE_UNKNOWN_RESULT');
+  }
   // Resultado da Stone: só vale se a ponte o casou, pelo order_id, com esta cobrança.
   if (clean(raw.order_matched) !== 'true') return review('STONE_UNMATCHED_RESULT');
+  if (code.startsWith('TF_')) return review('STONE_FORGED_LOCAL_CODE');
   const success = clean(raw.success).toLowerCase();
   const failed = success === 'false';
   const approvalEvidence = [raw.atk, raw.itk, raw.nsu, raw.authorization_code].some((v) => clean(v) !== '');
   if (code !== '0' || failed) {
     // Só a recusa explícita e coerente do autorizador é recusa: code -6, success=false e nenhuma prova de aprovação.
     // reason=1016 sozinho (sem code/success) ou recusa com ATK/autorização é contraditório: revisão manual.
-    if (STONE_NOT_AUTHORIZED.has(code) && failed && !approvalEvidence) {
+    const responseOk = clean(raw.response_code) === '' || clean(raw.response_code) === '-6';
+    if (STONE_NOT_AUTHORIZED.has(code) && failed && !approvalEvidence && responseOk) {
       return { status: 'DECLINED', code: clean(raw.reason) || code, message, ...base };
     }
     if (STONE_NOT_AUTHORIZED.has(code) || clean(raw.reason) === '1016' || code === '0') return review('STONE_CONTRADICTORY_RESULT');
@@ -137,13 +143,16 @@ export function classifyStoneDeepLink(
   const returnedSerial = clean(raw.terminal_serial);
   const registeredSerial = clean(expected.registered_serial);
   if (returnedSerial && registeredSerial && returnedSerial !== registeredSerial) return review('STONE_SERIAL_MISMATCH');
-  const serial = returnedSerial || registeredSerial;
+  // Só vale o serial lido do aparelho pela ponte: o cadastrado não prova que foi esta maquininha que cobrou.
+  const serial = returnedSerial;
   const proof = { nsu: nsu || null, authorization_code: clean(raw.authorization_code) || null, terminal_serial: serial || null };
   // A Stone devolve a modalidade e as parcelas: têm de bater com o que foi pedido (à vista, na forma escolhida).
   const type = clean(raw.type).toLowerCase();
   if (!type) return { status: 'MANUAL_REVIEW', code: 'APPROVED_WITHOUT_TYPE', message, ...proof };
   if (type !== expected.method) return { status: 'MANUAL_REVIEW', code: 'STONE_TYPE_MISMATCH', message, ...proof };
   const installments = clean(raw.installment_count);
+  // Crédito: a Stone tem de informar as parcelas (0 ou 1 = à vista); ausência não prova que foi à vista.
+  if (expected.method === 'credit' && installments === '') return { status: 'MANUAL_REVIEW', code: 'STONE_INSTALLMENTS_MISSING', message, ...proof };
   if (installments !== '' && installments !== '0' && installments !== '1') return { status: 'MANUAL_REVIEW', code: 'STONE_INSTALLMENT_MISMATCH', message, ...proof };
   // A Stone devolve o valor cobrado: sem ele não dá para conferir e não se aprova.
   const missing = paid === null ? 'APPROVED_WITHOUT_AMOUNT' : missingApprovalProof({ ...proof, paid_amount_cents: paid }, { amount_cents: expected.amount_cents });

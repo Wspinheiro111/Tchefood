@@ -4,7 +4,8 @@ import { BrandLogo, BrandMark } from './components/Brand';
 import { selectCurrentUser, useTcheStore } from './store/useTcheStore';
 import { useOnline } from './lib/useOnline';
 import { OfflineCloudBanner } from './components/OfflineCloudBanner';
-import { useTerminalBus } from './lib/payments/drivers';
+import { recoverStoneUnresolved, useTerminalBus } from './lib/payments/drivers';
+import { setReviewHold } from './lib/payments/reviewHolds';
 import { LoginScreen } from './screens/LoginScreen';
 import { HelpCenter } from './screens/HelpCenter';
 import { TableMap } from './screens/TableMap';
@@ -100,6 +101,22 @@ function AppBody() {
     setClaimAlertHandler((text) => toast.alert(`⚠️ ${text}`));
     return () => setClaimAlertHandler(null);
   }, []);
+
+  // Maquininha Stone nativa: o que a ponte guardou sem desfecho gravado (reinício no meio da cobrança, retorno tardio)
+  // vira trava de conferência da comanda; sem comanda, avisa o operador. Nada é apagado antes de gravar a trava.
+  useEffect(() => {
+    if (!hydrated) return;
+    let lastOrphans = 0;
+    const check = () => {
+      const { recovered, orphans } = recoverStoneUnresolved((h) => { setReviewHold(h); });
+      if (recovered > 0) toast.alert(`⚠️ ${recovered} cobrança(s) da Stone sem desfecho gravado. Confira o comprovante e resolva na conta marcada.`);
+      if (orphans.length > 0 && orphans.length !== lastOrphans) toast.alert(`⚠️ ${orphans.length} retorno(s) da Stone sem comanda guardados. Confira o extrato da maquininha.`);
+      lastOrphans = orphans.length;
+    };
+    check();
+    const t = setInterval(check, 30_000);
+    return () => clearInterval(t);
+  }, [hydrated]);
 
   // Perfil Cozinha entra direto no KDS.
   useEffect(() => {

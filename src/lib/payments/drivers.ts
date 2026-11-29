@@ -24,6 +24,9 @@ import {
 } from './terminalGuard';
 import { UniversalEscPosBuilder } from '../../services/printer/escposBuilder';
 import { MercadoPagoPointDriver } from './mercadoPagoPointDriver';
+import type { ReviewHold } from './reviewHolds';
+
+type ReviewHoldInput = Omit<ReviewHold, 'created_at'>;
 
 export const ACQUIRER_CNPJ: Record<'STONE' | 'PAGBANK' | 'MERCADO_PAGO', string> = {
   STONE: '16501555000157',
@@ -186,6 +189,7 @@ export function printDocument(job: Omit<PrintJob, 'id'>): 'NATIVE' | 'SIMULATOR'
   const w = window as unknown as {
     SmartPosNative?: { printInternalEscPos?: (b64: string) => string };
     PlugPagBridge?: { printText?: (text: string) => void };
+    StoneBridge?: { print?: (linesJson: string) => boolean };
   };
   if (w.SmartPosNative?.printInternalEscPos) {
     const b = new UniversalEscPosBuilder('58MM');
@@ -200,6 +204,12 @@ export function printDocument(job: Omit<PrintJob, 'id'>): 'NATIVE' | 'SIMULATOR'
   }
   if (w.PlugPagBridge?.printText) {
     w.PlugPagBridge.printText([...job.lines, ...(job.qr ? ['', job.qr, ''] : []), ...(job.footer ?? [])].join('\n'));
+    return 'NATIVE';
+  }
+  if (w.StoneBridge?.print) {
+    // DeepLink de impressão da Stone: só texto; o QR vira a URL de consulta impressa. Não devolve confirmação de impressão.
+    const lines = [...job.lines, ...(job.qr ? ['', job.qr, ''] : []), ...(job.footer ?? [])];
+    if (!w.StoneBridge.print(JSON.stringify(lines))) throw new Error('App de impressão da Stone não encontrado');
     return 'NATIVE';
   }
   useTerminalBus.getState().enqueuePrint(job);
@@ -318,6 +328,11 @@ export interface StoneUnresolvedItem extends StoneDeepLinkRaw {
   id: string;
   state: 'result' | 'lost' | 'unmatched' | string;
   amount_cents?: number;
+  /** Chave da operação financeira, comanda e modalidade pedidas (só em cobranças do livro, não nos retornos sem dono). */
+  idempotency_key?: string;
+  order_ref?: string;
+  transaction_type?: string;
+  storage_failed?: string;
 }
 
 /** Lista o que a ponte guardou sem dono ou sem entrega (para conferência do gerente). Nunca apaga. */
@@ -332,10 +347,58 @@ export function listStoneUnresolved(): StoneUnresolvedItem[] {
   }
 }
 
-/** Só depois de o resultado estar guardado no app (ou conferido pelo gerente). */
+/**
+ * Só depois de o resultado estar guardado no app (pagamento registrado, recusa registrada ou trava de conferência
+ * gravada) ou conferido pelo gerente. Receber o resultado na página NÃO basta: a ponte só o tira de unresolved() aqui.
+ */
 export function ackStoneUnresolved(id: string): boolean {
   const bridge = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
   return bridge?.ack?.(id) === true;
+}
+
+/** A cobrança `requestId` teve o desfecho gravado no app: a ponte pode tirá-la da lista de pendências. */
+export function acknowledgeStoneCharge(requestId: string): void {
+  try {
+    ackStoneUnresolved(requestId);
+  } catch {
+    // Sem ack a cobrança continua pendente na ponte e reaparece na recuperação: seguro.
+  }
+}
+
+/**
+ * Ao abrir o app (ou voltar ao caixa): cada resultado que a ponte guardou e nenhuma cobrança em espera recebeu
+ * (reinício no meio da cobrança, retorno tardio, falha ao gravar) vira uma trava de conferência da comanda, pelo
+ * mesmo caminho do MANUAL_REVIEW, e só então recebe o ack. O gerente confere pelo comprovante e registra ou libera.
+ * Retornos sem dono (sem comanda) não têm onde virar trava: são devolvidos para o aviso ao operador.
+ */
+export function recoverStoneUnresolved(hold: (h: ReviewHoldInput) => void): { recovered: number; orphans: StoneUnresolvedItem[] } {
+  let recovered = 0;
+  const orphans: StoneUnresolvedItem[] = [];
+  for (const item of listStoneUnresolved()) {
+    const requestId = item.request_id ?? '';
+    const orderRef = item.order_ref ?? '';
+    if (requestId && stoneInFlight.has(requestId)) continue; // a tela ainda espera: não é pendência
+    const key = item.idempotency_key ?? '';
+    const type = (item.transaction_type ?? '').toLowerCase();
+    if (!requestId || !orderRef || !key || !item.amount_cents || !['credit', 'debit', 'pix'].includes(type)) {
+      orphans.push(item);
+      continue;
+    }
+    hold({
+      order_id: orderRef,
+      amount: item.amount_cents / 100,
+      reason: manualReviewMessage('STONE', `STONE_RECOVERED_${String(item.state).toUpperCase()}`),
+      code: `STONE_RECOVERED_${String(item.state).toUpperCase()}`,
+      method: type.toUpperCase() as 'CREDIT' | 'DEBIT' | 'PIX',
+      acquirer: 'STONE',
+      terminal_id: null,
+      terminal_serial: item.terminal_serial ?? null,
+      idempotency_key: key,
+    });
+    acknowledgeStoneCharge(requestId);
+    recovered += 1;
+  }
+  return { recovered, orphans };
 }
 
 export class StonePosDriver implements IPaymentTerminalDriver {
@@ -353,9 +416,13 @@ export class StonePosDriver implements IPaymentTerminalDriver {
    * Pedido que a ponte Android transforma no DeepLink payment-app://pay (a URL é montada no Android, com
    * Uri.Builder, para a codificação ser a do sistema). Valor em centavos; sem parcelamento: à vista.
    */
-  static payload(req: ChargeRequest): { request_id: string; amount_cents: number; transaction_type: 'credit' | 'debit' | 'pix' } {
+  static payload(req: ChargeRequest): { request_id: string; idempotency_key: string; order_ref: string; amount_cents: number; transaction_type: 'credit' | 'debit' | 'pix' } {
     return {
       request_id: req.request_id,
+      // A chave da operação financeira e a comanda vão para o livro nativo: o mesmo pagamento reenviado com outro
+      // request_id (e a recuperação depois de reiniciar) também são reconhecidos lá.
+      idempotency_key: req.idempotency_key,
+      order_ref: req.order_id,
       amount_cents: Math.round(req.amount * 100),
       transaction_type: req.method === 'CREDIT' ? 'credit' : req.method === 'DEBIT' ? 'debit' : 'pix',
     };

@@ -98,7 +98,8 @@ final class StoneBridge {
                 return;
             }
             long orderCandidate = random.nextLong() & Long.MAX_VALUE;
-            StoneLedger.Begin begin = ledger.begin(requestId, cents, type, orderCandidate, System.currentTimeMillis(), STALE_PENDING_MS);
+            StoneLedger.Begin begin = ledger.begin(requestId, cents, type, orderCandidate, System.currentTimeMillis(), STALE_PENDING_MS,
+                    req.optString("idempotency_key", ""), req.optString("order_ref", ""));
             switch (begin.kind) {
                 case REPEATED:
                     // Esta cobrança já foi aberta (talvez cobrada): nunca abre outra com a mesma request_id.
@@ -188,8 +189,10 @@ final class StoneBridge {
             o.remove("request_id");
             o.remove("order_matched");
             o.remove("terminal_serial");
+            o.remove("bridge_local");
             o.put("id", e.id).put("state", e.state).put("amount_cents", e.amountCents);
             if (!StoneLedger.UNMATCHED.equals(e.state)) {
+                o.put("idempotency_key", e.idemKey).put("order_ref", e.orderRef).put("transaction_type", e.type);
                 o.put("request_id", e.id);
                 o.put("order_matched", "true");
             }
@@ -248,7 +251,7 @@ final class StoneBridge {
         Map<String, String> params = new LinkedHashMap<>();
         for (String name : data.getQueryParameterNames()) {
             // Campos que só a ponte pode preencher nunca vêm da URL de retorno.
-            if (name.equals("request_id") || name.equals("order_matched") || name.equals("terminal_serial")) continue;
+            if (name.equals("request_id") || name.equals("order_matched") || name.equals("terminal_serial") || name.equals("bridge_local")) continue;
             params.put(name, data.getQueryParameter(name));
         }
         StoneLedger.Receive r = ledger.receive(params, System.currentTimeMillis());
@@ -274,23 +277,22 @@ final class StoneBridge {
         deliver(out, r.entry.id);
     }
 
-    /** ledgerId != null: resultado de cobrança; só vira "entregue" quando a página confirma o recebimento. */
+    /** ledgerId != null: resultado de cobrança do livro (só o ack do app o tira de unresolved()). */
     private void deliver(JSONObject result, final String ledgerId) {
         final String payload = safeJs(result.toString());
         // true só quando o app confirma que uma cobrança em espera recebeu o resultado (onStoneResult devolve true).
         final String script = "(function(){try{if(typeof window.onStoneResult!=='function')return false;"
                 + "return window.onStoneResult(" + payload + ")===true}catch(e){return false}})()";
         if (!(context instanceof Activity)) return;
-        ((Activity) context).runOnUiThread(() -> webView.evaluateJavascript(script, value -> {
-            // Página não recebeu: o resultado já está no livro (state result) e aparece em unresolved().
-            if ("true".equals(value) && ledgerId != null) ledger.markDelivered(ledgerId);
-        }));
+        // Receber na página NÃO é guardar o pagamento: o resultado continua no livro (state result, em unresolved())
+        // até o app chamar ack(id), depois de gravar o pagamento ou a trava de conferência.
+        ((Activity) context).runOnUiThread(() -> webView.evaluateJavascript(script, null));
     }
 
     private static JSONObject failure(String requestId, String code, String message) {
         JSONObject o = new JSONObject();
         try {
-            o.put("request_id", requestId).put("code", code).put("message", message);
+            o.put("request_id", requestId).put("code", code).put("message", message).put("bridge_local", "true");
         } catch (JSONException ignored) {
             // Chaves fixas: não falha.
         }
