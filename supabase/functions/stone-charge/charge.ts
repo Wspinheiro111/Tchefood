@@ -78,7 +78,7 @@ export interface StoneChargeStore {
   /** O único envio da cobrança (tchefood_begin_stone_dispatch): true só para quem ganhou. */
   beginDispatch(row: StoneChargeRow): Promise<boolean>;
   /** Grava só se a cobrança ainda estiver no estado de `row` e não for final. Se outra chamada passou na frente, devolve a linha atual. */
-  update(row: StoneChargeRow, patch: StoneChargePatch): Promise<StoneChargeRow>;
+  update(row: StoneChargeRow, patch: StoneChargePatch, opts?: { noCancelRequest?: boolean }): Promise<StoneChargeRow>;
   /**
    * Pedido de encerramento (tchefood_request_stone_cancel). 'timeout': o banco confere o prazo pela hora gravada e devolve null se
    * ainda é cedo. Cobrança nunca enviada vira "cancelada" com prova; enviada, só ganha o pedido de encerramento.
@@ -479,7 +479,9 @@ async function applyOrder(ctx: ChargeContext, row: StoneChargeRow, order: Paymen
   if (verdict.kind === 'mismatch') return ctx.store.update(row, { ...verdict.patch, status: 'manual_review' });
   // "Cancelada" só depois de a maquininha largar o pedido: até lá o cliente ainda pode pagar e o pagamento vence.
   if (verdict.status === 'cancelled' && row.cancel_requested_at && !settled(ctx, row)) return ctx.store.update(row, { ...verdict.patch, status: row.status === 'creating' ? 'pending' : row.status });
-  const written = await ctx.store.update(row, { ...verdict.patch, status: verdict.status });
+  // "Cancelada" sem pedido de encerramento lido: o banco só grava se ninguém registrou o encerramento nesse meio tempo
+  // (senão a espera de 120 s seria pulada por uma leitura velha).
+  const written = await ctx.store.update(row, { ...verdict.patch, status: verdict.status }, verdict.status === 'cancelled' && !row.cancel_requested_at ? { noCancelRequest: true } : undefined);
   await closeAfterApproval(ctx, written);
   return written;
 }

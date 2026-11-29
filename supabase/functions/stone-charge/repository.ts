@@ -66,16 +66,18 @@ export function supabaseStoneStore(db: SupabaseLike, tenantId: string): StoneCha
       // Só TRUE libera o envio; qualquer outra resposta é "não mande".
       return check(res, 'marcar o envio') === true;
     },
-    async update(row: StoneChargeRow, patch: StoneChargePatch): Promise<StoneChargeRow> {
+    async update(row: StoneChargeRow, patch: StoneChargePatch, opts?: { noCancelRequest?: boolean }): Promise<StoneChargeRow> {
       // Só grava se ninguém mudou o estado desde a leitura (UPDATE ... WHERE status = lido é atômico).
+      let query = db
+        .from('stone_charges')
+        .update(patch)
+        .eq('id', row.id)
+        .eq('tenant_id', tenantId)
+        .eq('status', row.status)
+        .not('status', 'in', FINAL_LIST);
+      if (opts?.noCancelRequest) query = query.is('cancel_requested_at', null);
       const updated = normalize(check(
-        await db
-          .from('stone_charges')
-          .update(patch)
-          .eq('id', row.id)
-          .eq('tenant_id', tenantId)
-          .eq('status', row.status)
-          .not('status', 'in', FINAL_LIST)
+        await query
           .select(STONE_COLUMNS)
           .maybeSingle(),
         'atualizar a cobrança',

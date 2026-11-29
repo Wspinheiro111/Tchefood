@@ -16,6 +16,7 @@ import { handleStoneCharge } from '../../supabase/functions/stone-charge/handler
 import { CANCEL_SETTLE_MS, UNKNOWN_GRACE_MS } from '../../supabase/functions/stone-charge/charge';
 import { createSupabaseLikeDb, pgTargetFromEnv, psql, psqlFile } from './postgrestEmulator';
 import { serviceDb } from './serviceDb';
+import { supabaseStoneStore } from '../../supabase/functions/stone-charge/repository';
 
 const target = pgTargetFromEnv();
 const DB = 'tchefood_stone_handler_' + process.pid;
@@ -265,6 +266,19 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     // A criação atrasada do mesmo pedido não chega mais à Stone.
     expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
     expect(fake.creates.length).toBe(before.creates);
+  });
+
+  it('leitura velha não pula a espera: "cancelada" não grava se o encerramento foi pedido depois da leitura (Codex #76 P1)', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const store = supabaseStoneStore(serviceDb(target!, DB), A);
+    const stale = (await store.findByKey(c.k))!;
+    expect(stale.cancel_requested_at).toBeNull();
+    // O encerramento é pedido depois de a consulta ler a cobrança.
+    await call('Bearer jwt-a', cancelBody(c, 1000));
+    const written = await store.update(stale, { status: 'cancelled', raw_status: 'canceled' }, { noCancelRequest: true });
+    expect(written.status).toBe('pending');
+    expect(row(c.k)).toMatch(/^pending\|/);
   });
 
   it('revisão manual: PIN errado não confere nada; PIN certo + o que a Stone prova libera', async () => {
