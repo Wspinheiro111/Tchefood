@@ -41,11 +41,21 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
   conferência (`acknowledgeStoneCharge`); receber o retorno na página não basta. A chave da operação financeira
   (`idempotency_key`) e a comanda vão para o livro: a mesma operação reenviada com outro `request_id` também é
   `TF_REPEATED_REQUEST`. Se o disco recusar gravar, a evidência fica na memória, é regravada a cada operação e nenhuma
-  cobrança nova abre enquanto isso (`TF_STORAGE`). O livro guarda para sempre o rastro de cada `request_id` (só o
-  resultado cru das entregues é descartado depois de 500).
+  cobrança nova abre enquanto isso (`TF_STORAGE`). O livro é UM por processo (recriar a Activity/ponte reaproveita a
+  mesma instância e a evidência ainda não gravada); se o PROCESSO morrer com a evidência só na memória, a cobrança
+  volta como `lost` no próximo início e o gerente a confere (nunca é liberada sozinha). Uma operação que já existe no
+  livro é sempre `TF_REPEATED_REQUEST` (revisão manual), antes de qualquer falha local (`TF_STORAGE`, app não achado):
+  essas só valem para cobrança que nunca abriu. O livro guarda PARA SEMPRE o rastro de cada `request_id` e de cada
+  `idempotency_key` (política: nunca expira; ~150 bytes por cobrança, ~8 MB por ano a 150 cobranças/dia); só o
+  resultado cru das entregues é descartado depois de 500.
+- O `ack` é condicional: cada resultado tem uma versão (`rev`) que sobe quando muda; o app confirma a versão que
+  conferiu e, se um retorno tardio chegou entre a leitura e o ack, a ponte recusa e a pendência reaparece.
 - Ao abrir o app, `recoverStoneUnresolved` (App.tsx) transforma cada cobrança sem desfecho gravado (reinício no meio,
   retorno tardio, ack perdido) em trava de conferência da comanda, pelo mesmo caminho do MANUAL_REVIEW (o gerente
-  confere o comprovante e registra ou libera, com PIN e auditoria), e só então dá o ack. Retorno sem comanda (sem
+  confere o comprovante e registra ou libera, com PIN e auditoria), com a evidência do retorno (NSU, autorização, ATK, valor... só o que veio, nunca o PAN) e os itens da mesa "por item",
+  e só então dá o ack, e só se a trava ficou gravada no aparelho (não só na memória). Pagamento já registrado com a
+  mesma chave: só o ack, sem trava nova; trava já existente da chave é preservada e recebe a evidência. Se a leitura
+  de `unresolved()` falhar, o operador é avisado (não se confunde com "sem pendências"). Retorno sem comanda (sem
   `order_id` válido) não tem onde virar trava: o operador é avisado e o item continua em `unresolved()`.
 - Serial: só vale o serial que a ponte leu do aparelho. Se o firmware não deixar ler, toda aprovação vai para revisão
   manual (`APPROVED_WITHOUT_TERMINAL`): o serial do cadastro não prova qual maquininha cobrou.

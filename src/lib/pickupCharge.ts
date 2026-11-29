@@ -92,7 +92,7 @@ export async function chargePickupOrder(params: {
         order_id: order.id, amount, reason: check.reason, code: check.code, method: params.method,
         acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial, idempotency_key,
       });
-      acknowledgeStoneCharge(req.request_id);
+      acknowledgeStoneCharge(req.request_id, { afterHold: true });
       return { status: 'MANUAL_REVIEW', reason: check.reason };
     }
     if (result.status !== 'DECLINED') claim.settle();
@@ -102,7 +102,7 @@ export async function chargePickupOrder(params: {
         order_id: order.id, amount, reason: result.reason, code: result.failure_code, method: params.method,
         acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial, idempotency_key,
       });
-      acknowledgeStoneCharge(req.request_id);
+      acknowledgeStoneCharge(req.request_id, { afterHold: true });
       return { status: 'MANUAL_REVIEW', reason: result.reason };
     }
     if (result.status === 'DECLINED') {
@@ -123,7 +123,7 @@ export async function chargePickupOrder(params: {
         order_id: order.id, amount, reason: `Aprovado na maquininha, mas não registrado: ${r.error}`, code: 'REGISTER_FAILED', method: params.method,
         acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial, idempotency_key,
       });
-      acknowledgeStoneCharge(req.request_id);
+      acknowledgeStoneCharge(req.request_id, { afterHold: true });
       return { status: 'MANUAL_REVIEW', reason: r.error };
     }
     acknowledgeStoneCharge(req.request_id);

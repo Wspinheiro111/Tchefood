@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ackStoneUnresolved, acknowledgeStoneCharge, listStoneUnresolved, recoverStoneUnresolved, STONE_RESULT_TIMEOUT_MS, StonePosDriver, type ChargeRequest } from '../lib/payments/drivers';
+import { ackStoneUnresolved, acknowledgeStoneCharge, listStoneUnresolved, readStoneUnresolved, recoverStoneUnresolved, STONE_RESULT_TIMEOUT_MS, StonePosDriver, type ChargeRequest } from '../lib/payments/drivers';
 import { classifyStoneDeepLink, type StoneDeepLinkRaw, type StoneExpected } from '../lib/payments/terminalGuard';
 
 const g = globalThis as unknown as { window?: Record<string, unknown> };
@@ -121,7 +121,7 @@ describe('StonePosDriver nativo', () => {
     const p1 = d.charge(req('r1', 1));
     const busy = await d.charge(req('r2', 2));
     expect(busy.status).toBe('DECLINED');
-    expect(sent).toEqual([{ request_id: 'r1' + sfx, idempotency_key: 'k', order_ref: 'o', amount_cents: 100, transaction_type: 'debit' }]);
+    expect(sent).toEqual([{ request_id: 'r1' + sfx, idempotency_key: 'k', order_ref: 'o', item_ids: [], amount_cents: 100, transaction_type: 'debit' }]);
     expect(deliver({ request_id: 'outra' + sfx, code: '0' })).toBe(false); // sem cobrança correspondente: não confirmado
     expect(deliver(result('r1'))).toBe(true);
     await expect(p1).resolves.toMatchObject({ status: 'APPROVED', acquirer: 'STONE', nsu: '123456', authorization_code: '187607', card_brand: 'MASTERCARD' });
@@ -235,35 +235,86 @@ describe('StonePosDriver nativo', () => {
   // P0-75-03: o que a ponte guardou continua visível até alguém confirmar.
   it('lista e confirma (ack) os resultados guardados pela ponte, sem apagar sozinho', () => {
     const acked: string[] = [];
-    g.window = { StoneBridge: { unresolved: () => JSON.stringify([{ id: 'u-1', state: 'unmatched', code: '0', amount: '100' }]), ack: (id: string) => { acked.push(id); return true; } } };
+    g.window = { StoneBridge: { unresolved: () => JSON.stringify([{ id: 'u-1', state: 'unmatched', code: '0', amount: '100' }]), ack: (id: string, rev: string) => { acked.push(`${id}@${rev}`); return true; } } };
     expect(listStoneUnresolved()).toEqual([{ id: 'u-1', state: 'unmatched', code: '0', amount: '100' }]);
     expect(listStoneUnresolved()).toHaveLength(1);
     expect(acked).toEqual([]);
-    expect(ackStoneUnresolved('u-1')).toBe(true);
+    expect(ackStoneUnresolved('u-1', 3)).toBe(true);
+    expect(acked).toEqual(['u-1@3']);
     g.window = {};
     expect(listStoneUnresolved()).toEqual([]);
-    expect(ackStoneUnresolved('u-1')).toBe(false);
+    expect(ackStoneUnresolved('u-1', 3)).toBe(false);
     g.window = { StoneBridge: { unresolved: () => 'lixo' } };
     expect(listStoneUnresolved()).toEqual([]);
+    // P2-75-24: falha de leitura não se confunde com "sem pendências".
+    expect(readStoneUnresolved().status).toBe('error');
+    g.window = { StoneBridge: { unresolved: () => { throw new Error('x'); } } };
+    expect(readStoneUnresolved().status).toBe('error');
+    expect(recoverStoneUnresolved(() => undefined).unreadable).toBe(true);
+    g.window = { StoneBridge: { unresolved: () => '[]' } };
+    expect(readStoneUnresolved().status).toBe('ok');
+    expect(recoverStoneUnresolved(() => undefined).unreadable).toBe(false);
+    g.window = {};
+    expect(readStoneUnresolved().status).toBe('no_bridge');
   });
 
   // P0-75-11 / P1-75-18: receber na página não tira da lista; só o ack depois de gravar. Ao reabrir, vira trava.
   it('recupera como trava de conferência o que a ponte guardou e só então confirma', () => {
     const acked: string[] = [];
     const items = [
-      { id: 'q1', state: 'result', request_id: 'q1', order_ref: 'ord-1', idempotency_key: 'K1', transaction_type: 'credit', amount_cents: 15000, terminal_serial: 'S1' },
-      { id: 'q2', state: 'lost', request_id: 'q2', order_ref: 'ord-2', idempotency_key: 'K2', transaction_type: 'pix', amount_cents: 500 },
+      { id: 'q1', state: 'result', request_id: 'q1', order_ref: 'ord-1', idempotency_key: 'K1', transaction_type: 'credit', amount_cents: 15000, terminal_serial: 'S1', rev: 4, atk: 'ATK1', nsu: '77', authorization_code: 'AB12', amount: '15100', item_ids: ['i1', 'i2'] },
+      { id: 'q2', state: 'lost', request_id: 'q2', order_ref: 'ord-2', idempotency_key: 'K2', transaction_type: 'pix', amount_cents: 500, rev: 2 },
       { id: 'u-9', state: 'unmatched', code: '0', amount: '100' },
     ];
-    g.window = { StoneBridge: { unresolved: () => JSON.stringify(items), ack: (id: string) => { acked.push(id); return true; } } };
+    g.window = { StoneBridge: { unresolved: () => JSON.stringify(items), ack: (id: string, rev: string) => { acked.push(`${id}@${rev}`); return true; } } };
     const holds: Array<Record<string, unknown>> = [];
     const out = recoverStoneUnresolved((h) => holds.push(h as unknown as Record<string, unknown>));
     expect(out.recovered).toBe(2);
     expect(out.orphans.map((o) => o.id)).toEqual(['u-9']);
-    expect(holds[0]).toMatchObject({ order_id: 'ord-1', amount: 150, method: 'CREDIT', acquirer: 'STONE', idempotency_key: 'K1', code: 'STONE_RECOVERED_RESULT', terminal_serial: 'S1' });
+    expect(holds[0]).toMatchObject({ order_id: 'ord-1', amount: 150, method: 'CREDIT', acquirer: 'STONE', idempotency_key: 'K1', code: 'STONE_RECOVERED_RESULT', terminal_serial: 'S1', item_ids: ['i1', 'i2'] });
+    // P1-75-23: a evidência do retorno vai junto (sem PAN, só o que veio).
+    expect(holds[0]!.evidence).toMatchObject({ atk: 'ATK1', nsu: '77', authorization_code: 'AB12', amount: '15100', ledger_state: 'result' });
+    expect(Object.keys(holds[0]!.evidence as object)).not.toContain('pan');
     expect(holds[1]).toMatchObject({ order_id: 'ord-2', amount: 5, method: 'PIX', code: 'STONE_RECOVERED_LOST' });
-    expect(acked).toEqual(['q1', 'q2']); // o retorno sem comanda NÃO é confirmado
-    acknowledgeStoneCharge('x');
+    expect(acked).toEqual(['q1@4', 'q2@2']); // ack da versão lida; o retorno sem comanda NÃO é confirmado
+    expect(acknowledgeStoneCharge('x')).toBe(false); // sem versão entregue à tela, nada é confirmado
+  });
+
+  // P1-75-22: ack que falhou antes; o pagamento já está registrado: não vira trava.
+  it('pendência cujo pagamento já está registrado só recebe o ack, sem trava nova', () => {
+    const acked: string[] = [];
+    const items = [{ id: 'p1', state: 'result', request_id: 'p1', order_ref: 'ord-1', idempotency_key: 'KPAID', transaction_type: 'debit', amount_cents: 1000, rev: 3 }];
+    g.window = { StoneBridge: { unresolved: () => JSON.stringify(items), ack: (id: string, rev: string) => { acked.push(`${id}@${rev}`); return true; } } };
+    const holds: unknown[] = [];
+    const out = recoverStoneUnresolved({ hold: (h) => holds.push(h), hasPayment: (k) => k === 'KPAID' });
+    expect(holds).toEqual([]);
+    expect(out.recovered).toBe(0);
+    expect(acked).toEqual(['p1@3']);
+  });
+
+  // Codex P2: retorno tardio não apaga o contexto (itens, data, motivo) de uma trava que o checkout já gravou.
+  it('trava já existente da mesma chave é preservada e só ganha a evidência', () => {
+    const items = [{ id: 'e1', state: 'result', request_id: 'e1', order_ref: 'ord-1', idempotency_key: 'KEX', transaction_type: 'credit', amount_cents: 2000, rev: 5, atk: 'LATE' }];
+    g.window = { StoneBridge: { unresolved: () => JSON.stringify(items), ack: () => true } };
+    const holds: Array<Record<string, unknown>> = [];
+    const existing = { order_id: 'ord-1', amount: 20, reason: 'Sem resposta da Stone', code: 'STONE_RESULT_TIMEOUT', created_at: '2026-01-01T00:00:00Z', method: 'CREDIT' as const, acquirer: 'STONE' as const, terminal_id: 't1', terminal_serial: 'S', idempotency_key: 'KEX', item_ids: ['a', 'b'] };
+    recoverStoneUnresolved({ hold: (h) => holds.push(h as unknown as Record<string, unknown>), existingHold: () => existing });
+    expect(holds[0]).toMatchObject({ code: 'STONE_RESULT_TIMEOUT', item_ids: ['a', 'b'], terminal_id: 't1', reason: 'Sem resposta da Stone' });
+    expect(holds[0]!.evidence).toMatchObject({ atk: 'LATE' });
+  });
+
+  // P0-75-20: o ack da tela leva a versão do resultado que ela recebeu.
+  it('o ack da cobrança usa a versão (rev) do resultado entregue à tela', async () => {
+    const acks: string[] = [];
+    withBridge();
+    (g.window!.StoneBridge as Record<string, unknown>).ack = (id: string, rev: string) => { acks.push(`${id}@${rev}`); return true; };
+    const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
+    const p = d.charge(req('rv1'));
+    deliver({ ...result('rv1'), rev: 7 });
+    await p;
+    expect(acknowledgeStoneCharge('rv1' + sfx)).toBe(true);
+    expect(acks).toEqual([`rv1${sfx}@7`]);
+    expect(acknowledgeStoneCharge('rv1' + sfx)).toBe(false); // versão já usada
   });
 
   it('recuperação não confunde com pendência a cobrança que a tela ainda espera', async () => {

@@ -60,7 +60,7 @@ final class StoneBridge {
         this.context = context;
         this.webView = webView;
         this.prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        this.ledger = new StoneLedger(new StoneLedger.Store() {
+        this.ledger = StoneLedger.shared(new StoneLedger.Store() {
             @Override
             public String read() {
                 return prefs.getString(KEY_LEDGER, "");
@@ -84,6 +84,11 @@ final class StoneBridge {
         try {
             JSONObject req = new JSONObject(json);
             requestId = req.optString("request_id", "");
+            // Operação que já existe: repetição, nunca "não iniciada" (P0-75-21). Vem antes de qualquer outra checagem local.
+            if (ledger.findExisting(requestId, req.optString("idempotency_key", "")) != null) {
+                deliver(failure(requestId, "TF_REPEATED_REQUEST", "Esta cobrança já foi iniciada; confira o resultado"), null);
+                return;
+            }
             long cents = req.optLong("amount_cents", -1);
             String type = req.optString("transaction_type", "");
             boolean typeOk = type.equals("credit") || type.equals("debit") || type.equals("pix");
@@ -99,7 +104,7 @@ final class StoneBridge {
             }
             long orderCandidate = random.nextLong() & Long.MAX_VALUE;
             StoneLedger.Begin begin = ledger.begin(requestId, cents, type, orderCandidate, System.currentTimeMillis(), STALE_PENDING_MS,
-                    req.optString("idempotency_key", ""), req.optString("order_ref", ""));
+                    req.optString("idempotency_key", ""), req.optString("order_ref", ""), itemIdsOf(req));
             switch (begin.kind) {
                 case REPEATED:
                     // Esta cobrança já foi aberta (talvez cobrada): nunca abre outra com a mesma request_id.
@@ -140,6 +145,20 @@ final class StoneBridge {
         }
     }
 
+    /** item_ids do pedido (mesa "por item"): ids simples separados por vírgula; qualquer coisa estranha é ignorada. */
+    private static String itemIdsOf(JSONObject req) {
+        JSONArray arr = req.optJSONArray("item_ids");
+        if (arr == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < arr.length(); i++) {
+            String id = arr.optString(i, "");
+            if (id.isEmpty() || !id.matches("[A-Za-z0-9_-]{1,64}")) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(id);
+        }
+        return sb.toString();
+    }
+
     /** json: ["linha 1","linha 2",...]. Uma impressão por vez; o retorno (host print) só é registrado. */
     @JavascriptInterface
     public boolean print(String json) {
@@ -176,10 +195,17 @@ final class StoneBridge {
         return out.toString();
     }
 
-    /** O app guardou o resultado (ou o operador o conferiu): sai de unresolved(), continua no livro. */
+    /**
+     * O app guardou o resultado (ou o operador o conferiu): sai de unresolved(), continua no livro. `rev` é a versão
+     * do resultado que o app conferiu (campo "rev" do item/resultado): se mudou, o ack é recusado.
+     */
     @JavascriptInterface
-    public boolean ack(String id) {
-        return ledger.markDelivered(id);
+    public boolean ack(String id, String rev) {
+        try {
+            return ledger.markDelivered(id, Long.parseLong(rev.trim()));
+        } catch (NumberFormatException | NullPointerException e) {
+            return false;
+        }
     }
 
     private JSONObject entryJson(StoneLedger.Entry e) {
@@ -190,11 +216,16 @@ final class StoneBridge {
             o.remove("order_matched");
             o.remove("terminal_serial");
             o.remove("bridge_local");
-            o.put("id", e.id).put("state", e.state).put("amount_cents", e.amountCents);
+            o.remove("rev");
+            o.remove("item_ids");
+            o.put("id", e.id).put("state", e.state).put("amount_cents", e.amountCents).put("rev", e.rev);
             if (!StoneLedger.UNMATCHED.equals(e.state)) {
                 o.put("idempotency_key", e.idemKey).put("order_ref", e.orderRef).put("transaction_type", e.type);
                 o.put("request_id", e.id);
                 o.put("order_matched", "true");
+                JSONArray items = new JSONArray();
+                if (!e.itemIds.isEmpty()) for (String id : e.itemIds.split(",")) items.put(id);
+                o.put("item_ids", items);
             }
             String serial = deviceSerial();
             if (serial != null) o.put("terminal_serial", serial);
@@ -251,7 +282,7 @@ final class StoneBridge {
         Map<String, String> params = new LinkedHashMap<>();
         for (String name : data.getQueryParameterNames()) {
             // Campos que só a ponte pode preencher nunca vêm da URL de retorno.
-            if (name.equals("request_id") || name.equals("order_matched") || name.equals("terminal_serial") || name.equals("bridge_local")) continue;
+            if (name.equals("request_id") || name.equals("order_matched") || name.equals("terminal_serial") || name.equals("bridge_local") || name.equals("rev") || name.equals("item_ids")) continue;
             params.put(name, data.getQueryParameter(name));
         }
         StoneLedger.Receive r = ledger.receive(params, System.currentTimeMillis());
@@ -269,6 +300,7 @@ final class StoneBridge {
             for (Map.Entry<String, String> p : params.entrySet()) out.put(p.getKey(), p.getValue());
             out.put("request_id", r.entry.id);
             out.put("order_matched", "true");
+            out.put("rev", r.entry.rev);
             String serial = deviceSerial();
             if (serial != null) out.put("terminal_serial", serial);
         } catch (JSONException ignored) {
@@ -310,7 +342,7 @@ final class StoneBridge {
         try {
             serial = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? Build.getSerial() : Build.SERIAL;
         } catch (SecurityException ignored) {
-            // Sem permissão: sem serial; o front-end usa o serial do cadastro da maquininha.
+            // Sem permissão: sem serial; o resultado de crédito/débito/Pix sem serial lido vai para conferência (nunca presume o cadastrado).
         }
         if (serial == null) return null;
         serial = serial.trim();

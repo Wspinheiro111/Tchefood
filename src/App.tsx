@@ -5,7 +5,7 @@ import { selectCurrentUser, useTcheStore } from './store/useTcheStore';
 import { useOnline } from './lib/useOnline';
 import { OfflineCloudBanner } from './components/OfflineCloudBanner';
 import { recoverStoneUnresolved, useTerminalBus } from './lib/payments/drivers';
-import { setReviewHold } from './lib/payments/reviewHolds';
+import { getReviewHoldByKey, setReviewHold } from './lib/payments/reviewHolds';
 import { LoginScreen } from './screens/LoginScreen';
 import { HelpCenter } from './screens/HelpCenter';
 import { TableMap } from './screens/TableMap';
@@ -107,8 +107,15 @@ function AppBody() {
   useEffect(() => {
     if (!hydrated) return;
     let lastOrphans = 0;
+    let lastUnreadable = false;
     const check = () => {
-      const { recovered, orphans } = recoverStoneUnresolved((h) => { setReviewHold(h); });
+      const { recovered, orphans, unreadable } = recoverStoneUnresolved({
+        hold: (h) => { setReviewHold(h); },
+        hasPayment: (k) => useTcheStore.getState().payments.some((p) => p.idempotency_key === k),
+        existingHold: (k) => getReviewHoldByKey(k),
+      });
+      if (unreadable && !lastUnreadable) toast.alert('⚠️ Não consegui ler as cobranças pendentes da Stone. Confira o extrato da maquininha antes de cobrar.');
+      lastUnreadable = unreadable;
       if (recovered > 0) toast.alert(`⚠️ ${recovered} cobrança(s) da Stone sem desfecho gravado. Confira o comprovante e resolva na conta marcada.`);
       if (orphans.length > 0 && orphans.length !== lastOrphans) toast.alert(`⚠️ ${orphans.length} retorno(s) da Stone sem comanda guardados. Confira o extrato da maquininha.`);
       lastOrphans = orphans.length;

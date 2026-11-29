@@ -49,6 +49,8 @@ export interface StoneDeepLinkRaw {
   bridge_local?: string | null;
   /** "true" só quando a ponte casou o order_id do retorno com uma cobrança aberta por ela. */
   order_matched?: string | null;
+  /** Versão do resultado no livro da ponte (só o ack dessa versão tira o resultado da lista). */
+  rev?: number | string | null;
   code?: string | null;
   success?: string | null;
   reason?: string | null;

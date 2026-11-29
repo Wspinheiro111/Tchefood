@@ -272,7 +272,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
     if (reviewHold) return toast.error('Há uma cobrança sem confirmação. Confira o extrato da maquininha antes de cobrar de novo.');
     if (opMode === 'TEF_POS_WIRELESS' && (!terminal || !terminal.online)) return toast.error('Selecione uma maquininha online.');
     const driver = createDriver({ terminal: opMode === 'TEF_POS_WIRELESS' ? terminal : null, chassis: opMode === 'TEF_POS_WIRELESS' ? (terminal?.acquirer === 'PAGBANK' ? 'PAGBANK' : 'STONE') : chassis, mode: opMode });
-    const req: ChargeRequest = { request_id: uuid(), idempotency_key, amount, method, table_label: table.label, order_id: orderId, description };
+    const req: ChargeRequest = { request_id: uuid(), idempotency_key, amount, method, table_label: table.label, order_id: orderId, description, item_ids: itemIds };
     const lock = s.beginTerminalCharge(orderId, req.request_id, amount);
     if (!lock.ok) return toast.error(lock.error);
     setBusy(true);
@@ -294,7 +294,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
           idempotency_key, item_ids: itemIds,
         }));
-        acknowledgeStoneCharge(req.request_id); // a trava de conferência já foi gravada
+        acknowledgeStoneCharge(req.request_id, { afterHold: true }); // a trava de conferência já foi gravada
         // Resultado incerto: a reserva fica (a trava de conferência resolve).
         settleClaim();
         toast.alert(`⚠️ ${result.reason}`);
@@ -324,7 +324,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
           idempotency_key, item_ids: itemIds,
         }));
-        acknowledgeStoneCharge(req.request_id);
+        acknowledgeStoneCharge(req.request_id, { afterHold: true });
         settleClaim();
         toast.alert(`⚠️ ${check.reason}`);
         return;
@@ -342,7 +342,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
           idempotency_key, item_ids: itemIds,
         }));
-        acknowledgeStoneCharge(req.request_id); // a trava de conferência já foi gravada
+        acknowledgeStoneCharge(req.request_id, { afterHold: true }); // a trava de conferência já foi gravada
         toast.alert(`⚠️ Aprovado na maquininha, mas não registrado: ${r.error}`);
         return;
       }

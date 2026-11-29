@@ -40,8 +40,10 @@ final class StoneLedger {
 
     /** Acima disso, o resultado cru das cobranças já entregues é descartado (fica só o rastro do request_id). */
     static final int MAX_ENTRIES = 500;
-    /** Rastros (request_id já usado) guardados; só o mais antigo já entregue sai depois deste limite. */
-    static final int MAX_TOMBSTONES = 50_000;
+    /**
+     * Rastros (request_id e chave da operação já usados) NUNCA saem do livro (P0-75-12): reenviar uma operação antiga,
+     * mesmo depois de anos, continua sendo repetição. Custo: ~150 bytes por cobrança (~8 MB por ano a 150 cobranças/dia).
+     */
 
     static final class Entry {
         String id = "";
@@ -54,7 +56,11 @@ final class StoneLedger {
         /** Chave da operação financeira do app (uma por tentativa de pagamento) e a comanda a que pertence. */
         String idemKey = "";
         String orderRef = "";
+        /** Itens da mesa "por item" que a cobrança quitaria (ids separados por vírgula), para recuperar depois de reiniciar. */
+        String itemIds = "";
         boolean opened;
+        /** Sobe a cada mudança de estado/resultado: o ack só vale para a versão que o app conferiu (P0-75-20). */
+        long rev = 1;
         final Map<String, String> result = new LinkedHashMap<>();
     }
 
@@ -85,6 +91,18 @@ final class StoneLedger {
         }
     }
 
+    private static StoneLedger shared;
+
+    /**
+     * O livro é UM por processo: recriar a ponte (Activity nova) reaproveita a mesma instância e, com ela, a evidência
+     * que o disco ainda não gravou (P0-75-14). Morte do processo continua perdendo o que só está na memória: a
+     * cobrança sem desfecho vira "lost" no próximo início e o gerente a confere (nunca é liberada sozinha).
+     */
+    static synchronized StoneLedger shared(Store store) {
+        if (shared == null) shared = new StoneLedger(store);
+        return shared;
+    }
+
     private final Store store;
     private int unmatchedSeq;
     /** Última gravação falhou: o que está aqui é a única cópia e é regravado a cada operação. */
@@ -99,15 +117,18 @@ final class StoneLedger {
     /** Abre a cobrança no livro ANTES de abrir o app da Stone. */
     synchronized Begin begin(String requestId, long amountCents, String type, long orderIdCandidate, long now, long staleMs,
             String idemKey, String orderRef) {
+        return begin(requestId, amountCents, type, orderIdCandidate, now, staleMs, idemKey, orderRef, "");
+    }
+
+    synchronized Begin begin(String requestId, long amountCents, String type, long orderIdCandidate, long now, long staleMs,
+            String idemKey, String orderRef, String itemIds) {
         List<Entry> all = load();
         expire(all, now, staleMs);
+        // Operação que já existe vem ANTES de qualquer falha local: nunca vira "não iniciada" (P0-75-21).
+        Entry existing = findExistingIn(all, requestId, idemKey);
+        if (existing != null) return new Begin(Kind.REPEATED, existing);
         // Sem armazenamento confiável não há como garantir a recuperação: nenhuma cobrança nova.
         if (unsavedCache != null && !save(all)) return new Begin(Kind.STORAGE_FAILED, null);
-        for (Entry e : all) {
-            if (e.id.equals(requestId)) return new Begin(Kind.REPEATED, e);
-            // A mesma operação financeira reenviada com outra request_id também é repetição.
-            if (idemKey != null && !idemKey.isEmpty() && idemKey.equals(e.idemKey)) return new Begin(Kind.REPEATED, e);
-        }
         for (Entry e : all) {
             if (STARTED.equals(e.state)) return new Begin(Kind.BUSY, e);
         }
@@ -120,11 +141,26 @@ final class StoneLedger {
         n.type = type;
         n.idemKey = idemKey == null ? "" : idemKey;
         n.orderRef = orderRef == null ? "" : orderRef;
+        n.itemIds = itemIds == null ? "" : itemIds;
         n.startedAt = now;
         all.add(n);
         prune(all);
         if (!save(all)) return new Begin(Kind.STORAGE_FAILED, n);
         return new Begin(Kind.NEW, n);
+    }
+
+    /** A operação (request_id ou chave financeira) que já esteve no livro, ou null. */
+    synchronized Entry findExisting(String requestId, String idemKey) {
+        return findExistingIn(load(), requestId, idemKey);
+    }
+
+    private static Entry findExistingIn(List<Entry> all, String requestId, String idemKey) {
+        for (Entry e : all) {
+            if (requestId != null && !requestId.isEmpty() && e.id.equals(requestId)) return e;
+            // A mesma operação financeira reenviada com outra request_id também é repetição.
+            if (idemKey != null && !idemKey.isEmpty() && idemKey.equals(e.idemKey)) return e;
+        }
+        return null;
     }
 
     /** O app da Stone foi aberto de verdade (pacote conferido). */
@@ -163,6 +199,7 @@ final class StoneLedger {
             Entry u = new Entry();
             u.id = "u-" + now + "-" + (++unmatchedSeq);
             u.state = UNMATCHED;
+            u.rev = 1;
             u.startedAt = now;
             u.result.putAll(params);
             all.add(u);
@@ -174,18 +211,25 @@ final class StoneLedger {
             return new Receive(Match.DUPLICATE, hit, true);
         }
         hit.state = RESULT;
+        hit.rev++;
         hit.result.clear();
         hit.result.putAll(params);
         return new Receive(Match.MATCHED, hit, save(all));
     }
 
-    /** A página confirmou que a cobrança em espera recebeu o resultado. */
-    synchronized boolean markDelivered(String id) {
+    /**
+     * O app guardou o desfecho da versão `expectedRev` do resultado. Se o resultado mudou desde a leitura (retorno tardio
+     * entre a leitura e o ack), o ack é recusado e a pendência volta a aparecer (P0-75-20).
+     */
+    synchronized boolean markDelivered(String id, long expectedRev) {
         List<Entry> all = load();
         Entry e = find(all, id);
         if (e == null) return false;
+        if (e.rev != expectedRev) return false;
         if (RESULT.equals(e.state) || UNMATCHED.equals(e.state)) e.state = DELIVERED;
         else if (LOST.equals(e.state)) e.state = LOST_ACKED; // ainda não chegou resposta: o retorno tardio não pode ser descartado
+        else return true; // já entregue/conferido: nada a mudar
+        e.rev++;
         return save(all);
     }
 
@@ -225,6 +269,7 @@ final class StoneLedger {
         for (Entry e : all) {
             if (STARTED.equals(e.state) && now - e.startedAt >= staleMs) {
                 e.state = LOST;
+                e.rev++;
                 changed = true;
             }
         }
@@ -232,8 +277,8 @@ final class StoneLedger {
     }
 
     /**
-     * Passou do limite: o resultado cru de quem já foi entregue sai, mas o request_id continua (rastro), porque é ele
-     * que impede abrir outra cobrança com o mesmo pedido. Nunca sai resultado não entregue, perdido ou sem dono.
+     * Passou do limite: o resultado cru de quem já foi entregue sai, mas o request_id e a chave da operação continuam
+     * (rastro), porque são eles que impedem abrir outra cobrança com o mesmo pedido. Nunca sai resultado não entregue, perdido ou sem dono.
      */
     private static void prune(List<Entry> all) {
         int withResult = 0;
@@ -248,14 +293,6 @@ final class StoneLedger {
             if (oldest == null) break;
             oldest.result.clear();
             withResult--;
-        }
-        while (all.size() > MAX_TOMBSTONES) {
-            Entry oldest = null;
-            for (Entry e : all) {
-                if (DELIVERED.equals(e.state) && (oldest == null || e.startedAt < oldest.startedAt)) oldest = e;
-            }
-            if (oldest == null) return;
-            all.remove(oldest);
         }
     }
 
@@ -287,7 +324,9 @@ final class StoneLedger {
                     case "pkg": e.pkg = v; break;
                     case "idem": e.idemKey = v; break;
                     case "oref": e.orderRef = v; break;
+                    case "items": e.itemIds = v; break;
                     case "opened": e.opened = "1".equals(v); break;
+                    case "rev": e.rev = Math.max(1, parseLong(v)); break;
                     default:
                         if (k.startsWith("r.")) e.result.put(k.substring(2), v);
                 }
@@ -309,7 +348,9 @@ final class StoneLedger {
             put(sb, "pkg", e.pkg);
             put(sb, "idem", e.idemKey);
             put(sb, "oref", e.orderRef);
+            put(sb, "items", e.itemIds);
             put(sb, "opened", e.opened ? "1" : "0");
+            put(sb, "rev", Long.toString(e.rev));
             for (Map.Entry<String, String> r : e.result.entrySet()) put(sb, "r." + r.getKey(), r.getValue() == null ? "" : r.getValue());
             sb.append('\n');
         }

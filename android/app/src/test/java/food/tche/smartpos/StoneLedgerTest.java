@@ -3,6 +3,9 @@ package food.tche.smartpos;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.util.LinkedHashMap;
@@ -47,6 +50,11 @@ public class StoneLedgerTest {
     public void setUp() {
         store = new MemStore();
         ledger = new StoneLedger(store);
+    }
+
+    /** Ack da versão que o app acabou de ler (o que o app faz depois de gravar o desfecho). */
+    private boolean ack(String id) {
+        return ledger.markDelivered(id, ledger.get(id).rev);
     }
 
     private static Map<String, String> ret(String order, String extra) {
@@ -105,7 +113,7 @@ public class StoneLedgerTest {
         assertEquals(StoneLedger.Match.MATCHED, ledger.receive(ret(a.orderId, "x"), 2).match);
         assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "y"), 3).match);
         assertEquals("x", ledger.get("A").result.get("atk"));
-        assertTrue(ledger.markDelivered("A"));
+        assertTrue(ack("A"));
         assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "z"), 4).match);
     }
 
@@ -116,7 +124,7 @@ public class StoneLedgerTest {
         // A página não confirmou: continua, mesmo lendo várias vezes.
         assertEquals(1, ledger.unresolved(3, STALE).size());
         assertEquals(1, ledger.unresolved(4, STALE).size());
-        assertTrue(ledger.markDelivered("A"));
+        assertTrue(ack("A"));
         assertEquals(0, ledger.unresolved(5, STALE).size());
         assertEquals(StoneLedger.DELIVERED, ledger.get("A").state);
     }
@@ -136,7 +144,7 @@ public class StoneLedgerTest {
     public void requestIdNeverOpensTwiceEvenAfterRestartOrDelivery() {
         StoneLedger.Entry a = start("A", 1000, 111, 1);
         ledger.receive(ret(a.orderId, "x"), 2);
-        ledger.markDelivered("A");
+        ack("A");
         StoneLedger reborn = new StoneLedger(store);
         assertEquals(StoneLedger.Kind.REPEATED, reborn.begin("A", 1000, "credit", 5, 10, STALE, "", "").kind);
     }
@@ -220,7 +228,7 @@ public class StoneLedgerTest {
         for (int i = 0; i < StoneLedger.MAX_ENTRIES + 20; i++) {
             StoneLedger.Entry e = start("R" + i, 100, 1000 + i, i * 10L);
             ledger.receive(ret(e.orderId, "x"), i * 10L + 1);
-            ledger.markDelivered("R" + i);
+            ack("R" + i);
         }
         // O resultado cru dos mais antigos saiu, mas nenhuma request_id pode ser cobrada de novo.
         assertTrue(ledger.get("R0").result.isEmpty());
@@ -233,14 +241,14 @@ public class StoneLedgerTest {
         StoneLedger.Entry a = start("A", 1000, 111, 1);
         long later = 1 + STALE + 1;
         assertTrue(ledger.unresolved(later, STALE).stream().anyMatch(e -> e.id.equals("A")));
-        assertTrue(ledger.markDelivered("A"));
+        assertTrue(ack("A"));
         assertEquals(0, ledger.unresolved(later + 1, STALE).size());
         StoneLedger.Receive r = ledger.receive(ret(a.orderId, "late"), later + 2);
         assertEquals(StoneLedger.Match.MATCHED, r.match);
         assertEquals("late", ledger.get("A").result.get("atk"));
         assertEquals(1, ledger.unresolved(later + 3, STALE).size());
         // Depois do segundo ack, agora com resultado, é entregue de verdade.
-        assertTrue(ledger.markDelivered("A"));
+        assertTrue(ack("A"));
         assertEquals(StoneLedger.Match.DUPLICATE, ledger.receive(ret(a.orderId, "again"), later + 4).match);
     }
 
@@ -293,5 +301,63 @@ public class StoneLedgerTest {
         StoneLedger.Entry back = new StoneLedger(store).get("A=&\nB");
         assertEquals("a=b&c\nd é", back.result.get("atk"));
         assertFalse(back.result.isEmpty());
+    }
+
+    @Test
+    public void ackOfAnOlderVersionIsRefusedWhenALateResultArrivedBetweenReadAndAck() {
+        StoneLedger.Entry a = start("A", 15000, 111, 1);
+        long later = 1 + STALE + 1;
+        // O app lê a cobrança perdida (rev X) ...
+        long readRev = ledger.unresolved(later, STALE).get(0).rev;
+        // ... a aprovação tardia chega antes do ack ...
+        assertEquals(StoneLedger.Match.MATCHED, ledger.receive(ret(a.orderId, "late"), later + 1).match);
+        // ... e o ack da versão antiga é recusado: a aprovação continua recuperável.
+        assertFalse(ledger.markDelivered("A", readRev));
+        assertEquals(1, ledger.unresolved(later + 2, STALE).size());
+        assertEquals("late", ledger.unresolved(later + 2, STALE).get(0).result.get("atk"));
+        assertTrue(ledger.markDelivered("A", ledger.get("A").rev));
+        assertEquals(0, ledger.unresolved(later + 3, STALE).size());
+    }
+
+    @Test
+    public void moreThanFiftyThousandRememberedChargesStillRepeatByRequestIdAndByKey() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 60_000; i++) {
+            sb.append("id=R").append(i).append("&order=").append(1000 + i).append("&state=delivered&amount=100&type=credit&at=")
+                    .append(i).append("&pkg=&idem=K").append(i).append("&oref=m&opened=1&rev=2\n");
+        }
+        store.data = sb.toString();
+        StoneLedger reborn = new StoneLedger(store);
+        assertEquals(StoneLedger.Kind.NEW, reborn.begin("NEW1", 100, "credit", 5, 999_999, STALE, "KN", "m").kind);
+        // Depois de passar de 50 mil e de regravar, o mais antigo continua repetição, por request_id e por chave.
+        StoneLedger again = new StoneLedger(store);
+        assertEquals(StoneLedger.Kind.REPEATED, again.begin("R0", 100, "credit", 6, 999_999, STALE, "x", "m").kind);
+        assertEquals(StoneLedger.Kind.REPEATED, again.begin("OTHER", 100, "credit", 7, 999_999, STALE, "K0", "m").kind);
+    }
+
+    @Test
+    public void existingOperationIsRepeatedEvenWhileTheDiskRefusesToSave() {
+        start("A", 1000, 111, 1);
+        store.failWrites = true;
+        ledger.receive(ret("zzz", "y"), 2); // evidência só na memória
+        assertTrue(ledger.hasUnsavedData());
+        // A repetição é reconhecida ANTES do aviso de armazenamento (nunca vira "não iniciada").
+        assertEquals(StoneLedger.Kind.REPEATED, ledger.begin("A", 1000, "credit", 222, 3, STALE, "", "").kind);
+        assertNotNull(ledger.findExisting("A", ""));
+        assertNull(ledger.findExisting("B", ""));
+    }
+
+    @Test
+    public void sharedLedgerKeepsUnsavedEvidenceWhenTheBridgeIsRecreated() {
+        MemStore st = new MemStore();
+        StoneLedger first = StoneLedger.shared(st);
+        first.begin("A", 20000, "credit", 111, 1, STALE, "K", "m");
+        st.failWrites = true;
+        first.receive(ret("111", "approved"), 2);
+        assertTrue(first.hasUnsavedData());
+        // Activity/ponte recriada com o disco ainda indisponível: mesma instância, mesma evidência.
+        StoneLedger second = StoneLedger.shared(new MemStore());
+        assertSame(first, second);
+        assertEquals("approved", second.get("A").result.get("atk"));
     }
 }

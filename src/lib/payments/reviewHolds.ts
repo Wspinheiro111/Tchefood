@@ -27,6 +27,8 @@ export interface ReviewHold {
   idempotency_key?: string;
   /** Mesa "por item consumido": itens que a cobrança incerta quitaria. */
   item_ids?: string[];
+  /** Evidência financeira que a maquininha devolveu (NSU, autorização, ATK, valor...), só o que veio; nunca o PAN. */
+  evidence?: Record<string, string>;
   /**
    * Trava de pagamento que não entrou no servidor (CLAIM_RELEASED / PAYMENT_REJECTED): como devolver ao
    * cliente. 'CASH' = devolver o dinheiro; ausente ou 'TERMINAL' = estornar na maquininha.
