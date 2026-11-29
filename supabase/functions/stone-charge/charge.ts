@@ -356,6 +356,11 @@ async function attachAndApply(ctx: ChargeContext, row: StoneChargeRow, order: Pa
     console.error('[stone-charge] pedido divergente não ligado', row.idempotency_key, order.externalOrderId, identity.code);
     return ctx.store.update(row, { status: 'manual_review', raw_status: clip(`diverging_order:${order.externalOrderId}`, 50), raw_status_detail: identity.code });
   }
+  // Identidade provisória: pedido que não devolve a maquininha ainda não provou ser desta. Não se liga (o banco não deixa
+  // trocar o pedido ligado): fica como evidência e a próxima leitura (por referência) o liga quando a maquininha vier.
+  if (order.externalTerminalId === null && !row.external_order_id) {
+    return ctx.store.update(row, { raw_status: clip(`provisional_order:${order.externalOrderId}`, 50), raw_status_detail: 'ORDER_WITHOUT_TERMINAL' });
+  }
   const patch: StoneChargePatch = { external_order_id: order.externalOrderId, status: row.status === 'creating' ? 'pending' : row.status, raw_status: clip(order.rawStatus, 50) };
   let linked: StoneChargeRow;
   try {
@@ -431,11 +436,12 @@ type Verdict =
 function judgeOrder(row: StoneChargeRow, order: PaymentTerminalChargeResult): Verdict {
   const serial = row.external_terminal_id.toUpperCase();
   const base: StoneChargePatch = {
-    external_order_id: order.externalOrderId,
+    ...(order.externalOrderId !== null && order.externalOrderId.length <= 100 ? { external_order_id: order.externalOrderId } : {}),
     raw_status: clip(order.rawStatus, 50),
     raw_status_detail: clip(order.rawStatusDetail, 80),
     paid_amount_cents: order.paidAmountCents,
-    external_charge_id: order.externalPaymentId,
+    // Identificador maior que a coluna nunca é gravado nem cortado: a divergência (CHARGE_ID_TOO_LONG) o aponta.
+    ...(order.externalPaymentId !== null && order.externalPaymentId.length <= 50 ? { external_charge_id: order.externalPaymentId } : {}),
   };
   const mismatch = (code: string): Verdict => ({ kind: 'mismatch', code, patch: { ...base, raw_status_detail: code } });
   if (order.externalOrderId === null || order.externalOrderId === '') return mismatch('ORDER_WITHOUT_ID');
@@ -564,11 +570,11 @@ export async function cancelCharge(ctx: ChargeContext, row: StoneChargeRow, inpu
     if (!current.external_order_id || FINAL.has(current.status) || current.status === 'manual_review') return replyFor(current);
   }
   try {
+    // O retorno é só um PEDIDO de fechamento (pode vir "cancellation_pending"): não prova que o pedido fechou, então nada de
+    // closed_at aqui. A espera de 120 s só começa quando a leitura do pedido o mostra fechado (applyOrder/reconcileCharge).
     await ctx.provider.cancelCharge(current.external_order_id!, { idempotencyKey: `${current.idempotency_key}-cancel` });
-    // O Pagar.me confirmou o fechamento: a espera da maquininha conta daqui (nova tentativa depois de falha também).
-    if (!current.closed_at) current = await ctx.store.update(current, { closed_at: new Date(now(ctx)).toISOString() });
   } catch {
-    // Não cancelável (já pago, em andamento) ou erro: a reconsulta abaixo diz o que vale. Fechamento incerto não conta espera.
+    // Não cancelável (já pago, em andamento) ou erro: a reconsulta abaixo diz o que vale.
   }
   return replyFor(await refreshCharge(ctx, current));
 }

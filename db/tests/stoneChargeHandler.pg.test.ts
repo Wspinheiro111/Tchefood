@@ -284,6 +284,11 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     await call('Bearer jwt-a', cancelBody(c, 1000));
     await expect(store.update(stale, { status: 'cancelled', raw_status: 'canceled' })).rejects.toThrow();
     expect(row(c.k)).toMatch(/^pending\|/);
+    // O pedido de encerramento NÃO é fechamento visto (GPT r2 P0-76-01): closed_at só nasce quando a leitura mostra o pedido fechado.
+    expect(sql(`SELECT closed_at IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    expect(() => sql(`BEGIN; SET LOCAL ROLE service_role; UPDATE stone_charges SET status = 'cancelled' WHERE idempotency_key = '${c.k}'; COMMIT;`)).toThrow(/120 segundos/);
+    setOrder(orderOf(c.k), { status: 'cancelled', rawStatus: 'canceled' });
+    await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k });
     // Mesmo com o fechamento visto, a service role não cancela antes dos 120 s (relógio do banco).
     expect(sql(`SELECT closed_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
     expect(() => sql(`BEGIN; SET LOCAL ROLE service_role; UPDATE stone_charges SET status = 'cancelled' WHERE idempotency_key = '${c.k}'; COMMIT;`)).toThrow(/120 segundos/);
@@ -456,6 +461,87 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     expect(await call('Bearer jwt-a', { ...rec, manager_pin: '0000' })).toMatchObject({ status: 403 });
     expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
     expect(row(c.k)).toMatch(/^rejected\|/);
+  });
+
+  // GPT r2 P0-76-01: "cancellation_pending" é só um pedido; os 120 s começam quando o pedido aparece fechado.
+  it('pedido de encerramento pendente não inicia a espera: ela começa quando o fechamento aparece, e o pagamento nesse intervalo vence', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const id = orderOf(c.k);
+    await call('Bearer jwt-a', cancelBody(c, 1000)); // o provedor falso responde cancellation_pending
+    expect(fake.cancels).toContain(id);
+    expect(sql(`SELECT closed_at IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    // Três minutos depois o pedido segue pendente: nada de closed_at, nada de cancelada.
+    fake.offset = 3 * 60_000;
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    expect(sql(`SELECT closed_at IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    // O fechamento aparece AGORA: a espera conta daqui e ainda é PENDING.
+    setOrder(id, { status: 'cancelled', rawStatus: 'canceled' });
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    expect(sql(`SELECT closed_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    // A aprovação dentro do intervalo prevalece.
+    setOrder(id, approvedOver(c.k, 1000));
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'APPROVED' } });
+    fake.offset = 0;
+  });
+
+  // GPT r2 P1-76-02: pedido sem a maquininha ecoada é identidade provisória: não se liga.
+  it('pedido sem maquininha ecoada não é ligado; o pedido certo, com a maquininha, é ligado e aprovado depois', async () => {
+    const c = setup(1000);
+    fake.next = async () => {
+      const res = orderResult({ externalOrderId: 'or_noserial1', externalReference: c.k, amountCents: 1000, externalTerminalId: null });
+      fake.orders.set('or_noserial1', res);
+      return res;
+    };
+    await call('Bearer jwt-a', c.create);
+    expect(sql(`SELECT external_order_id IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    expect(sql(`SELECT raw_status FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('provisional_order:or_noserial1');
+    // O pedido legítimo (mesma referência, com a maquininha) aparece pela referência e aí sim é ligado.
+    const good = orderResult({ externalOrderId: 'or_withserial1', externalReference: c.k, amountCents: 1000 });
+    fake.orders.set('or_withserial1', good);
+    fake.byReference.set(c.k, good);
+    await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k });
+    expect(orderOf(c.k)).toBe('or_withserial1');
+    setOrder('or_withserial1', approvedOver(c.k, 1000));
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'APPROVED' } });
+    fake.byReference.delete(c.k);
+  });
+
+  // GPT r2 P2-76-05: charge_id maior que a coluna: revisão manual com HTTP 200, nunca 500 nem truncado.
+  it('charge_id de 51 caracteres vai para revisão manual com HTTP 200 (CHARGE_ID_TOO_LONG)', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const id = orderOf(c.k);
+    setOrder(id, approvedOver(c.k, 1000, { externalPaymentId: 'c'.repeat(51) }));
+    const r = await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ status: 'MANUAL_REVIEW' });
+    expect(row(c.k)).toMatch(/^manual_review\|.*\|CHARGE_ID_TOO_LONG$/);
+    expect(sql(`SELECT coalesce(external_charge_id, '-') FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('-');
+  });
+
+  // GPT r2 P2-76-07: duas consultas leem closed_at nulo; a segunda não pode virar 500 nem mudar a hora gravada.
+  it('duas consultas simultâneas do mesmo fechamento: as duas respondem e o primeiro closed_at fica', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const id = orderOf(c.k);
+    setOrder(id, { status: 'cancelled', rawStatus: 'canceled' });
+    const q = { action: 'status', idempotency_key: c.k };
+    const [r1, r2] = await Promise.all([call('Bearer jwt-a', q), call('Bearer jwt-a', q)]);
+    expect([r1.status, r2.status]).toEqual([200, 200]);
+    expect(r1.body).toMatchObject({ status: 'PENDING' });
+    expect(r2.body).toMatchObject({ status: 'PENDING' });
+    const first = sql(`SELECT closed_at FROM stone_charges WHERE idempotency_key = '${c.k}'`);
+    expect(first).not.toBe('');
+    // Nova leitura não muda a hora.
+    await call('Bearer jwt-a', q);
+    expect(sql(`SELECT closed_at FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe(first);
+    // O repositório, com a leitura velha (closed_at nulo), não atropela: devolve o que está gravado.
+    const store = supabaseStoneStore(serviceDb(target!, DB), A);
+    const stale = { ...(await store.findByKey(c.k))!, closed_at: null };
+    const back = await store.update(stale, { closed_at: new Date(Date.now() + 99_000).toISOString() });
+    expect(back.closed_at).not.toBeNull();
+    expect(sql(`SELECT closed_at FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe(first);
   });
 
   it('chave e cobrança: loja, maquininha, Secret Key e chaves inválidas', async () => {
