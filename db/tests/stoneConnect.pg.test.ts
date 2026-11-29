@@ -338,6 +338,11 @@ describe.skipIf(!target)('Stone Connect pela nuvem no banco real', () => {
         const c = charge();
         expect(begin(c.id)).toBe(true);
         expect(attach(c.id).ok).toBe(true);
+        // "cancelada" de pedido já enviado só passa 120 s depois do fechamento visto (GPT P2-76-04)
+        if (to === 'cancelled') {
+          expect(write(`UPDATE stone_charges SET closed_at = clock_timestamp() WHERE id = '${c.id}'`).ok).toBe(true);
+          sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE stone_charges SET closed_at = clock_timestamp() - INTERVAL '200 seconds' WHERE id = '${c.id}'; COMMIT;`);
+        }
         expect(write(`UPDATE stone_charges SET status = '${to}' WHERE id = '${c.id}'`).ok, to).toBe(true);
         expect(release(c.k).ok, to).toBe(true);
       }
@@ -390,6 +395,11 @@ describe.skipIf(!target)('Stone Connect pela nuvem no banco real', () => {
         const c = charge(1000);
         expect(begin(c.id)).toBe(true);
         expect(attach(c.id).ok).toBe(true);
+        // "cancelada" de pedido já enviado só passa 120 s depois do fechamento visto (GPT P2-76-04)
+        if (to === 'cancelled') {
+          expect(write(`UPDATE stone_charges SET closed_at = clock_timestamp() WHERE id = '${c.id}'`).ok).toBe(true);
+          sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE stone_charges SET closed_at = clock_timestamp() - INTERVAL '200 seconds' WHERE id = '${c.id}'; COMMIT;`);
+        }
         expect(write(`UPDATE stone_charges SET status = '${to}' WHERE id = '${c.id}'`).ok, to).toBe(true);
         const rr = register(stonePayment(c.o, 1000, c.k)); expect(rr, to + ' ' + rr.message).toMatchObject({ ok: false, sqlstate: 'TF007' });
       }

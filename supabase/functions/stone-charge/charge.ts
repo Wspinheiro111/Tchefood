@@ -272,7 +272,11 @@ export async function startCharge(ctx: ChargeContext, terminal: TerminalRecord, 
   const existing = await ctx.store.findByKey(req.idempotency_key);
   if (existing) {
     if (!sameRequest(existing, req, terminal)) throw new ChargeInputError('idempotency_conflict', 'Esta chave já foi usada em outra cobrança.', 409);
-    // Repetição do pedido de criação (resposta anterior perdida): este pode mandar o único envio, se ainda não saiu.
+    // Repetição do pedido de criação (resposta anterior perdida): este pode mandar o único envio, se ainda não saiu, e só
+    // com a maquininha ativa (o banco também confere ao autorizar o envio). Cobrança já enviada só consulta.
+    if (!FINAL.has(existing.status) && !existing.dispatched_at && !existing.external_order_id && terminal.online !== true) {
+      throw new ChargeInputError('terminal_inactive', 'Esta maquininha está desativada na loja. Nada foi cobrado: ative na Retaguarda ou use outra.', 409);
+    }
     return replyFor(await resume(ctx, existing, true));
   }
   if (!req.staff_id) throw new ChargeInputError('invalid_staff', 'Informe quem está cobrando.', 403);
@@ -326,16 +330,32 @@ async function sendCreate(ctx: ChargeContext, row: StoneChargeRow, allowFirst: b
   } catch (error) {
     const failure = definiteCreateFailure(error);
     // Recusa definitiva do PRIMEIRO envio: nenhum pedido foi criado.
-    if (failure) return ctx.store.update(await reread(ctx, row), { status: 'rejected', raw_status: clip(`create_failed:${failure}`, 50) });
+    if (failure) {
+      const current = await reread(ctx, row);
+      // Cancelamento concorrente já levou a cobrança para a revisão manual: a recusa definitiva fica gravada como prova
+      // (create_failed) e o gerente resolve na conferência; o banco não deixa sair da revisão sem PIN.
+      if (current.status === 'manual_review') return ctx.store.update(current, { raw_status: clip(`create_failed:${failure}`, 50) });
+      return ctx.store.update(current, { status: 'rejected', raw_status: clip(`create_failed:${failure}`, 50) });
+    }
     // Resultado desconhecido: o pedido pode ter sido criado. Nunca se repete o envio.
     return recoverSent(ctx, await reread(ctx, row));
   }
   return attachAndApply(ctx, await reread(ctx, row), order);
 }
 
+/** Divergências que dizem que o pedido NÃO é desta cobrança (não se liga). */
+const IDENTITY_MISMATCH = new Set(['ORDER_WITHOUT_ID', 'WITHOUT_REFERENCE', 'REFERENCE_MISMATCH', 'AMOUNT_MISMATCH', 'TERMINAL_MISMATCH']);
+
 /** Liga o pedido devolvido à cobrança (duas tentativas) e confere o estado dele. */
 async function attachAndApply(ctx: ChargeContext, row: StoneChargeRow, order: PaymentTerminalChargeResult): Promise<StoneChargeRow> {
   if (FINAL.has(row.status) || row.status === 'manual_review') return row;
+  // O pedido só se liga depois de provado que é desta cobrança (referência, valor e maquininha): o banco não deixa trocar
+  // o pedido ligado, então um pedido errado ligado trancaria a conciliação. O divergente fica como evidência.
+  const identity = judgeOrder(row, order);
+  if (identity.kind === 'mismatch' && IDENTITY_MISMATCH.has(identity.code)) {
+    console.error('[stone-charge] pedido divergente não ligado', row.idempotency_key, order.externalOrderId, identity.code);
+    return ctx.store.update(row, { status: 'manual_review', raw_status: clip(`diverging_order:${order.externalOrderId}`, 50), raw_status_detail: identity.code });
+  }
   const patch: StoneChargePatch = { external_order_id: order.externalOrderId, status: row.status === 'creating' ? 'pending' : row.status, raw_status: clip(order.rawStatus, 50) };
   let linked: StoneChargeRow;
   try {
@@ -453,12 +473,15 @@ function judgeOrder(row: StoneChargeRow, order: PaymentTerminalChargeResult): Ve
   const authorization = (order.authorizationCode ?? '').trim();
   if (!charge) return mismatch('APPROVED_WITHOUT_CHARGE');
   if (!nsu) return mismatch('APPROVED_WITHOUT_NSU');
+  // Identificador financeiro nunca é cortado: maior que a coluna, vai para a conferência com o valor inteiro na Stone.
+  if (nsu.length > 50) return mismatch('NSU_TOO_LONG');
+  if (charge.length > 50) return mismatch('CHARGE_ID_TOO_LONG');
   if (!/^[A-Za-z0-9]{1,20}$/.test(authorization)) return mismatch('APPROVED_WITHOUT_AUTHORIZATION');
   const brand = brandFromScheme(order.cardBrand);
   if (!brand) return mismatch('UNSUPPORTED_BRAND');
   return {
     kind: 'status', status: 'approved',
-    patch: { ...base, external_charge_id: charge, nsu: clip(nsu, 50), authorization_code: authorization, card_brand: brand, paid_amount_cents: order.paidAmountCents },
+    patch: { ...base, external_charge_id: charge, nsu, authorization_code: authorization, card_brand: brand, paid_amount_cents: order.paidAmountCents },
   };
 }
 
@@ -479,16 +502,15 @@ async function applyOrder(ctx: ChargeContext, row: StoneChargeRow, order: Paymen
   if (row.external_order_id && order.externalOrderId !== row.external_order_id) return toReview(ctx, row, 'ORDER_ID_CHANGED', order.rawStatus);
   const verdict = judgeOrder(row, order);
   if (verdict.kind === 'mismatch') return ctx.store.update(row, { ...verdict.patch, status: 'manual_review' });
-  // "Cancelada" só depois de a maquininha largar o pedido: até lá o cliente ainda pode pagar e o pagamento vence.
-  if (verdict.status === 'cancelled' && row.cancel_requested_at && !settled(ctx, row)) {
-    // A espera conta do primeiro momento em que o pedido foi visto fechado (o banco grava a hora).
+  // "Cancelada" só 120 s depois de o pedido ser visto fechado, qualquer que seja quem o fechou (pedido de encerramento,
+  // contingência de gravação, expiração do provedor): até lá o cliente ainda pode passar o cartão e o pagamento vence.
+  // A hora do primeiro fechamento visto é a do banco; o banco também recusa "cancelada" antes do prazo.
+  if (verdict.status === 'cancelled' && !settled(ctx, row)) {
     const hold: StoneChargePatch = { ...verdict.patch, status: row.status === 'creating' ? 'pending' : row.status };
     if (!row.closed_at) hold.closed_at = new Date(now(ctx)).toISOString();
     return ctx.store.update(row, hold);
   }
-  // "Cancelada" sem pedido de encerramento lido: o banco só grava se ninguém registrou o encerramento nesse meio tempo
-  // (senão a espera de 120 s seria pulada por uma leitura velha).
-  const written = await ctx.store.update(row, { ...verdict.patch, status: verdict.status }, verdict.status === 'cancelled' && !row.cancel_requested_at ? { noCancelRequest: true } : undefined);
+  const written = await ctx.store.update(row, { ...verdict.patch, status: verdict.status });
   await closeAfterApproval(ctx, written);
   return written;
 }
@@ -593,12 +615,24 @@ export async function reconcileCharge(ctx: ChargeContext, input: ReconcileInput)
   } catch {
     order = null;
   }
-  if (!order) return replyFor(row);
+  if (!order) {
+    // Recusa definitiva da criação gravada como prova (cancelamento concorrente levou a cobrança à revisão): nenhum pedido
+    // foi criado, então o gerente pode confirmar a recusa. Sem prova gravada, segue em revisão.
+    if (!row.external_order_id && row.raw_status?.startsWith('create_failed:')) {
+      const proven = await ctx.store.resolve(row, 'rejected', {}, {
+        staff: req.staff_id, manager_pin: req.manager_pin, reason: req.reason,
+        evidence: { operation: row.raw_status, provider_status: row.raw_status, provider_detail: null, found_by: 'create_failed' },
+      });
+      if (!proven.authorized) throw new ChargeInputError('manager_denied', 'PIN de gerente incorreto ou bloqueado. Nada foi conferido.', 403);
+      return replyFor(proven.row ?? (await ctx.store.findByKey(row.idempotency_key)) ?? row);
+    }
+    return replyFor(row);
+  }
   if (row.external_order_id && order.externalOrderId !== row.external_order_id) return replyFor(row);
   const verdict = judgeOrder(row, order);
   // Só um fim prova: pendente, na maquininha ou incoerente continua em revisão.
   if (verdict.kind !== 'status' || verdict.status === 'pending' || verdict.status === 'at_terminal') return replyFor(row);
-  if (verdict.status === 'cancelled' && row.cancel_requested_at && !settled(ctx, row)) {
+  if (verdict.status === 'cancelled' && !settled(ctx, row)) {
     // Pedido achado só pela referência: liga o pedido junto, o banco só aceita o fechamento com o pedido ligado.
     if (!row.closed_at) await ctx.store.update(row, { closed_at: new Date(now(ctx)).toISOString(), ...(row.external_order_id ? {} : { external_order_id: order.externalOrderId }) });
     return replyFor(row);

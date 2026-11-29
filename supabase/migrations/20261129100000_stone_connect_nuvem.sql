@@ -161,10 +161,11 @@ BEGIN
             OR NEW.cancel_requested_by IS DISTINCT FROM OLD.cancel_requested_by) THEN
         RAISE EXCEPTION 'TCHEFOOD_COBRANCA: o encerramento da cobrança Stone % já foi registrado.', OLD.idempotency_key USING ERRCODE = 'TF007';
     END IF;
-    -- O fechamento visto: grava uma vez (hora do banco), só com o encerramento pedido e o pedido ligado.
+    -- O fechamento visto (a hora em que o pedido foi visto fechado, por quem pediu o encerramento ou não): grava uma vez
+    -- (hora do banco), com o pedido ligado.
     IF NEW.closed_at IS DISTINCT FROM OLD.closed_at THEN
-        IF OLD.closed_at IS NOT NULL OR NEW.closed_at IS NULL OR NEW.cancel_requested_at IS NULL OR NEW.external_order_id IS NULL THEN
-            RAISE EXCEPTION 'TCHEFOOD_COBRANCA: o fechamento da cobrança Stone % só se registra uma vez, com o encerramento pedido e o pedido ligado.', OLD.idempotency_key USING ERRCODE = 'TF007';
+        IF OLD.closed_at IS NOT NULL OR NEW.closed_at IS NULL OR NEW.external_order_id IS NULL THEN
+            RAISE EXCEPTION 'TCHEFOOD_COBRANCA: o fechamento da cobrança Stone % só se registra uma vez, com o pedido ligado.', OLD.idempotency_key USING ERRCODE = 'TF007';
         END IF;
         NEW.closed_at := clock_timestamp();
     END IF;
@@ -176,9 +177,12 @@ BEGIN
     IF NEW.status = 'cancelled' AND NEW.external_order_id IS NULL AND NEW.dispatched_at IS NOT NULL AND NOT v_resolution THEN
         RAISE EXCEPTION 'TCHEFOOD_COBRANCA: cobrança Stone enviada e sem pedido conhecido não vira "cancelada" sem prova.' USING ERRCODE = 'TF007';
     END IF;
-    -- Encerrada com pedido no Pagar.me: "cancelada" só depois de visto o fechamento (a espera conta dele).
-    IF NEW.status = 'cancelled' AND NEW.cancel_requested_at IS NOT NULL AND NEW.external_order_id IS NOT NULL AND NEW.closed_at IS NULL AND NOT v_resolution THEN
-        RAISE EXCEPTION 'TCHEFOOD_COBRANCA: cobrança Stone encerrada só vira "cancelada" depois de visto o fechamento do pedido.' USING ERRCODE = 'TF007';
+    -- Pedido no Pagar.me visto fechado sem pagamento: "cancelada" só 120 s depois de visto o fechamento (a maquininha larga
+    -- o pedido em até ~1 minuto e o cliente ainda pode passar o cartão), quem quer que tenha fechado o pedido e mesmo na
+    -- conferência do gerente. A hora é a do banco; a Edge Function não decide sozinha.
+    IF NEW.status = 'cancelled' AND NEW.external_order_id IS NOT NULL
+       AND (NEW.closed_at IS NULL OR clock_timestamp() < NEW.closed_at + INTERVAL '120 seconds') THEN
+        RAISE EXCEPTION 'TCHEFOOD_COBRANCA: cobrança Stone com pedido só vira "cancelada" 120 segundos depois de visto o fechamento do pedido.' USING ERRCODE = 'TF007';
     END IF;
     IF NEW.status = 'approved' AND (NULLIF(btrim(NEW.external_charge_id), '') IS NULL OR NULLIF(btrim(NEW.nsu), '') IS NULL
        OR NULLIF(btrim(NEW.authorization_code), '') IS NULL OR NULLIF(btrim(NEW.card_brand), '') IS NULL
@@ -293,6 +297,9 @@ BEGIN
     UPDATE stone_charges c SET dispatched_at = clock_timestamp()
      WHERE c.id = p_id AND c.tenant_id = p_tenant AND c.status = 'creating' AND c.dispatched_at IS NULL
        AND c.external_order_id IS NULL AND c.cancel_requested_at IS NULL
+       -- A maquininha precisa continuar sendo a da cobrança: Stone, da loja, ativa e com o mesmo número de série.
+       AND EXISTS (SELECT 1 FROM pos_terminals t WHERE t.id = c.terminal_id AND t.tenant_id = p_tenant AND t.acquirer::text = 'STONE'
+                    AND t.online AND upper(btrim(t.serial_number)) = upper(btrim(c.external_terminal_id)))
        AND EXISTS (SELECT 1 FROM payment_claims pc WHERE pc.tenant_id = p_tenant AND pc.idempotency_key = c.idempotency_key AND pc.status = 'open');
     GET DIAGNOSTICS v_rows = ROW_COUNT;
     RETURN v_rows = 1;

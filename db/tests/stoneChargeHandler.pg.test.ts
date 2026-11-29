@@ -132,6 +132,12 @@ function setup(cents = 1000, method = 'CREDIT'): { k: string; o: string; create:
 }
 const cancelBody = (c: { k: string; o: string }, cents: number, over: Record<string, unknown> = {}) => ({ action: 'cancel', idempotency_key: c.k, order_id: c.o, amount_cents: cents, method: 'CREDIT', reason: 'operator', staff_id: STAFF, ...over });
 const row = (k: string) => sql(`SELECT status || '|' || coalesce(external_order_id, '-') || '|' || coalesce(raw_status_detail, '-') FROM stone_charges WHERE idempotency_key = '${k}'`);
+/** Passa a espera de 120 s: o relógio da função e a hora gravada do fechamento (o banco usa a dele, sem gatilho para voltar no tempo). */
+function passSettle(k: string): void {
+  fake.offset = CANCEL_SETTLE_MS + 5000;
+  sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE stone_charges SET closed_at = closed_at - interval '3 minutes' WHERE idempotency_key = '${k}'; COMMIT;`);
+}
+const orderIdOf = (k: string) => sql(`SELECT id FROM stone_charges WHERE idempotency_key = '${k}'`);
 const orderOf = (k: string) => sql(`SELECT external_order_id FROM stone_charges WHERE idempotency_key = '${k}'`);
 const setOrder = (id: string, over: Partial<PaymentTerminalChargeResult>) => { fake.orders.set(id, { ...fake.orders.get(id)!, ...over }); };
 
@@ -241,7 +247,7 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     setOrder(id, { status: 'cancelled', rawStatus: 'canceled' });
     expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
     // Passada a espera, vale o fim.
-    fake.offset = CANCEL_SETTLE_MS + 1000;
+    passSettle(c.k);
     expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'DECLINED' } });
     expect(row(c.k)).toMatch(/^cancelled\|/);
     fake.offset = 0;
@@ -269,17 +275,48 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     expect(fake.creates.length).toBe(before.creates);
   });
 
-  it('leitura velha não pula a espera: "cancelada" não grava se o encerramento foi pedido depois da leitura (Codex #76 P1)', async () => {
+  it('o banco recusa "cancelada" de leitura velha ou sem os 120 s do fechamento visto (Codex #76 P1, GPT P2-76-04)', async () => {
     const c = setup(1000);
     await call('Bearer jwt-a', c.create);
     const store = supabaseStoneStore(serviceDb(target!, DB), A);
     const stale = (await store.findByKey(c.k))!;
-    expect(stale.cancel_requested_at).toBeNull();
-    // O encerramento é pedido depois de a consulta ler a cobrança.
+    // O encerramento é pedido depois de a consulta ler a cobrança: gravar "cancelada" direto não passa.
     await call('Bearer jwt-a', cancelBody(c, 1000));
-    const written = await store.update(stale, { status: 'cancelled', raw_status: 'canceled' }, { noCancelRequest: true });
-    expect(written.status).toBe('pending');
+    await expect(store.update(stale, { status: 'cancelled', raw_status: 'canceled' })).rejects.toThrow();
     expect(row(c.k)).toMatch(/^pending\|/);
+    // Mesmo com o fechamento visto, a service role não cancela antes dos 120 s (relógio do banco).
+    expect(sql(`SELECT closed_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    expect(() => sql(`BEGIN; SET LOCAL ROLE service_role; UPDATE stone_charges SET status = 'cancelled' WHERE idempotency_key = '${c.k}'; COMMIT;`)).toThrow(/120 segundos/);
+    // Depois dos 120 s gravados, passa.
+    passSettle(c.k);
+    sql(`BEGIN; SET LOCAL ROLE service_role; UPDATE stone_charges SET status = 'cancelled' WHERE idempotency_key = '${c.k}'; COMMIT;`);
+    expect(row(c.k)).toMatch(/^cancelled\|/);
+    fake.offset = 0;
+  });
+
+  it('pedido fechado por outro caminho (contingência de gravação, expiração) também cumpre os 120 s, e o pagamento tardio vence (GPT P0-76-01)', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const id = orderOf(c.k);
+    // Sem nenhum pedido de encerramento registrado: o fechamento foi feito de fora (ou pela contingência sem registro).
+    expect(sql(`SELECT cancel_requested_at IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    setOrder(id, { status: 'cancelled', rawStatus: 'canceled' });
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+    expect(row(c.k)).toMatch(/^pending\|/);
+    expect(sql(`SELECT closed_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    // O cartão que passa dentro da espera vence.
+    setOrder(id, approvedOver(c.k, 1000));
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'APPROVED' } });
+    // Sem pagamento, só cancela depois da espera.
+    const d = setup(1000);
+    await call('Bearer jwt-a', d.create);
+    const did = orderOf(d.k);
+    setOrder(did, { status: 'cancelled', rawStatus: 'canceled' });
+    await call('Bearer jwt-a', { action: 'status', idempotency_key: d.k });
+    expect(row(d.k)).toMatch(/^pending\|/);
+    passSettle(d.k);
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: d.k })).toMatchObject({ body: { status: 'DECLINED' } });
+    fake.offset = 0;
   });
 
   it('a espera conta do fechamento visto, não do pedido de encerramento: nova tentativa depois de falha não pula a espera (Codex #76 P1)', async () => {
@@ -325,7 +362,9 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
     expect(row(c.k)).toBe('manual_review|or_closed001|DISPATCH_UNKNOWN');
     expect(sql(`SELECT closed_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
-    fake.offset = CANCEL_SETTLE_MS + 5000;
+    // Antes dos 120 s do banco o gerente também não cancela (nem pela RPC, mesmo com PIN válido e evidência).
+    expect(() => sql(`BEGIN; SET LOCAL ROLE service_role; SELECT tchefood_resolve_stone_charge('${A}', '${orderIdOf(c.k)}', 'cancelled', '{}'::jsonb, '${STAFF}', '8642', 'conferido no portal da Stone', '{"operation":"or_closed001"}'::jsonb); COMMIT;`)).toThrow(/120 segundos/);
+    passSettle(c.k);
     expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
     expect(row(c.k)).toMatch(/^cancelled\|or_closed001/);
     fake.offset = 0;
@@ -350,6 +389,73 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     expect(ok).toMatchObject({ status: 200, body: { status: 'APPROVED' } });
     expect(row(c.k)).toMatch(/^approved\|/);
     expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'STONE_CHARGE_RESOLVED' AND metadata->>'idempotency_key' = '${c.k}'`)).toBe('1');
+  });
+
+  it('pedido com referência errada não é ligado: a conciliação ainda acha o pedido certo (GPT P1-76-02)', async () => {
+    const c = setup(1000);
+    fake.next = async () => orderResult({ externalOrderId: 'or_wrong0001', externalReference: 'outra-referencia', amountCents: 1000 });
+    await call('Bearer jwt-a', c.create);
+    expect(row(c.k)).toBe('manual_review|-|REFERENCE_MISMATCH');
+    expect(sql(`SELECT raw_status FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('diverging_order:or_wrong0001');
+    // O pedido certo aparece, aprovado: o gerente confere pela referência e a cobrança fecha sem mexer no banco à mão.
+    const good = orderResult({ externalOrderId: 'or_right0001', amountCents: 1000, ...approvedOver(c.k!, 1000), externalReference: c.k! });
+    fake.byReference.set(c.k!, good);
+    fake.orders.set('or_right0001', good);
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'APPROVED' } });
+    expect(row(c.k)).toMatch(/^approved\|or_right0001/);
+  });
+
+  it('maquininha desativada depois de aberta a cobrança: a repetição do pedido não envia nada (GPT P1-76-03)', async () => {
+    const c = setup(1000);
+    sql(`BEGIN; SET LOCAL ROLE service_role; SELECT tchefood_open_stone_charge('${A}', '${c.k}', '${T_STONE}', '${STAFF}'); COMMIT;`);
+    sql(`UPDATE pos_terminals SET online = false WHERE id = '${T_STONE}'`);
+    try {
+      const before = fake.creates.length;
+      expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 409, body: { error: 'terminal_inactive' } });
+      // Nem pela RPC do envio: o banco também confere a maquininha.
+      expect(sql(`BEGIN; SET LOCAL ROLE service_role; SELECT tchefood_begin_stone_dispatch('${A}', '${orderIdOf(c.k)}'); COMMIT;`)).toBe('f');
+      expect(fake.creates.length).toBe(before);
+      expect(sql(`SELECT dispatched_at IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    } finally {
+      sql(`UPDATE pos_terminals SET online = true WHERE id = '${T_STONE}'`);
+    }
+  });
+
+  it('NSU maior que a coluna nunca é cortado: vai para a conferência (GPT P2-76-05)', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    setOrder(orderOf(c.k), approvedOver(c.k, 1000, { nsu: 'N'.repeat(51) }));
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'MANUAL_REVIEW' } });
+    expect(row(c.k)).toMatch(/^manual_review\|[^|]+\|NSU_TOO_LONG$/);
+    expect(sql(`SELECT nsu IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+  });
+
+  it('recusas do banco no encerramento e na conferência viram 4xx, não 500 (GPT P2-76-06)', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const stranger = '99999999-9999-4999-8999-999999999999';
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000, { staff_id: stranger }))).toMatchObject({ status: 403, body: { error: 'invalid_staff' } });
+    setOrder(orderOf(c.k), approvedOver(c.k, 999));
+    await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k });
+    setOrder(orderOf(c.k), approvedOver(c.k, 1000));
+    expect(await call('Bearer jwt-a', { action: 'reconcile', idempotency_key: c.k, staff_id: stranger, manager_pin: '8642', reason_text: 'conferido no portal da Stone' })).toMatchObject({ status: 403 });
+  });
+
+  it('recusa definitiva da criação depois do cancelamento concorrente fica como prova e o gerente a resolve (Codex #76 P2)', async () => {
+    const c = setup(1000);
+    // O POST de criação está em andamento: enquanto isso o operador encerra e a cobrança vai para a revisão manual.
+    fake.next = async () => {
+      await call('Bearer jwt-a', cancelBody(c, 1000));
+      throw new PaymentTerminalProviderError('invalid_request');
+    };
+    await call('Bearer jwt-a', c.create);
+    expect(row(c.k)).toMatch(/^manual_review\|-\|/);
+    expect(sql(`SELECT raw_status FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('create_failed:invalid_request');
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    expect(await call('Bearer jwt-a', { ...rec, manager_pin: '0000' })).toMatchObject({ status: 403 });
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+    expect(row(c.k)).toMatch(/^rejected\|/);
   });
 
   it('chave e cobrança: loja, maquininha, Secret Key e chaves inválidas', async () => {

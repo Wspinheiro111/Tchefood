@@ -4,7 +4,7 @@
  * (cliente do chamador com RLS, service role) e um Pagar.me falso.
  */
 import type { PaymentTerminalProvider } from '../../../server/shared/paymentTerminal.ts';
-import { ChargeInputError, cancelCharge, pollCharge, reconcileCharge, startCharge, validKey, validateCancel, validateReconcile, type ChargeContext, type CreateInput, type TerminalRecord } from './charge.ts';
+import { ChargeInputError, ChargeRefusedError, cancelCharge, pollCharge, reconcileCharge, startCharge, validKey, validateCancel, validateReconcile, type ChargeContext, type CreateInput, type TerminalRecord } from './charge.ts';
 import { supabaseStoneStore, type SupabaseLike } from './repository.ts';
 
 export interface StoneChargeDeps {
@@ -48,7 +48,12 @@ export async function handleStoneCharge(req: Request, deps: StoneChargeDeps): Pr
   if (!validKey(body.idempotency_key)) return json({ error: 'invalid_key', message: 'Chave da cobrança inválida.' }, 400);
   const key = body.idempotency_key;
 
-  const reject = (error: unknown): Response | null => (error instanceof ChargeInputError ? json({ error: error.code, message: error.message }, error.httpStatus) : null);
+  const reject = (error: unknown): Response | null => {
+    if (error instanceof ChargeInputError) return json({ error: error.code, message: error.message }, error.httpStatus);
+    // Recusa definitiva do banco (operador inativo, de outra loja, estado que não permite): não é falha de resultado desconhecido.
+    if (error instanceof ChargeRefusedError) return json({ error: error.code, message: error.message }, error.code === 'invalid_staff' ? 403 : 409);
+    return null;
+  };
   if (action === 'cancel') {
     try { validateCancel(body as { reason: unknown }); } catch (error) { const r = reject(error); if (r) return r; throw error; }
   }
