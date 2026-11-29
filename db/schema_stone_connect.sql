@@ -172,8 +172,9 @@ BEGIN
     IF NEW.status IN ('pending', 'at_terminal', 'approved', 'refunded') AND NEW.external_order_id IS NULL THEN
         RAISE EXCEPTION 'TCHEFOOD_COBRANCA: cobrança Stone "%" sem pedido no Pagar.me.', NEW.status USING ERRCODE = 'TF007';
     END IF;
-    -- "Cancelada" sem pedido só quando nenhum envio saiu daqui (com envio sem resposta o resultado é desconhecido).
-    IF NEW.status = 'cancelled' AND NEW.external_order_id IS NULL AND NEW.dispatched_at IS NOT NULL AND NOT v_resolution THEN
+    -- "Cancelada" sem pedido só quando nenhum envio saiu daqui (com envio sem resposta o resultado é desconhecido), também na
+    -- conferência do gerente: ali o fim vem com o pedido ligado, o fechamento visto e os 120 s abaixo.
+    IF NEW.status = 'cancelled' AND NEW.external_order_id IS NULL AND NEW.dispatched_at IS NOT NULL THEN
         RAISE EXCEPTION 'TCHEFOOD_COBRANCA: cobrança Stone enviada e sem pedido conhecido não vira "cancelada" sem prova.' USING ERRCODE = 'TF007';
     END IF;
     -- Pedido no Pagar.me visto fechado sem pagamento: "cancelada" só 120 s depois de visto o fechamento (a maquininha larga

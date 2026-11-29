@@ -139,6 +139,7 @@ function passSettle(k: string): void {
 }
 const orderIdOf = (k: string) => sql(`SELECT id FROM stone_charges WHERE idempotency_key = '${k}'`);
 const orderOf = (k: string) => sql(`SELECT external_order_id FROM stone_charges WHERE idempotency_key = '${k}'`);
+const clearPinFailures = () => sql(`BEGIN; SET LOCAL session_replication_role = replica; DELETE FROM audit_logs WHERE tenant_id = '${A}' AND action_type IN ('MANAGER_PIN_FAILED', 'MANAGER_PIN_LOCKOUT'); COMMIT;`);
 const setOrder = (id: string, over: Partial<PaymentTerminalChargeResult>) => { fake.orders.set(id, { ...fake.orders.get(id)!, ...over }); };
 
 describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => {
@@ -534,6 +535,136 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     expect(row(c.k)).toMatch(/^cancelled\|or_cxl_good/);
     fake.offset = 0;
     fake.byReference.delete(c.k);
+  });
+
+  // GPT r4 P1-76-11: em revisão manual o pedido legítimo ainda aberto é identificado e fechado, sem sair da revisão.
+  it('revisão manual: o pedido legítimo que aparece aberto é fechado pelo encerramento, espera 120 s e o gerente confirma com PIN; sem novo envio (GPT P1-76-11)', async () => {
+    const c = setup(1000);
+    fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+    await call('Bearer jwt-a', c.create);
+    fake.offset = UNKNOWN_GRACE_MS + 1000;
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'MANUAL_REVIEW', code: 'DISPATCH_UNKNOWN' } });
+    // O pedido legítimo aparece pendente.
+    const open = orderResult({ externalOrderId: 'or_rev_open1', externalReference: c.k, amountCents: 1000 });
+    fake.byReference.set(c.k, open);
+    fake.orders.set('or_rev_open1', open);
+    // Pedido de outra referência não é fechado.
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    // Sem encerramento pedido, a conferência não fecha nada.
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    expect(fake.cancels).not.toContain('or_rev_open1');
+    // O operador pede o encerramento: a Stone recebe o cancelCharge e a cobrança continua em revisão.
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    expect(fake.cancels).toContain('or_rev_open1');
+    expect(sql(`SELECT closed_at IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    // O pedido aparece fechado: grava o fechamento visto e liga o pedido; ainda revisão manual.
+    fake.byReference.set(c.k, { ...open, status: 'cancelled', rawStatus: 'canceled' });
+    fake.orders.set('or_rev_open1', { ...open, status: 'cancelled', rawStatus: 'canceled' });
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ body: { status: 'MANUAL_REVIEW' } });
+    expect(row(c.k)).toMatch(/^manual_review\|or_rev_open1/);
+    expect(sql(`SELECT closed_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    // Antes dos 120 s o gerente não resolve; a reserva continua protegida.
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW' } });
+    expect(() => sql(`SELECT tchefood_release_payment_claim('${c.k}', '${STAFF}', '${token(c.k)}', 'x')`, { tenant: A })).toThrow();
+    passSettle(c.k);
+    clearPinFailures();
+    expect(await call('Bearer jwt-a', { ...rec, manager_pin: '1111' })).toMatchObject({ status: 403, body: { error: 'manager_denied' } });
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+    expect(row(c.k)).toMatch(/^cancelled\|or_rev_open1/);
+    expect(fake.creates.filter((x) => x.externalReference === c.k)).toHaveLength(1);
+    expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'STONE_CHARGE_RESOLVED' AND metadata->>'idempotency_key' = '${c.k}'`)).toBe('1');
+    expect(sql(`SELECT tchefood_release_payment_claim('${c.k}', '${STAFF}', '${token(c.k)}', 'recusada')`, { tenant: A })).not.toBe('');
+    fake.offset = 0;
+    fake.byReference.delete(c.k);
+  });
+
+  it('revisão manual: pedido de outra referência ou sem maquininha não é fechado no encerramento; cartão aprovado na espera vence (GPT P1-76-11)', async () => {
+    const c = setup(1000);
+    fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+    await call('Bearer jwt-a', c.create);
+    fake.offset = UNKNOWN_GRACE_MS + 1000;
+    await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k });
+    const before = fake.cancels.length;
+    const wrong = orderResult({ externalOrderId: 'or_rev_wrong', externalReference: 'outra-ref', amountCents: 1000 });
+    fake.byReference.set(c.k, wrong);
+    fake.orders.set('or_rev_wrong', wrong);
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ body: { status: 'MANUAL_REVIEW' } });
+    const noTerm = orderResult({ externalOrderId: 'or_rev_noterm', externalReference: c.k, amountCents: 1000, externalTerminalId: null });
+    fake.byReference.set(c.k, noTerm);
+    fake.orders.set('or_rev_noterm', noTerm);
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ body: { status: 'MANUAL_REVIEW' } });
+    expect(fake.cancels.length).toBe(before);
+    // Pedido legítimo: fechado na Stone, e na espera o cartão é aprovado: a aprovação vence com PIN.
+    const good = orderResult({ externalOrderId: 'or_rev_good', externalReference: c.k, amountCents: 1000 });
+    fake.byReference.set(c.k, good);
+    fake.orders.set('or_rev_good', good);
+    await call('Bearer jwt-a', cancelBody(c, 1000));
+    expect(fake.cancels).toContain('or_rev_good');
+    fake.byReference.set(c.k, { ...good, status: 'cancelled', rawStatus: 'canceled' });
+    fake.orders.set('or_rev_good', { ...good, status: 'cancelled', rawStatus: 'canceled' });
+    await call('Bearer jwt-a', cancelBody(c, 1000));
+    expect(sql(`SELECT closed_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    const paid = { ...good, ...approvedOver(c.k, 1000) };
+    fake.byReference.set(c.k, paid);
+    fake.orders.set('or_rev_good', paid);
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    clearPinFailures();
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'APPROVED' } });
+    expect(row(c.k)).toMatch(/^approved\|or_rev_good/);
+    fake.offset = 0;
+    fake.byReference.delete(c.k);
+  });
+
+  // GPT r4 P2-76-12: a conferência do gerente também exige pedido ligado, fechamento visto e 120 s para "cancelada".
+  it('RPC do gerente: "cancelada" exige pedido ligado, fechamento visto e 120 s; sem isso o banco recusa e nada é gravado (GPT P2-76-12)', async () => {
+    clearPinFailures();
+    const rpc = (id: string, pin: string) => sql(`BEGIN; SET LOCAL ROLE service_role; SELECT tchefood_resolve_stone_charge('${A}', '${id}', 'cancelled', '{}'::jsonb, '${STAFF}', '${pin}', 'conferido no portal da Stone', '{"operation":"x"}'::jsonb); COMMIT;`);
+    const audits = (k: string) => sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'STONE_CHARGE_RESOLVED' AND metadata->>'idempotency_key' = '${k}'`);
+    const force = (k: string, set: string) => sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE stone_charges SET status = 'manual_review', ${set} WHERE idempotency_key = '${k}'; COMMIT;`);
+    const stillHeld = (k: string) => expect(() => sql(`SELECT tchefood_release_payment_claim('${k}', '${STAFF}', '${token(k)}', 'x')`, { tenant: A })).toThrow();
+
+    // Enviada e sem pedido conhecido: PIN certo não basta.
+    const a = setup(1000);
+    fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+    await call('Bearer jwt-a', a.create);
+    fake.offset = UNKNOWN_GRACE_MS + 1000;
+    await call('Bearer jwt-a', { action: 'status', idempotency_key: a.k });
+    fake.offset = 0;
+    expect(row(a.k)).toMatch(/^manual_review\|-/);
+    expect(() => rpc(orderIdOf(a.k), '8642')).toThrow(/sem prova|TF007|enviada/);
+    expect(row(a.k)).toMatch(/^manual_review\|-/);
+    expect(audits(a.k)).toBe('0');
+    stillHeld(a.k);
+    // PIN errado: recusado, nada resolvido.
+    rpc(orderIdOf(a.k), '1111');
+    expect(row(a.k)).toMatch(/^manual_review\|-/);
+    expect(audits(a.k)).toBe('0');
+
+    // Pedido ligado sem fechamento visto.
+    const b = setup(1000);
+    await call('Bearer jwt-a', b.create);
+    force(b.k, 'raw_status = raw_status');
+    expect(() => rpc(orderIdOf(b.k), '8642')).toThrow(/120 segundos/);
+    expect(audits(b.k)).toBe('0');
+    stillHeld(b.k);
+    // Fechamento visto há menos de 120 s.
+    force(b.k, 'closed_at = clock_timestamp()');
+    expect(() => rpc(orderIdOf(b.k), '8642')).toThrow(/120 segundos/);
+    expect(audits(b.k)).toBe('0');
+    stillHeld(b.k);
+    // Fechamento há mais de 120 s e PIN válido: permitido.
+    force(b.k, `closed_at = clock_timestamp() - interval '3 minutes'`);
+    rpc(orderIdOf(b.k), '8642');
+    expect(row(b.k)).toMatch(/^cancelled\|/);
+    expect(audits(b.k)).toBe('1');
+
+    // Nunca enviada (sem envio e sem pedido): o fluxo próprio continua permitido.
+    const d = setup(1000);
+    await call('Bearer jwt-a', d.create);
+    force(d.k, 'external_order_id = NULL, dispatched_at = NULL');
+    rpc(orderIdOf(d.k), '8642');
+    expect(row(d.k)).toMatch(/^cancelled\|-/);
+    expect(audits(d.k)).toBe('1');
   });
 
   // GPT r3 P1-76-02: pedido sem maquininha que volta sempre não segura a cobrança em "creating" para sempre.

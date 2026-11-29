@@ -584,7 +584,8 @@ export async function cancelCharge(ctx: ChargeContext, row: StoneChargeRow, inpu
   if (!requested) throw new ChargeInputError('too_early', 'A cobrança ainda está no prazo de espera do cartão.', 409);
   let current = requested;
   if (FINAL.has(current.status) || !current.cancel_requested_at) return replyFor(current);
-  if (current.status === 'manual_review') return replyFor(current);
+  // Em revisão manual o encerramento pedido ainda fecha o pedido legítimo na Stone (sem sair da revisão e sem novo envio).
+  if (current.status === 'manual_review') return replyFor(await closeOrderInReview(ctx, current));
   if (!current.external_order_id) {
     // Nunca enviada: o banco já cancelou com prova. Enviada sem resposta: acha o pedido ou revisão manual.
     current = await recoverSent(ctx, current);
@@ -598,6 +599,44 @@ export async function cancelCharge(ctx: ChargeContext, row: StoneChargeRow, inpu
     // Não cancelável (já pago, em andamento) ou erro: a reconsulta abaixo diz o que vale.
   }
   return replyFor(await refreshCharge(ctx, current));
+}
+
+/**
+ * Cobrança em revisão manual com encerramento pedido: se o pedido que a Stone mostra é desta cobrança (identidade conferida)
+ * e ainda aberto (na fila ou na maquininha), pede o fechamento dele. Nunca envia pedido novo, nunca sai da revisão manual e
+ * nunca grava "cancelada": só registra a hora em que a leitura mostra o pedido fechado (com o pedido ligado), e é dali que
+ * contam os 120 s. O pagamento que aparecer nesse intervalo continua valendo e o fim definitivo continua sendo o do gerente.
+ */
+async function closeOrderInReview(ctx: ChargeContext, row: StoneChargeRow): Promise<StoneChargeRow> {
+  if (row.status !== 'manual_review' || !row.cancel_requested_at || row.closed_at) return row;
+  const read = async (): Promise<PaymentTerminalChargeResult | null> => {
+    try {
+      return row.external_order_id
+        ? await ctx.provider.getCharge(row.external_order_id)
+        : await ctx.provider.findChargeByReference?.(row.idempotency_key, { createdAt: row.created_at }) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  let order = await read();
+  if (!order || (row.external_order_id && order.externalOrderId !== row.external_order_id)) return row;
+  if (orderIdentityProblem(row, order)) return row;
+  let verdict = judgeOrder(row, order);
+  if (verdict.kind === 'status' && (verdict.status === 'pending' || verdict.status === 'at_terminal')) {
+    try {
+      await ctx.provider.cancelCharge(order.externalOrderId, { idempotencyKey: `${row.idempotency_key}-cancel` });
+    } catch {
+      // Não cancelável ou erro: a releitura diz o que vale.
+    }
+    const again = await read();
+    if (!again || again.externalOrderId !== order.externalOrderId || orderIdentityProblem(row, again)) return row;
+    order = again;
+    verdict = judgeOrder(row, order);
+  }
+  if (verdict.kind === 'status' && verdict.status === 'cancelled') {
+    return ctx.store.update(row, { closed_at: new Date(now(ctx)).toISOString(), ...(row.external_order_id ? {} : { external_order_id: order.externalOrderId }) });
+  }
+  return row;
 }
 
 export interface ReconcileInput {
@@ -658,7 +697,11 @@ export async function reconcileCharge(ctx: ChargeContext, input: ReconcileInput)
   if (row.external_order_id && order.externalOrderId !== row.external_order_id) return replyFor(row);
   const verdict = judgeOrder(row, order);
   // Só um fim prova: pendente, na maquininha ou incoerente continua em revisão.
-  if (verdict.kind !== 'status' || verdict.status === 'pending' || verdict.status === 'at_terminal') return replyFor(row);
+  if (verdict.kind === 'status' && (verdict.status === 'pending' || verdict.status === 'at_terminal')) {
+    // Pedido legítimo ainda aberto: com encerramento pedido, fecha o pedido (sem gastar PIN, sem sair da revisão).
+    return replyFor(await closeOrderInReview(ctx, row));
+  }
+  if (verdict.kind !== 'status') return replyFor(row);
   if (verdict.status === 'cancelled' && !settled(ctx, row)) {
     // Pedido achado só pela referência: liga o pedido junto, o banco só aceita o fechamento com o pedido ligado.
     if (!row.closed_at) await ctx.store.update(row, { closed_at: new Date(now(ctx)).toISOString(), ...(row.external_order_id ? {} : { external_order_id: order.externalOrderId }) });
