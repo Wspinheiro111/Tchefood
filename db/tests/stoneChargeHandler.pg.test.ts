@@ -41,6 +41,7 @@ const fake = {
   creates: [] as { externalReference: string; externalTerminalId: string; amountCents: number; method?: string }[],
   cancels: [] as string[],
   cancelFails: false,
+  getFails: false,
   closes: [] as string[],
   secrets: [] as string[],
   next: null as null | (() => Promise<PaymentTerminalChargeResult>),
@@ -76,6 +77,7 @@ function provider(secret: string): PaymentTerminalProvider {
       return res;
     },
     getCharge: async (id) => {
+      if (fake.getFails) throw new PaymentTerminalProviderError('unavailable', { outcomeUnknown: true });
       const o = fake.orders.get(id);
       if (!o) throw new PaymentTerminalProviderError('not_found');
       return o;
@@ -218,6 +220,8 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     ['bandeira desconhecida', (k: string) => approvedOver(k, 1000, { cardBrand: 'Amex' }), 'UNSUPPORTED_BRAND'],
     ['débito numa cobrança de crédito', (k: string) => approvedOver(k, 1000, { paymentMethodType: 'debit_card' }), 'METHOD_MISMATCH'],
     ['parcelado', (k: string) => approvedOver(k, 1000, { installments: 3 }), 'INSTALLMENTS_MISMATCH'],
+    ['parcelado em 2', (k: string) => approvedOver(k, 1000, { installments: 2 }), 'INSTALLMENTS_MISMATCH'],
+    ['crédito sem a quantidade de parcelas (GPT P2-76-15)', (k: string) => approvedOver(k, 1000, { installments: null }), 'INSTALLMENTS_UNKNOWN'],
     ['outra maquininha', (k: string) => approvedOver(k, 1000, { externalTerminalId: 'OUTRA-99' }), 'TERMINAL_MISMATCH'],
     ['sem maquininha ecoada', (k: string) => approvedOver(k, 1000, { externalTerminalId: null }), 'APPROVED_WITHOUT_TERMINAL'],
     ['outra referência', () => approvedOver('outra-ref', 1000, {}), 'REFERENCE_MISMATCH'],
@@ -665,6 +669,97 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     rpc(orderIdOf(d.k), '8642');
     expect(row(d.k)).toMatch(/^cancelled\|-/);
     expect(audits(d.k)).toBe('1');
+  });
+
+  // GPT r5 P1-76-13: a resposta do POST que chega depois da revisão manual não se perde; o identificador é ligado e usado.
+  it('resposta do envio que chega depois da revisão manual liga o pedido legítimo, mesmo sem a busca por referência achá-lo, e o encerramento o fecha (GPT P1-76-13)', async () => {
+    const c = setup(1000);
+    let release: (r: PaymentTerminalChargeResult) => void = () => undefined;
+    fake.next = () => new Promise<PaymentTerminalChargeResult>((resolve) => { release = resolve; });
+    const posting = call('Bearer jwt-a', c.create);
+    for (let i = 0; i < 100 && sql(`SELECT dispatched_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`) !== 't'; i++) await new Promise((r) => setTimeout(r, 50));
+    // O operador encerra com o POST ainda sem resposta: revisão manual (envio desconhecido).
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ body: { status: 'MANUAL_REVIEW' } });
+    expect(orderOf(c.k)).toBe('');
+    // O POST responde com o pedido legítimo; a busca por referência NÃO o acha.
+    const legit = orderResult({ externalOrderId: 'or_late_post1', externalReference: c.k, amountCents: 1000 });
+    fake.orders.set('or_late_post1', legit);
+    release(legit);
+    expect(await posting).toMatchObject({ status: 200 });
+    expect(row(c.k)).toMatch(/^manual_review\|or_late_post1/);
+    expect(fake.cancels).toContain('or_late_post1');
+    expect(fake.creates.filter((x) => x.externalReference === c.k)).toHaveLength(1);
+    expect(() => sql(`SELECT tchefood_release_payment_claim('${c.k}', '${STAFF}', '${token(c.k)}', 'x')`, { tenant: A })).toThrow();
+    // O pedido aparece fechado: lê pelo identificador (a referência continua sem achar) e conta a espera.
+    fake.orders.set('or_late_post1', { ...legit, status: 'cancelled', rawStatus: 'canceled' });
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ body: { status: 'MANUAL_REVIEW' } });
+    expect(sql(`SELECT closed_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    passSettle(c.k);
+    clearPinFailures();
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+    expect(row(c.k)).toMatch(/^cancelled\|or_late_post1/);
+    fake.offset = 0;
+  });
+
+  it('pedido achado pela referência e ligado na revisão: as leituras seguintes são pelo identificador (GPT P1-76-13)', async () => {
+    const c = setup(1000);
+    fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+    await call('Bearer jwt-a', c.create);
+    fake.offset = UNKNOWN_GRACE_MS + 1000;
+    await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k });
+    const open = orderResult({ externalOrderId: 'or_byid_open1', externalReference: c.k, amountCents: 1000 });
+    fake.byReference.set(c.k, open);
+    fake.orders.set('or_byid_open1', open);
+    await call('Bearer jwt-a', cancelBody(c, 1000));
+    expect(row(c.k)).toMatch(/^manual_review\|or_byid_open1/);
+    // A busca por referência deixa de achar; o pedido fechado só aparece pelo identificador.
+    fake.byReference.delete(c.k);
+    fake.orders.set('or_byid_open1', { ...open, status: 'cancelled', rawStatus: 'canceled' });
+    await call('Bearer jwt-a', cancelBody(c, 1000));
+    expect(sql(`SELECT closed_at IS NOT NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    fake.offset = 0;
+  });
+
+  // GPT r5 P1-76-14: pedido ligado que a Stone deixa de devolver não fica PENDING para sempre.
+  it('pedido ligado cuja leitura falha sem parar vai para revisão manual depois do prazo; falha isolada não; a conferência resolve com PIN (GPT P1-76-14)', async () => {
+    const c = setup(1000);
+    await call('Bearer jwt-a', c.create);
+    const id = orderOf(c.k);
+    // Falha isolada: PENDING; a leitura boa seguinte apaga a marca.
+    fake.getFails = true;
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    expect(sql(`SELECT raw_status_detail LIKE 'read_failed:%' FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+    fake.getFails = false;
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    expect(sql(`SELECT coalesce(raw_status_detail, '') LIKE 'read_failed:%' FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('f');
+    // Falha persistente: dentro do prazo segue PENDING, passado o prazo revisão manual.
+    fake.getFails = true;
+    await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k });
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: c.k })).toMatchObject({ body: { status: 'PENDING' } });
+    fake.offset = UNKNOWN_GRACE_MS + 1000;
+    expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ status: 200, body: { status: 'MANUAL_REVIEW', code: 'ORDER_UNREADABLE' } });
+    expect(row(c.k)).toMatch(new RegExp(`^manual_review\\|${id}\\|ORDER_UNREADABLE`));
+    expect(() => sql(`SELECT tchefood_release_payment_claim('${c.k}', '${STAFF}', '${token(c.k)}', 'x')`, { tenant: A })).toThrow();
+    // A Stone volta e mostra o pagamento: o gerente resolve com PIN e a prova completa.
+    fake.getFails = false;
+    setOrder(id, approvedOver(c.k, 1000));
+    clearPinFailures();
+    const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+    expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'APPROVED' } });
+    expect(fake.creates.filter((x) => x.externalReference === c.k)).toHaveLength(1);
+    fake.offset = 0;
+  });
+
+  it('débito sem parcelas é aprovado; débito parcelado vai para revisão (GPT P2-76-15)', async () => {
+    const ok = setup(1000, 'DEBIT');
+    await call('Bearer jwt-a', ok.create);
+    setOrder(orderOf(ok.k), approvedOver(ok.k, 1000, { paymentMethodType: 'debit_card', installments: null }));
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: ok.k })).toMatchObject({ body: { status: 'APPROVED' } });
+    const bad = setup(1000, 'DEBIT');
+    await call('Bearer jwt-a', bad.create);
+    setOrder(orderOf(bad.k), approvedOver(bad.k, 1000, { paymentMethodType: 'debit_card', installments: 2 }));
+    expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: bad.k })).toMatchObject({ body: { status: 'MANUAL_REVIEW', code: 'INSTALLMENTS_MISMATCH' } });
   });
 
   // GPT r3 P1-76-02: pedido sem maquininha que volta sempre não segura a cobrança em "creating" para sempre.

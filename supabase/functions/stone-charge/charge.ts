@@ -348,7 +348,10 @@ const IDENTITY_MISMATCH = new Set(['ORDER_WITHOUT_ID', 'ORDER_ID_TOO_LONG', 'WIT
 
 /** Liga o pedido devolvido à cobrança (duas tentativas) e confere o estado dele. */
 async function attachAndApply(ctx: ChargeContext, row: StoneChargeRow, order: PaymentTerminalChargeResult): Promise<StoneChargeRow> {
-  if (FINAL.has(row.status) || row.status === 'manual_review') return row;
+  if (FINAL.has(row.status)) return row;
+  // A resposta do envio chegou depois de a cobrança ir para a revisão manual: o pedido legítimo (identidade conferida) não
+  // se perde. Liga o identificador sem sair da revisão e, com encerramento pedido, fecha o pedido.
+  if (row.status === 'manual_review') return closeOrderInReview(ctx, row, order);
   // O pedido só se liga depois de provado que é desta cobrança (referência, valor e maquininha): o banco não deixa trocar
   // o pedido ligado, então um pedido errado ligado trancaria a conciliação. O divergente fica como evidência.
   const identity = judgeOrder(row, order);
@@ -418,6 +421,28 @@ async function recoverSent(ctx: ChargeContext, row: StoneChargeRow): Promise<Sto
   return row;
 }
 
+/** Marca da primeira falha de leitura do pedido ligado (em raw_status_detail; a próxima leitura boa a apaga). */
+const READ_FAILED = 'read_failed:';
+
+/**
+ * Pedido ligado que a Stone não devolve: uma falha isolada só é anotada (hora da primeira). Falhando sem parar por
+ * UNKNOWN_GRACE_MS, o resultado é incerto: revisão manual, com o pedido, a reserva e o encerramento pedido preservados,
+ * sem novo envio. A resolução continua sendo a do gerente, com PIN e a prova da Stone.
+ */
+async function unreadable(ctx: ChargeContext, row: StoneChargeRow): Promise<StoneChargeRow> {
+  if (FINAL.has(row.status) || row.status === 'manual_review') return row;
+  const marked = row.raw_status_detail?.startsWith(READ_FAILED) ? Number(row.raw_status_detail.slice(READ_FAILED.length)) : NaN;
+  if (!Number.isFinite(marked)) {
+    try {
+      return await ctx.store.update(row, { raw_status_detail: `${READ_FAILED}${now(ctx)}` });
+    } catch {
+      return row;
+    }
+  }
+  if (now(ctx) - marked < UNKNOWN_GRACE_MS) return row;
+  return toReview(ctx, row, 'ORDER_UNREADABLE', row.raw_status);
+}
+
 /** Só reconsulta o pedido que já existe; nunca manda pedido. */
 async function refreshCharge(ctx: ChargeContext, row: StoneChargeRow): Promise<StoneChargeRow> {
   if (FINAL.has(row.status) || !row.external_order_id) return row;
@@ -425,7 +450,7 @@ async function refreshCharge(ctx: ChargeContext, row: StoneChargeRow): Promise<S
   try {
     order = await ctx.provider.getCharge(row.external_order_id);
   } catch {
-    return row;
+    return unreadable(ctx, row);
   }
   return applyOrder(ctx, row, order);
 }
@@ -493,7 +518,11 @@ function judgeOrder(row: StoneChargeRow, order: PaymentTerminalChargeResult): Ve
   if (order.externalTerminalId === null) return mismatch('APPROVED_WITHOUT_TERMINAL');
   if (order.paidAmountCents !== row.amount_cents) return mismatch('PAID_AMOUNT_MISMATCH');
   if (order.paymentMethodType !== expectedType(row.method)) return mismatch('METHOD_MISMATCH');
-  if (order.installments !== null && order.installments !== 1) return mismatch('INSTALLMENTS_MISMATCH');
+  // À vista precisa estar PROVADO: crédito sem a quantidade de parcelas não aprova (INSTALLMENTS_UNKNOWN). Débito não tem
+  // parcelas: ausente vale, mas mais de uma nunca.
+  if (row.method === 'CREDIT' ? order.installments !== 1 : order.installments !== null && order.installments !== 1) {
+    return mismatch(row.method === 'CREDIT' && order.installments === null ? 'INSTALLMENTS_UNKNOWN' : 'INSTALLMENTS_MISMATCH');
+  }
   const charge = (order.externalPaymentId ?? '').trim();
   const nsu = (order.nsu ?? '').trim();
   const authorization = (order.authorizationCode ?? '').trim();
@@ -606,8 +635,9 @@ export async function cancelCharge(ctx: ChargeContext, row: StoneChargeRow, inpu
  * nunca grava "cancelada": só registra a hora em que a leitura mostra o pedido fechado (com o pedido ligado), e é dali que
  * contam os 120 s. O pagamento que aparecer nesse intervalo continua valendo e o fim definitivo continua sendo o do gerente.
  */
-async function closeOrderInReview(ctx: ChargeContext, row: StoneChargeRow): Promise<StoneChargeRow> {
-  if (row.status !== 'manual_review' || !row.cancel_requested_at || row.closed_at) return row;
+async function closeOrderInReview(ctx: ChargeContext, start: StoneChargeRow, known?: PaymentTerminalChargeResult): Promise<StoneChargeRow> {
+  let row = start;
+  if (row.status !== 'manual_review' || row.closed_at) return row;
   const read = async (): Promise<PaymentTerminalChargeResult | null> => {
     try {
       return row.external_order_id
@@ -617,9 +647,20 @@ async function closeOrderInReview(ctx: ChargeContext, row: StoneChargeRow): Prom
       return null;
     }
   };
-  let order = await read();
+  let order = known ?? await read();
   if (!order || (row.external_order_id && order.externalOrderId !== row.external_order_id)) return row;
   if (orderIdentityProblem(row, order)) return row;
+  // Identidade provada: liga o identificador (sem sair da revisão). Daqui em diante toda leitura é pelo identificador, não
+  // pela busca por referência (que pode não achar o pedido). O banco não deixa trocar o pedido ligado.
+  if (!row.external_order_id) {
+    try {
+      row = await ctx.store.update(row, { external_order_id: order.externalOrderId });
+    } catch {
+      return row;
+    }
+    if (row.external_order_id !== order.externalOrderId || row.status !== 'manual_review') return row;
+  }
+  if (!row.cancel_requested_at) return row;
   let verdict = judgeOrder(row, order);
   if (verdict.kind === 'status' && (verdict.status === 'pending' || verdict.status === 'at_terminal')) {
     try {
@@ -633,7 +674,7 @@ async function closeOrderInReview(ctx: ChargeContext, row: StoneChargeRow): Prom
     verdict = judgeOrder(row, order);
   }
   if (verdict.kind === 'status' && verdict.status === 'cancelled') {
-    return ctx.store.update(row, { closed_at: new Date(now(ctx)).toISOString(), ...(row.external_order_id ? {} : { external_order_id: order.externalOrderId }) });
+    return ctx.store.update(row, { closed_at: new Date(now(ctx)).toISOString() });
   }
   return row;
 }
