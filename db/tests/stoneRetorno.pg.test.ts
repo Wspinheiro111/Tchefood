@@ -141,6 +141,9 @@ const reportQ = (k: string, seen: number, settled: number, over: { token?: strin
 const report = (k: string, seen: number, settled: number) => json<Report>(asDevice(reportQ(k, seen, settled)));
 /** O relato que o aparelho faz ANTES de abrir a maquininha: operação iniciada, nenhum retorno visto. */
 const started = (k: string) => report(k, 0, 0);
+/** Rodada 15: a autorização para INICIAR a cobrança nativa (só com a reserva aberta). */
+const startQ = (k: string, over: { token?: string | null; native?: string; staff?: string } = {}) =>
+  `SELECT tchefood_authorize_stone_start('${k}', '${over.staff ?? STAFF_A}', ${over.token === null ? 'NULL' : `'${over.token ?? tok(k)}'`}, '${over.native ?? NATIVE}')`;
 const releaseQ = (k: string) => `SELECT tchefood_release_payment_claim('${k}', '${STAFF_A}', '${tok(k)}', 'cobranca nao feita')`;
 const release = (k: string) => asDevice(releaseQ(k));
 const managerReleaseQ = (k: string, staff = STAFF_B) => `SELECT tchefood_release_payment_claim_manager('${k}', '${staff}', '${MANAGER_PIN}', 'reserva presa do aparelho')`;
@@ -678,6 +681,102 @@ describe.skipIf(!target)('PR #75 r13/r14: o retorno da Stone nativa conhecido pe
     expect(Number(last(asDevice(`SELECT count(*) FROM stone_claim_native WHERE idempotency_key = '${k}'`)))).toBe(1);
     expect(sql(`SELECT has_function_privilege('anon', 'tchefood_report_stone_native(VARCHAR, UUID, TEXT, VARCHAR, INT, INT)', 'EXECUTE')`)).toBe('f');
     expect(sql(`SELECT has_function_privilege('authenticated', 'tchefood_payment_claim_stone_native()', 'EXECUTE')`)).toBe('f');
+  });
+
+  it('r15 P0-75-38: a autorização de início só passa com a reserva ABERTA e grava a operação nativa; depois dela a liberação retém o valor', () => {
+    const order = account(150);
+    const k = key('inicio');
+    expect(claimA(k, order).ok).toBe(true);
+    expect(json(asDevice(startQ(k)))).toEqual({ idempotency_key: k, claim_status: 'open', native_id: NATIVE, started: true });
+    expect(native(k)).toBe('0|0|false|false|false');
+    // Reenvio (resposta perdida): o mesmo resultado, nada muda. Depois de um retorno já relatado, não baixa a versão.
+    expect(json(asDevice(startQ(k)))).toMatchObject({ claim_status: 'open', started: true });
+    report(k, 2, 2);
+    expect(json(asDevice(startQ(k)))).toMatchObject({ claim_status: 'open', started: true });
+    expect(native(k)).toBe('2|2|false|false|false');
+    expect(release(k).ok).toBe(true);
+    expect(native(k)).toBe('2|2|true|false|false');
+    expect(claimB(order)).toMatchObject({ ok: false, sqlstate: 'TF003' });
+  });
+
+  it('r15 P0-75-38: reserva liberada, consumida ou inexistente, segredo errado, outra operação, outra adquirente, outra loja: a autorização de início é RECUSADA e nada é gravado', () => {
+    // Liberada antes do registro inicial (o cenário do auditor): o aparelho B já pode ter o saldo.
+    const order = account(150);
+    const k = key('liberada');
+    expect(claimA(k, order).ok).toBe(true);
+    expect(release(k).ok).toBe(true);
+    expect(claimB(order).ok).toBe(true);
+    expect(detailOf(startQ(k))).toBe('TF007|claim_released');
+    expect(native(k)).toBe('');
+    // O relato de recuperação continua aceitando a reserva liberada (retorno tardio): é outra função, com outro fim.
+    expect(report(k, 1, 0)).toMatchObject({ claim_status: 'released', pending: true, covered: false });
+    expect(detailOf(startQ(k))).toBe('TF007|claim_released');
+    // Consumida (já virou pagamento).
+    const order2 = account(150);
+    const k2 = key('consumida');
+    expect(claimA(k2, order2).ok).toBe(true);
+    const pay = JSON.stringify({ id: crypto.randomUUID(), order_id: order2, tenant_id: TENANT, waiter_id: STAFF_A, terminal_id: STONE_TERMINAL, amount: 150, tip_amount: 0,
+      method: 'CREDIT', status: 'APPROVED', acquirer: 'STONE', acquirer_cnpj: '16501555000157', card_brand: 'VISA', nsu: `R${crypto.randomUUID().slice(0, 8)}`,
+      authorization_code: 'A12345', terminal_serial: 'STONE-01', idempotency_key: k2, created_at: new Date().toISOString() });
+    expect(asDevice(`SELECT tchefood_register_payment('${pay}'::jsonb)`).ok).toBe(true);
+    expect(detailOf(startQ(k2))).toBe('TF007|claim_consumed');
+    expect(native(k2)).toBe('');
+    // Inexistente.
+    expect(asDevice(startQ(key('nao-existe')))).toMatchObject({ ok: false, sqlstate: 'TF005' });
+    // Aberta, mas: segredo errado ou ausente, operador de fora, identificador inválido, outra loja, outra adquirente.
+    const order3 = account(150);
+    const k3 = key('aberta');
+    expect(claimA(k3, order3).ok).toBe(true);
+    expect(asDevice(startQ(k3, { token: 'ff'.repeat(32) }))).toMatchObject({ ok: false, sqlstate: 'TF004' });
+    expect(asDevice(startQ(k3, { token: null }))).toMatchObject({ ok: false, sqlstate: 'TF004' });
+    expect(asDevice(startQ(k3, { staff: OTHER_STAFF }))).toMatchObject({ ok: false, sqlstate: 'TF004' });
+    expect(asDevice(startQ(k3, { native: 'tem espaço' }))).toMatchObject({ ok: false, sqlstate: 'TF006' });
+    expect(asDevice(startQ(k3, { staff: OTHER_STAFF }), OTHER)).toMatchObject({ ok: false, sqlstate: 'TF005' });
+    expect(native(k3)).toBe('');
+    const kp = key('pagbank');
+    expect(asDevice(claimQ(kp, account(50), 5000, 5000, STAFF_A, 'CREDIT', 'PAGBANK')).ok).toBe(true);
+    expect(detailOf(startQ(kp))).toBe('TF007|not_stone');
+    // Outra operação nativa já ligada à reserva.
+    expect(asDevice(startQ(k3)).ok).toBe(true);
+    expect(detailOf(startQ(k3, { native: 'outra-op' }))).toBe('TF006|native_id_mismatch');
+    expect(sql(`SELECT has_function_privilege('anon', 'tchefood_authorize_stone_start(VARCHAR, UUID, TEXT, VARCHAR)', 'EXECUTE')`)).toBe('f');
+    expect(sql(`SELECT has_function_privilege('authenticated', 'tchefood_authorize_stone_start(VARCHAR, UUID, TEXT, VARCHAR)', 'EXECUTE')`)).toBe('t');
+  });
+
+  it('r15 P0-75-38: disputa entre a autorização de início e a liberação (sessões reais): liberação antes => início RECUSADO e B cobra; início antes => liberação retém e B é recusado', async () => {
+    // 1) A liberação chega primeiro à conta; a autorização de início espera a trava, lê a reserva liberada e é recusada.
+    const order = account(150);
+    const k = key('disputa-lib');
+    expect(claimA(k, order).ok).toBe(true);
+    const first = await contend(`SELECT 1 FROM orders WHERE id = '${order}' FOR UPDATE`, [
+      deviceQ(releaseQ(k)), deviceQ(startQ(k)), deviceQ(claimQ(key('b'), order, 15000, 15000, STAFF_B)),
+    ]);
+    expect(first[0]).toBe('ok');
+    expect(first[1]).toMatch(/^recusado TF007/);
+    expect(first[2]).toBe('ok'); // sem cobrança iniciada no aparelho A, o saldo é do B
+    expect(native(k)).toBe('');
+    // 2) A autorização chega primeiro; a liberação que vem a seguir encontra a operação e retém; B é recusado.
+    const order2 = account(150);
+    const k2 = key('disputa-ini');
+    expect(claimA(k2, order2).ok).toBe(true);
+    const second = await contend(`SELECT 1 FROM orders WHERE id = '${order2}' FOR UPDATE`, [
+      deviceQ(startQ(k2)), deviceQ(releaseQ(k2)), deviceQ(claimQ(key('b'), order2, 15000, 15000, STAFF_B)),
+    ]);
+    expect(second[0]).toBe('ok');
+    expect(second[1]).toBe('ok');
+    expect(second[2]).toMatch(/^recusado TF003/);
+    expect(status(k2)).toBe('released');
+    expect(native(k2)).toBe('0|0|true|false|false');
+    expect(reserved(order2)).toBe(15000);
+    // 3) A liberação pelo GERENTE em outro aparelho disputando com o início: a mesma regra.
+    const order3 = account(150);
+    const k3 = key('disputa-ger');
+    expect(claimA(k3, order3).ok).toBe(true);
+    idle(k3);
+    const third = await contend(`SELECT 1 FROM orders WHERE id = '${order3}' FOR UPDATE`, [deviceQ(managerReleaseQ(k3)), deviceQ(startQ(k3))]);
+    expect(third[0]).toBe('ok');
+    expect(third[1]).toMatch(/^recusado TF007/);
+    expect(native(k3)).toBe('');
   });
 
   it('reserva paga: o pagamento registrado com a chave consome a reserva e o relato não segura nada', () => {

@@ -27,7 +27,7 @@ export class FakeStoneCentral {
   offline = false;
   /** Recusa fixa do relato (SQLSTATE), no lugar da regra. */
   refuse: string | null = null;
-  /** Tudo o que chegou, na ordem: "report 4/4", "release", "release recusada TF014", "refund r9@4", "risk r9@4". */
+  /** Tudo o que chegou, na ordem: "start r9", "report 4/4", "release", "release recusada TF014", "refund r9@4", "risk r9@4". */
   log: string[] = [];
   tokens: string[] = [];
 
@@ -53,6 +53,21 @@ export class FakeStoneCentral {
 
   private isAttested(native: string, rev: number): boolean {
     return this.attested.some((a) => a.startsWith(`${native}@`) && Number(a.split('@')[1]) >= rev);
+  }
+
+  /** tchefood_authorize_stone_start: só com a reserva ABERTA; grava a operação nativa. */
+  start(body: Record<string, unknown>): RpcOutcome {
+    const native = String(body.p_native_id);
+    this.log.push(`start ${native}`);
+    this.tokens.push(String(body.p_release_token));
+    if (this.offline) return { kind: 'offline' };
+    if (this.refuse) return { kind: 'refused', code: this.refuse, message: 'recusado' };
+    if (this.status === null) return { kind: 'refused', code: 'TF005', message: 'não encontrada' };
+    if (this.status !== 'open') return { kind: 'refused', code: 'TF007', message: 'não está aberta', details: `claim_${this.status}` };
+    if (this.row && this.row.native !== native) return { kind: 'refused', code: 'TF006', message: 'outra operação', details: 'native_id_mismatch' };
+    this.row ??= { native, seen: 0, settled: 0, after: false, covered: false };
+    const out = { idempotency_key: body.p_key, claim_status: 'open', native_id: native, started: true };
+    return { kind: 'ok', body: out, text: JSON.stringify(out) };
   }
 
   /** tchefood_report_stone_native. */

@@ -328,6 +328,67 @@ END;
 $$;
 
 -- -----------------------------------------------------------------------------
+-- 4b. Autorização para INICIAR a cobrança nativa (rodada 15, P0-75-38 residual)
+-- -----------------------------------------------------------------------------
+-- Não é o relato de recuperação: tchefood_report_stone_native aceita reserva já liberada (o retorno tardio precisa
+-- disso), então a resposta dele não prova que há reserva protegendo o saldo. Esta função só devolve sucesso com a
+-- reserva ABERTA, da Stone, desta loja, com o segredo certo, e com a linha da operação nativa gravada na mesma
+-- transação. Reserva liberada ou consumida: TF007 (claim_released / claim_consumed). Reserva que não existe: TF005.
+-- Outra operação nativa já ligada à reserva: TF006. Ordem das travas: conta, reserva, relato (a mesma da liberação):
+-- a liberação que disputa com ela ou vem antes (e a autorização é recusada) ou vem depois (e encontra a linha: o
+-- valor fica retido). Idempotente para a mesma operação; nunca baixa versões já relatadas.
+-- Devolve {idempotency_key, claim_status: 'open', native_id, started: true}.
+CREATE OR REPLACE FUNCTION tchefood_authorize_stone_start(p_key VARCHAR, p_staff UUID, p_release_token TEXT, p_native_id VARCHAR)
+RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+    v_tenant UUID := tchefood_tenant();
+    v_claim payment_claims%ROWTYPE;
+    v_native stone_claim_native%ROWTYPE;
+    v_now TIMESTAMPTZ := clock_timestamp();
+BEGIN
+    IF v_tenant IS NULL THEN
+        RAISE EXCEPTION 'TCHEFOOD_AUTH: token sem loja (tenant_id).';
+    END IF;
+    IF p_native_id IS NULL OR p_native_id !~ '^[A-Za-z0-9_.:-]{1,100}$' THEN
+        RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: identificador da operação da Stone inválido.' USING ERRCODE = 'TF006';
+    END IF;
+    IF p_staff IS NULL OR NOT EXISTS (SELECT 1 FROM staff_users u WHERE u.id = p_staff AND u.tenant_id = v_tenant) THEN
+        RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: operador não é da equipe desta loja.' USING ERRCODE = 'TF004';
+    END IF;
+    SELECT * INTO v_claim FROM payment_claims WHERE tenant_id = v_tenant AND idempotency_key = p_key;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: reserva de pagamento não encontrada nesta loja.' USING ERRCODE = 'TF005';
+    END IF;
+    IF v_claim.release_token_hash IS NULL OR p_release_token IS NULL
+       OR sha256(convert_to(p_release_token, 'UTF8')) <> v_claim.release_token_hash THEN
+        RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: só o aparelho que pediu a reserva inicia a cobrança dela.' USING ERRCODE = 'TF004';
+    END IF;
+    IF v_claim.acquirer <> 'STONE' THEN
+        RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: a reserva % não é de uma cobrança Stone.', p_key USING ERRCODE = 'TF007', DETAIL = 'not_stone';
+    END IF;
+    PERFORM 1 FROM orders o WHERE o.id = v_claim.order_id AND o.tenant_id = v_tenant FOR UPDATE;
+    SELECT * INTO v_claim FROM payment_claims WHERE id = v_claim.id FOR UPDATE;
+    -- O estado que vale é o lido COM a trava: a liberação concorrente já terminou ou ainda não começou.
+    IF v_claim.status <> 'open' THEN
+        RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: a reserva % não está mais aberta; a cobrança não pode começar.', p_key
+            USING ERRCODE = 'TF007', DETAIL = 'claim_' || v_claim.status;
+    END IF;
+    SELECT * INTO v_native FROM stone_claim_native WHERE claim_id = v_claim.id FOR UPDATE;
+    IF FOUND THEN
+        IF v_native.native_id <> p_native_id THEN
+            RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: a reserva % já tem outra operação da Stone relatada.', p_key USING ERRCODE = 'TF006', DETAIL = 'native_id_mismatch';
+        END IF;
+    ELSE
+        INSERT INTO stone_claim_native (claim_id, tenant_id, order_id, idempotency_key, native_id, seen_rev, settled_rev, retained,
+                                        after_release, covered, reported_by, created_at, updated_at)
+        VALUES (v_claim.id, v_tenant, v_claim.order_id, v_claim.idempotency_key, p_native_id, 0, 0, FALSE, FALSE, FALSE, p_staff, v_now, v_now);
+    END IF;
+    RETURN jsonb_build_object('idempotency_key', v_claim.idempotency_key, 'claim_status', v_claim.status, 'native_id', p_native_id, 'started', TRUE);
+END;
+$$;
+
+-- -----------------------------------------------------------------------------
 -- 5. Estorno atestado da Stone nativa: ligado à operação e à versão conferida (P0-75-40)
 -- -----------------------------------------------------------------------------
 -- O mesmo "Estornei / devolvi" de tchefood_authorize_claim_refunded (que é chamada aqui: PIN, bloqueio, motivo, reserva
@@ -523,6 +584,7 @@ DECLARE
     v_fn TEXT;
     v_device TEXT[] := ARRAY[
         'tchefood_report_stone_native(VARCHAR, UUID, TEXT, VARCHAR, INT, INT)',
+        'tchefood_authorize_stone_start(VARCHAR, UUID, TEXT, VARCHAR)',
         'tchefood_authorize_stone_refund(VARCHAR, UUID, VARCHAR, TEXT, JSONB, VARCHAR, INT)',
         'tchefood_release_stone_risk(VARCHAR, UUID, VARCHAR, TEXT, VARCHAR, INT)',
         'tchefood_list_stone_retained(uuid)'];

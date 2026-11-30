@@ -15,7 +15,7 @@ const holds = await import('../lib/payments/reviewHolds');
 const ledger = await import('../lib/payments/claimLedger');
 const { stoneEvidence, StonePosDriver } = await import('../lib/payments/drivers');
 const {
-  listStoneRetained, releaseStoneRisk, reportStoneNative, reportStoneSettled, reportStoneStart, stoneCentralTarget, stoneStartNeeded, syncStoneCentral,
+  listStoneRetained, releaseStoneRisk, reportStoneNative, reportStoneSettled, authorizeStoneStart, stoneCentralTarget, stoneStartNeeded, syncStoneCentral,
   STONE_CENTRAL_PENDING, STONE_CENTRAL_REFUND_REQUIRED, STONE_RETURN_COVERED, STONE_RETURN_NOT_COVERED, STONE_RISK_PENDING, STONE_RISK_STALE, STONE_START_UNAVAILABLE,
 } = await import('../lib/payments/stoneCentral');
 
@@ -33,12 +33,12 @@ function deps(raw?: (body: Record<string, unknown>) => { status: number; text: s
     fetch: async (url, init) => {
       const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>;
       const fn = url.split('/rpc/')[1] ?? '';
-      if (!['tchefood_report_stone_native', 'tchefood_release_stone_risk', 'tchefood_list_stone_retained'].includes(fn)) return { ok: false, status: 404, text: async () => '{}' };
+      if (!['tchefood_report_stone_native', 'tchefood_authorize_stone_start', 'tchefood_release_stone_risk', 'tchefood_list_stone_retained'].includes(fn)) return { ok: false, status: 404, text: async () => '{}' };
       if (raw) {
         const r = raw(body);
         return { ok: r.status < 300, status: r.status, text: async () => r.text };
       }
-      const out = fn === 'tchefood_release_stone_risk' ? central.risk(body) : central.rpc(body);
+      const out = fn === 'tchefood_release_stone_risk' ? central.risk(body) : fn === 'tchefood_authorize_stone_start' ? central.start(body) : central.rpc(body);
       if (out.kind === 'offline') return { ok: false, status: 503, text: async () => '' };
       if (out.kind === 'refused') return { ok: false, status: 400, text: async () => JSON.stringify({ code: out.code, message: out.message, details: out.details ?? null }) };
       return { ok: true, status: 200, text: async () => out.text };
@@ -232,7 +232,7 @@ describe('retorno depois de a trava já ter saído (Codex em f121fe0)', () => {
   it('recusa comum (reserva liberada sem trava) e aprovação contraditória depois: o valor já estava retido pelo registro do início, e o segredo da reserva terminada ainda serve (Codex em 23868da)', async () => {
     // Rodada 14: antes de abrir a maquininha o servidor soube da operação. A recusa comum libera a reserva e o registro
     // local é apagado; nunca houve trava. O valor fica retido.
-    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: true });
+    expect(await authorizeStoneStart(KEY, ID, deps())).toEqual({ ok: true });
     expect(central.release()).toEqual({ ok: true });
     ledger.endLocalClaim(KEY);
     expect(ledger.localClaim(KEY)).toBeNull();
@@ -344,76 +344,125 @@ describe('relato do encerramento antes da liberação (reportStoneSettled)', () 
 
 });
 
-describe('rodada 14: o servidor sabe da operação ANTES de a maquininha abrir (reportStoneStart e a porta da cobrança)', () => {
+describe('rodadas 14 e 15: a maquininha só abre com a reserva ABERTA provada pelo servidor (authorizeStoneStart e a porta da cobrança)', () => {
   const REQ = { request_id: ID, idempotency_key: KEY, order_id: ORDER, amount: 150, method: 'CREDIT' as const, item_ids: [] };
   let paid: string[];
+  let n = 0;
   beforeEach(() => {
     paid = [];
     (window as unknown as { StoneBridge?: unknown }).StoneBridge = { pay: (json: string) => void paid.push(json), known: () => false };
   });
-  afterEach(() => {
+  afterEach(async () => {
     delete (window as unknown as { StoneBridge?: unknown }).StoneBridge;
+    const { setStoneStartGate } = await import('../lib/payments/drivers');
+    setStoneStartGate({ needed: stoneStartNeeded, report: (key, requestId) => authorizeStoneStart(key, requestId) });
   });
+  /**
+   * A cobrança de verdade (StonePosDriver) com a porta de verdade (authorizeStoneStart) falando com o servidor simulado
+   * (ou com a resposta crua `raw`). Devolve o resultado quando a maquininha NÃO abriu; se abriu, encerra a espera.
+   */
+  async function charge(raw?: Parameters<typeof deps>[0], key = KEY) {
+    const { setStoneStartGate } = await import('../lib/payments/drivers');
+    setStoneStartGate({ needed: stoneStartNeeded, report: (k, requestId) => authorizeStoneStart(k, requestId, deps(raw)) });
+    n += 1;
+    const id = `gate-${n}`;
+    const pending = new StonePosDriver('SMARTPOS_EMBEDDED', null).charge({ ...REQ, request_id: id, idempotency_key: key } as never);
+    const first = await Promise.race([pending, new Promise<'aberta'>((r) => setTimeout(() => r('aberta'), 30))]);
+    if (first === 'aberta') {
+      (window as unknown as { onStoneResult: (r: unknown) => boolean }).onStoneResult({ request_id: id, success: 'false', code: '-6', reason: '1016', message: 'Não autorizada' });
+      await pending;
+    }
+    return { id, first };
+  }
 
-  it('relata o início (versão 0) com o segredo da reserva; a liberação depois disso deixa o valor retido', async () => {
+  it('reserva aberta: o servidor grava a operação nativa e SÓ ENTÃO a maquininha abre; a liberação depois disso deixa o valor retido', async () => {
     expect(stoneStartNeeded(KEY)).toBe(true);
-    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: true });
-    expect(central.log).toEqual(['report 0/0']);
+    const { id, first } = await charge();
+    expect(first).toBe('aberta');
+    expect(central.log).toEqual([`start ${id}`]);
     expect(central.tokens).toEqual([TOKEN]);
-    expect(central.row).toMatchObject({ native: ID, seen: 0, settled: 0 });
+    expect(central.row).toMatchObject({ native: id, seen: 0, settled: 0 });
+    expect(paid).toHaveLength(1);
+    expect(JSON.parse(paid[0]!)).toMatchObject({ request_id: id, idempotency_key: KEY });
     expect(central.release()).toEqual({ ok: true });
     expect(central.reserved()).toBe(true);
   });
 
-  it('sem resposta do servidor (duas tentativas) ou recusa: não está ok, e quem chama não abre a maquininha', async () => {
-    central.offline = true;
-    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: false, error: STONE_START_UNAVAILABLE });
-    expect(central.log).toEqual(['report 0/0', 'report 0/0']);
-    central.offline = false;
-    central.refuse = 'TF004';
-    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: false, error: STONE_START_UNAVAILABLE });
-    expect(await reportStoneStart(KEY, 'tem espaço', deps())).toEqual({ ok: false, error: STONE_START_UNAVAILABLE });
+  // P0-75-38 residual (GPT, rodada 14): cada linha permitia abrir a maquininha no 5d64c76.
+  it.each<[string, () => void]>([
+    ['reserva LIBERADA no servidor', () => { central.status = 'released'; }],
+    ['reserva CONSUMIDA (já virou pagamento)', () => { central.status = 'consumed'; }],
+    ['reserva que o servidor NÃO tem (o antigo "skip")', () => { central.status = null; }],
+    ['loja na nuvem SEM o segredo local da reserva', () => { ledger.resetClaimLedger(); }],
+    ['outra operação nativa já ligada à reserva', () => { central.row = { native: 'outra', seen: 0, settled: 0, after: false, covered: false }; }],
+    ['segredo recusado pelo servidor (TF004)', () => { central.refuse = 'TF004'; }],
+    ['servidor sem resposta nas duas tentativas', () => { central.offline = true; }],
+  ])('%s: bridge.pay NÃO é chamado e a resposta é recusa sem cobrança', async (_name, arrange) => {
+    arrange();
+    const { first } = await charge();
+    expect(first).toMatchObject({ status: 'DECLINED', acquirer: 'STONE', reason: STONE_START_UNAVAILABLE });
+    expect(paid).toEqual([]);
   });
 
-  it('nada a registrar: aparelho sem nuvem, cobrança sem reserva deste aparelho, reserva que o servidor não tem', async () => {
-    central.status = null;
-    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: true });
-    ledger.resetClaimLedger();
-    expect(stoneStartNeeded(KEY)).toBe(false);
-    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: true });
-    ledger.beginLocalClaim(KEY, ORDER, TOKEN);
+  it('sem chave de pagamento em loja na nuvem: recusa, sem chamar o servidor nem a maquininha', async () => {
+    const { first } = await charge(undefined, '');
+    expect(first).toMatchObject({ status: 'DECLINED', reason: STONE_START_UNAVAILABLE });
+    expect(central.log).toEqual([]);
+    expect(paid).toEqual([]);
+  });
+
+  it('resposta 2xx que NÃO prova a reserva aberta desta operação: recusa (released, consumed, outra chave, outra operação, started falso, corpo vazio, HTML)', async () => {
+    const good = (id: string) => ({ idempotency_key: KEY, claim_status: 'open', native_id: id, started: true });
+    const bodies: Array<(id: string) => string> = [
+      (id) => JSON.stringify({ ...good(id), claim_status: 'released' }),
+      (id) => JSON.stringify({ ...good(id), claim_status: 'consumed' }),
+      (id) => JSON.stringify({ ...good(id), idempotency_key: 'k-outra' }),
+      (id) => JSON.stringify({ ...good(id), native_id: 'outra' }),
+      (id) => JSON.stringify({ ...good(id), started: false }),
+      (id) => JSON.stringify({ idempotency_key: KEY, claim_status: 'open', seen_rev: 0, settled_rev: 0, pending: false, retained: false, native_id: id }),
+      () => 'null', () => '', () => '<html>portal</html>', () => '"ok"', () => '[]',
+    ];
+    for (const body of bodies) {
+      const { first } = await charge((b) => ({ status: 200, text: body(String(b.p_native_id)) }));
+      expect(first, body('x')).toMatchObject({ status: 'DECLINED', reason: STONE_START_UNAVAILABLE });
+    }
+    expect(paid).toEqual([]);
+    // A mesma resposta, completa, abre.
+    const ok = await charge((b) => ({ status: 200, text: JSON.stringify(good(String(b.p_native_id))) }));
+    expect(ok.first).toBe('aberta');
+    expect(paid).toHaveLength(1);
+  });
+
+  it('sem resposta: uma nova tentativa (idempotente); recusa do servidor não é repetida; identificador inválido nem sai', async () => {
+    central.offline = true;
+    expect(await authorizeStoneStart(KEY, ID, deps())).toEqual({ ok: false, error: STONE_START_UNAVAILABLE });
+    expect(central.log).toEqual([`start ${ID}`, `start ${ID}`]);
+    central.offline = false;
+    central.status = 'released';
+    expect(await authorizeStoneStart(KEY, ID, deps())).toEqual({ ok: false, error: STONE_START_UNAVAILABLE });
+    expect(central.log).toHaveLength(3);
+    expect(await authorizeStoneStart(KEY, 'tem espaço', deps())).toEqual({ ok: false, error: STONE_START_UNAVAILABLE });
+    expect(central.log).toHaveLength(3);
+    expect(await authorizeStoneStart(KEY, ID, { ...deps(), staff: async () => null })).toEqual({ ok: false, error: STONE_START_UNAVAILABLE });
+    expect(await authorizeStoneStart(KEY, ID, { ...deps(), config: async () => null })).toEqual({ ok: false, error: STONE_START_UNAVAILABLE });
+  });
+
+  it('modo local legítimo (aparelho sem nuvem): não há o que autorizar, a maquininha abre e o servidor não é chamado', async () => {
     useTcheStore.setState({ cloud: null } as never);
     expect(stoneStartNeeded(KEY)).toBe(false);
-    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: true });
-    expect(central.log).toEqual(['report 0/0']);
+    expect(await authorizeStoneStart(KEY, ID, deps())).toEqual({ ok: true });
+    const { first } = await charge();
+    expect(first).toBe('aberta');
+    expect(central.log).toEqual([]);
+    expect(paid).toHaveLength(1);
   });
 
-  it('a cobrança nativa (StonePosDriver) passa pela porta: sem a confirmação do servidor a maquininha NÃO abre e a resposta é "nada foi enviado"', async () => {
-    const { setStoneStartGate } = await import('../lib/payments/drivers');
-    const calls: string[] = [];
-    let answer: { ok: true } | { ok: false; error: string } = { ok: false, error: STONE_START_UNAVAILABLE };
-    setStoneStartGate({ needed: stoneStartNeeded, report: async (key, requestId) => { calls.push(`${key}|${requestId}`); return answer; } });
-    try {
-      const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
-      const r = await d.charge({ ...REQ, request_id: 'gate-1' } as never);
-      expect(r).toMatchObject({ status: 'DECLINED', acquirer: 'STONE', reason: STONE_START_UNAVAILABLE });
-      expect(calls).toEqual([`${KEY}|gate-1`]);
-      expect(paid).toEqual([]);
-      // Com a confirmação, a maquininha abre (depois do registro).
-      answer = { ok: true };
-      const pending = d.charge({ ...REQ, request_id: 'gate-2' } as never);
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(calls).toEqual([`${KEY}|gate-1`, `${KEY}|gate-2`]);
-      await new Promise((r2) => setTimeout(r2, 0));
-      expect(paid).toHaveLength(1);
-      expect(JSON.parse(paid[0]!)).toMatchObject({ request_id: 'gate-2', idempotency_key: KEY });
-      // Encerra a cobrança em espera para não deixar nada pendurado no processo de teste.
-      (window as unknown as { onStoneResult: (r: unknown) => boolean }).onStoneResult({ request_id: 'gate-2', success: 'false', code: '-6', reason: '1016', message: 'Não autorizada' });
-      await pending;
-    } finally {
-      setStoneStartGate({ needed: stoneStartNeeded, report: (key, requestId) => reportStoneStart(key, requestId) });
-    }
+  it('o relato de recuperação continua aceitando reserva liberada (retorno tardio), e NÃO serve de autorização de início', async () => {
+    central.status = 'released';
+    expect(await reportStoneNative(KEY, TOKEN, ID, 2, 0, deps())).toMatchObject({ ok: true, claimStatus: 'released', pending: true });
+    const { first } = await charge();
+    expect(first).toMatchObject({ status: 'DECLINED', reason: STONE_START_UNAVAILABLE });
+    expect(paid).toEqual([]);
   });
 });
 

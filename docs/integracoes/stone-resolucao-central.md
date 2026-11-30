@@ -1,4 +1,4 @@
-# Stone nativa: resolução central da cobrança incerta (PR #75, rodadas 13 e 14)
+# Stone nativa: resolução central da cobrança incerta (PR #75, rodadas 13 a 15)
 
 Escrito ANTES da implementação, a pedido da auditoria (P0-75-38); os nomes foram acertados depois dela. Banco:
 `db/schema_stone_retorno.sql` (cópia em `supabase/migrations/20261130090000_stone_retorno_central.sql`). App:
@@ -49,7 +49,7 @@ dono da reserva com o segredo de liberação dela, o mesmo de `tchefood_release_
 ## Transições
 
 ```
-reserva aberta ──relato do INÍCIO (seen=0), antes de a maquininha abrir──► aberta, operação conhecida
+reserva aberta ──autorização de INÍCIO (só com a reserva aberta), antes de a maquininha abrir──► aberta, operação conhecida
 aberta ──relato(seen=N)──────────────────────► aberta, retorno N pendente   (ninguém libera: TF014)
 aberta, N pendente ──encerra no livro + relato(settled=N)──► aberta, N encerrado no aparelho
 aberta, operação conhecida ──liberação (recusa comum, segredo ou gerente)──► liberada, valor RETIDO (sem prazo)
@@ -65,8 +65,16 @@ lista de valores retidos marca `overdue` e a tela pede o gerente.
 
 Ordem no aparelho A:
 
-- Ao cobrar: reserva no servidor, relato do início (`reportStoneStart`), e só então a maquininha abre. Sem a resposta
-  do servidor ao relato (duas tentativas), a cobrança é recusada no aparelho e NADA é enviado à Stone.
+- Ao cobrar: reserva no servidor, AUTORIZAÇÃO de início (`authorizeStoneStart`, função
+  `tchefood_authorize_stone_start`), e só então a maquininha abre. A autorização é outra função, separada do relato
+  de recuperação (rodada 15): o relato aceita reserva já liberada, porque o retorno tardio precisa disso, então a
+  resposta dele não prova nada sobre o início. A autorização só devolve sucesso com a reserva ABERTA, da Stone, desta
+  loja, com o segredo deste aparelho, e grava a operação nativa na mesma transação. Reserva liberada ou consumida
+  (TF007), inexistente (TF005), outra operação (TF006), segredo errado (TF004), aparelho sem o segredo local, resposta
+  que não traz `claim_status: open` com a mesma chave e a mesma operação, ou servidor sem resposta (duas tentativas):
+  a cobrança é recusada no aparelho e NADA é enviado à Stone. Ordem das travas igual à da liberação (conta, reserva):
+  a liberação concorrente ou vem antes (início recusado) ou vem depois (encontra a operação e retém o valor).
+  Aparelho sem nuvem (modo local) não passa por isso.
 - Em toda saída de trava com pendência nativa: (1) encerra no livro e confirma por `status()`; (2) relata
   `seen = settled = N`; (3) pede a liberação da reserva; (4) relê o livro: igual, tira a trava e avisa que o valor
   ficou retido; mudou, relata a versão nova e a trava vira estorno obrigatório. Falha em (2) ou (3): nada sai do
@@ -147,8 +155,11 @@ O dono escolheu a alternativa A em 30/11/2026 (cartão de decisão da rodada 14)
   item acima.
 - Custo operacional da alternativa A: cada cartão recusado na Stone nativa deixa o valor retido, e a nova tentativa
   na mesma conta só passa depois do PIN do gerente.
-- Relato do início sem resposta: a cobrança não é enviada. Se o servidor gravou o relato e as duas respostas se
-  perderam, a reserva é liberada com o valor retido mesmo sem nada ter ido à Stone; o gerente libera.
+- Autorização de início sem resposta: a cobrança não é enviada. Se o servidor gravou a operação e as duas respostas
+  se perderam, a reserva é liberada com o valor retido mesmo sem nada ter ido à Stone; o gerente libera.
+- Entre a autorização de início e a abertura da maquininha a reserva pode ser liberada (pelo gerente em outro
+  aparelho, com o prazo vencido): a maquininha abre, e o valor já está retido no servidor, sem prazo. É o caso
+  "liberada com operação conhecida" das transições, não uma cobrança sem proteção.
 - Aparelho que não tem o segredo da reserva (armazenamento apagado, ou reserva feita em outro aparelho) não consegue
   relatar versões novas. O valor retido continua retido e a liberação de risco não depende do segredo.
 - O segredo de uma reserva terminada fica guardado no aparelho para relatar um retorno contraditório (os 500 mais

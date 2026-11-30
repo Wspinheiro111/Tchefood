@@ -4,7 +4,7 @@
  * banco: db/schema_stone_retorno.sql.
  *
  * O aparelho que cobra (o único com o livro) relata, com o segredo da reserva:
- *  - o INÍCIO da operação, ANTES de abrir a maquininha (reportStoneStart): sem isso confirmado a maquininha não abre;
+ *  - o INÍCIO da operação, ANTES de abrir a maquininha (authorizeStoneStart): sem a reserva aberta provada pelo servidor a maquininha não abre;
  *  - a versão PENDENTE que a trava mostra (syncStoneCentral): com ela relatada, ninguém libera a reserva no servidor;
  *  - a versão ENCERRADA no livro, ANTES de pedir a liberação (reportStoneSettled).
  * Liberada a reserva, o valor fica RETIDO no servidor, sem prazo. Encerrar no livro é encerramento local: não prova que
@@ -131,29 +131,42 @@ export async function reportStoneSettled(hold: ReviewHold, deps?: ClaimDeps): Pr
 const NATIVE_ID_RE = /^[A-Za-z0-9_.:-]{1,100}$/;
 
 /**
- * ANTES de abrir a maquininha: o servidor fica sabendo que a operação nativa `requestId` desta reserva vai começar. É o
- * que faz a liberação posterior da reserva (recusa comum, aparelho que sumiu, gerente em outro aparelho) deixar o valor
- * retido em vez de devolvê-lo ao saldo. Sem a confirmação do servidor a maquininha não abre (nada foi enviado).
- * Aparelho sem nuvem, ou cobrança sem reserva deste aparelho: não há o que relatar (ok).
+ * Autorização para INICIAR a cobrança nativa (rodada 15, P0-75-38 residual). Não é o relato de recuperação
+ * (`reportStoneNative`, que aceita reserva já liberada para tratar o retorno tardio): aqui só vale a prova de que o
+ * servidor tem a reserva ABERTA desta chave, com o segredo deste aparelho, e gravou a operação nativa `requestId` nela.
+ * Qualquer outra coisa (sem segredo local, reserva que o servidor não tem, liberada, consumida, outra operação, resposta
+ * que não prova nada, sem resposta) é recusa: a maquininha não abre e nada é enviado à Stone.
+ * Aparelho que não exige reserva no servidor (modo local): não há o que autorizar e a cobrança segue como sempre.
  */
-/** Há o que registrar antes de abrir a maquininha? Loja ligada à nuvem e reserva deste aparelho com a chave. */
-export function stoneStartNeeded(key: string): boolean {
-  return Boolean(key) && requirePaymentClaim(useTcheStore.getState()) && Boolean(localClaim(key)?.release_token);
+/** A cobrança precisa da autorização do servidor antes de abrir a maquininha? Toda cobrança de loja ligada à nuvem. */
+export function stoneStartNeeded(_key: string): boolean {
+  return requirePaymentClaim(useTcheStore.getState());
 }
 
-export async function reportStoneStart(key: string, requestId: string, deps?: ClaimDeps): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (!stoneStartNeeded(key)) return { ok: true };
-  const token = localClaim(key)?.release_token;
-  if (!token) return { ok: true };
-  if (!NATIVE_ID_RE.test(requestId)) return { ok: false, error: STONE_START_UNAVAILABLE };
-  let r = await reportStoneNative(key, token, requestId, 0, 0, deps);
-  if (!r.ok && r.transient) r = await reportStoneNative(key, token, requestId, 0, 0, deps);
-  if (r.ok || r.skip) return { ok: true };
-  return { ok: false, error: STONE_START_UNAVAILABLE };
+export async function authorizeStoneStart(key: string, requestId: string, deps: ClaimDeps = defaultClaimDeps()): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!requirePaymentClaim(useTcheStore.getState())) return { ok: true };
+  const refuse = { ok: false as const, error: STONE_START_UNAVAILABLE };
+  const token = key ? localClaim(key)?.release_token : undefined;
+  if (!token || !NATIVE_ID_RE.test(requestId)) return refuse;
+  try {
+    const cfg = await deps.config().catch(() => null);
+    const staff = cfg ? await deps.staff().catch(() => null) : null;
+    if (!cfg || !staff) return refuse;
+    const body = { p_key: key, p_staff: staff, p_release_token: token, p_native_id: requestId };
+    let out = await callRpc(cfg, 'tchefood_authorize_stone_start', body, deps);
+    // Sem resposta: uma nova tentativa (a função é idempotente). Recusa do servidor não é repetida.
+    if (out.kind === 'offline') out = await callRpc(cfg, 'tchefood_authorize_stone_start', body, deps);
+    if (out.kind !== 'ok') return refuse;
+    const b = JSON.parse(out.text) as Record<string, unknown> | null;
+    const proven = b !== null && typeof b === 'object' && b.idempotency_key === key && b.claim_status === 'open' && b.native_id === requestId && b.started === true;
+    return proven ? { ok: true } : refuse;
+  } catch {
+    return refuse;
+  }
 }
 
 // A cobrança nativa da Stone (drivers) passa por aqui antes de abrir a maquininha.
-setStoneStartGate({ needed: stoneStartNeeded, report: (key, requestId) => reportStoneStart(key, requestId) });
+setStoneStartGate({ needed: stoneStartNeeded, report: (key, requestId) => authorizeStoneStart(key, requestId) });
 
 /** Um valor retido (ou um retorno sem cobertura) de cobrança da Stone nativa, como o servidor conhece. */
 export interface StoneRetained {
