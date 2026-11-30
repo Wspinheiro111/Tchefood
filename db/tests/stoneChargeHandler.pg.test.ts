@@ -535,6 +535,43 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: 'APPROVED' } });
   });
 
+  // GPT r8 P2-76-19: a ligação do identificador não depende do PIN. Cada fim admitido na conferência é testado.
+  for (const fim of [
+    { nome: 'aprovado', over: (k: string) => approvedOver(k, 1000), ok: 'APPROVED', row: /^approved\|/ },
+    { nome: 'recusado', over: () => ({ status: 'rejected' as const, rawStatus: 'failed' }), ok: 'DECLINED', row: /^rejected\|/ },
+  ]) {
+    for (const pinRuim of ['errado', 'bloqueado']) {
+      it(`conferência: pedido ${fim.nome} achado uma só vez pela referência fica ligado mesmo com PIN ${pinRuim}; o PIN certo resolve pelo identificador (GPT r8 P2-76-19)`, async () => {
+        const c = setup(1000);
+        fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };
+        await call('Bearer jwt-a', c.create);
+        expect(await call('Bearer jwt-a', cancelBody(c, 1000))).toMatchObject({ body: { status: 'MANUAL_REVIEW' } });
+        expect(orderOf(c.k)).toBe('');
+        const id = `or_pin_${fim.nome}_${pinRuim}`.slice(0, 30);
+        const ord = orderResult({ ...fim.over(c.k), externalOrderId: id, externalReference: c.k, amountCents: 1000 });
+        fake.orders.set(id, ord);
+        fake.byReference.set(c.k, ord);
+        fake.refOnce = true;
+        clearPinFailures();
+        const rec = { action: 'reconcile', idempotency_key: c.k, staff_id: STAFF, manager_pin: '8642', reason_text: 'conferido no portal da Stone' };
+        const tentativas = pinRuim === 'errado' ? 1 : 4;
+        for (let i = 0; i < tentativas; i++) {
+          expect(await call('Bearer jwt-a', { ...rec, manager_pin: '1111' })).toMatchObject({ status: 403, body: { error: 'manager_denied' } });
+        }
+        fake.refOnce = false;
+        expect(row(c.k)).toMatch(new RegExp(`^manual_review\\|${id}`));
+        expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'STONE_CHARGE_RESOLVED' AND metadata->>'idempotency_key' = '${c.k}'`)).toBe('0');
+        expect(() => sql(`SELECT tchefood_release_payment_claim('${c.k}', '${STAFF}', '${token(c.k)}', 'x')`, { tenant: A })).toThrow();
+        fake.byReference.delete(c.k);
+        clearPinFailures();
+        expect(await call('Bearer jwt-a', rec)).toMatchObject({ status: 200, body: { status: fim.ok } });
+        expect(row(c.k)).toMatch(fim.row);
+        expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'STONE_CHARGE_RESOLVED' AND metadata->>'idempotency_key' = '${c.k}'`)).toBe('1');
+        expect(fake.creates.filter((x) => x.externalReference === c.k)).toHaveLength(1);
+      });
+    }
+  }
+
   it('conferência: pedido com identidade divergente (valor) nunca é ligado (GPT r7 P1-76-18)', async () => {
     const c = setup(1000);
     fake.next = async () => { throw new PaymentTerminalProviderError('timeout', { outcomeUnknown: true }); };

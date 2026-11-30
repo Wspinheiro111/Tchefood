@@ -771,9 +771,10 @@ export function validateReconcile(input: ReconcileInput): ReconcileRequest {
  */
 export async function reconcileCharge(ctx: ChargeContext, input: ReconcileInput): Promise<ChargeReply> {
   const req = validateReconcile(input);
-  const row = await ctx.store.findByKey(req.idempotency_key);
+  let row = await ctx.store.findByKey(req.idempotency_key);
   if (!row) throw new ChargeInputError('not_found', 'Cobrança não encontrada nesta loja.', 404);
   if (row.status !== 'manual_review') return replyFor(row);
+  const foundBy = row.external_order_id ? 'order' : 'reference';
   let order: PaymentTerminalChargeResult | null = null;
   try {
     order = row.external_order_id
@@ -796,6 +797,20 @@ export async function reconcileCharge(ctx: ChargeContext, input: ReconcileInput)
     return replyFor(row);
   }
   if (row.external_order_id && order.externalOrderId !== row.external_order_id) return replyFor(row);
+  // Identidade provada (referência, valor, identificador e maquininha): liga o identificador ANTES de qualquer resolução, para a
+  // leitura seguinte (com PIN certo, depois de um PIN errado ou bloqueado) ser pelo identificador e não pela busca por
+  // referência. Só grava o identificador: não sai da revisão, não libera a reserva, não aprova e não substitui o PIN.
+  if (!row.external_order_id && orderIdentityProblem(row, order) === null) {
+    let linked: StoneChargeRow;
+    try {
+      linked = await ctx.store.update(row, { external_order_id: order.externalOrderId });
+    } catch {
+      return replyFor(row);
+    }
+    // Linha efetivamente devolvida pelo UPDATE: corrida perdida, estado final ou outro pedido ligado param aqui.
+    if (linked.status !== 'manual_review' || linked.external_order_id !== order.externalOrderId) return replyFor(linked);
+    row = linked;
+  }
   const verdict = judgeOrder(row, order);
   // Só um fim prova: pendente, na maquininha ou incoerente continua em revisão.
   if (verdict.kind === 'status' && (verdict.status === 'pending' || verdict.status === 'at_terminal')) {
@@ -818,7 +833,7 @@ export async function reconcileCharge(ctx: ChargeContext, input: ReconcileInput)
   if (row.external_order_id) delete patch.external_order_id;
   const result = await ctx.store.resolve(row, verdict.status, patch, {
     staff: req.staff_id, manager_pin: req.manager_pin, reason: req.reason,
-    evidence: { operation: order.externalOrderId, provider_status: order.rawStatus, provider_detail: order.rawStatusDetail, found_by: row.external_order_id ? 'order' : 'reference' },
+    evidence: { operation: order.externalOrderId, provider_status: order.rawStatus, provider_detail: order.rawStatusDetail, found_by: foundBy },
   });
   if (!result.authorized) throw new ChargeInputError('manager_denied', 'PIN de gerente incorreto ou bloqueado. Nada foi conferido.', 403);
   const resolved = result.row ?? (await ctx.store.findByKey(row.idempotency_key)) ?? row;
