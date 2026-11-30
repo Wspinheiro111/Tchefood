@@ -36,6 +36,13 @@ export interface ReviewHold {
   refund?: 'TERMINAL' | 'CASH';
   /** ACQUIRER_MISMATCH: chave nova da reserva trocada para a adquirente real (o segredo fica no claimLedger). */
   reclaim_key?: string;
+  /**
+   * Stone nativa (auditoria #75, rodada 13): o que este aparelho já relatou ao servidor do livro da maquininha para esta
+   * cobrança (stoneCentral.ts). `token`: o segredo da reserva, guardado aqui porque a liberação apaga o registro local
+   * dela e o relato de um retorno tardio ainda precisa dele. `seen`/`settled`: versões já relatadas. `covered`: no
+   * retorno depois da liberação, se o valor voltou a ficar reservado. `refused`: versão que o servidor recusou de vez.
+   */
+  central?: { token: string; native_id: string; seen: number; settled: number; covered?: boolean; refused?: number };
 }
 
 /** Chave da trava: a do pagamento; sem ela (versões antigas), a da comanda. */
@@ -259,6 +266,12 @@ export function getReviewHolds(orderId: string): ReviewHold[] {
   return [...memory.values()].filter((h) => h.order_id === orderId).sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
+/** Todas as travas deste aparelho (para o relato das pendências da Stone ao servidor). */
+export function allReviewHolds(): ReviewHold[] {
+  load();
+  return [...memory.values()];
+}
+
 /** A trava da comanda mostrada agora (a mais antiga); resolvida, aparece a próxima. null = nenhuma. */
 export function getReviewHold(orderId: string): ReviewHold | null {
   return getReviewHolds(orderId)[0] ?? null;
@@ -275,7 +288,9 @@ export function setReviewHold(hold: Omit<ReviewHold, 'created_at'> & { created_a
   load();
   const key = reviewHoldKey(hold);
   const prev = memory.get(key);
-  const full = { ...hold, created_at: prev?.created_at ?? new Date().toISOString() };
+  // O relato ao servidor (central) não se perde quando a trava é regravada por quem não o conhece (recuperação, telas).
+  const central = hold.central ?? prev?.central;
+  const full = { ...hold, ...(central ? { central } : {}), created_at: prev?.created_at ?? new Date().toISOString() };
   memory.set(key, full);
   persist([[key, full]]);
   notify(hold.order_id);

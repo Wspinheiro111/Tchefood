@@ -22,6 +22,7 @@ import {
   authorizeClaimRefunded, CLAIM_HEARTBEAT_MS, CLAIM_OFFLINE_ERROR, claimPayment, reclaimPayment, releaseClaimAfterNoCharge, releasePaymentClaim,
   requirePaymentClaim, touchPaymentClaim, type ClaimAcquirer, type ClaimDeps, type ClaimInput, type ClaimResult,
 } from './paymentClaim';
+import { confirmStoneCentral, reportStoneSettled, stoneCentralTarget } from './stoneCentral';
 import { clearReviewHold, getReviewHoldByKey, reviewHoldKey, setReviewHold, type ReviewHold } from './reviewHolds';
 import { stoneExaminedOf, stoneRefusalMessage } from './drivers';
 
@@ -272,6 +273,9 @@ export async function confirmClaimRefunded(
       if (!pin.ok) return { ok: false, error: pin.error };
     }
     if (!clearReviewHold(hold.order_id, holdKey, { authorized: !plain, examined, prepareOnly: true })) return { ok: false, error: stoneRefusalMessage() };
+    // Rodada 13: o servidor fica sabendo da versão encerrada antes de liberar (o saldo fica protegido até o livro ser relido).
+    const reported = await reportStoneSettled(hold, deps);
+    if (!reported.ok) return { ok: false, error: reported.error };
     const rel = await releasePaymentClaim(key, 'Pagamento recusado pelo servidor: estornado ou devolvido ao cliente', localClaim(key)?.release_token, deps);
     if (!rel.ok) return { ok: false, error: rel.noToken ? REFUND_NEEDS_MANAGER_RELEASE : rel.error };
     r = await authorizeClaimRefunded(key, auth.managerPin, auth.reason, meta, deps);
@@ -283,7 +287,19 @@ export async function confirmClaimRefunded(
     return local;
   }
   if (!r.ok) return { ok: false, error: r.error };
+  // Rodada 13: o estorno está registrado no servidor. A versão da pendência é encerrada no livro e o servidor fica
+  // sabendo ANTES de a trava sair: é isso que faz o valor deixar de ficar reservado para os outros aparelhos. Sem a
+  // confirmação a trava fica (o reenvio repete tudo sem gravar nada de novo).
+  if (stoneCentralTarget(getReviewHoldByKey(holdKey) ?? hold)) {
+    if (!clearReviewHold(hold.order_id, holdKey, { authorized: true, examined, prepareOnly: true })) return { ok: false, error: stoneRefusalMessage() };
+    const reported = await reportStoneSettled(hold, deps);
+    if (!reported.ok) return { ok: false, error: reported.error };
+  }
+  const before = getReviewHoldByKey(holdKey);
   const res = useTcheStore.getState().resolveRefundedClaimHold(hold.order_id, auth, holdKey, { auditId: r.auditId }, examined);
-  if (res.ok) endLocalClaim(key);
+  if (res.ok) {
+    endLocalClaim(key);
+    void confirmStoneCentral(before, deps);
+  }
   return res;
 }

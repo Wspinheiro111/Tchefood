@@ -5,6 +5,7 @@ import { awaitPersisted, selectCurrentUser, useTcheStore } from './store/useTche
 import { useOnline } from './lib/useOnline';
 import { OfflineCloudBanner } from './components/OfflineCloudBanner';
 import { recoverStoneUnresolved, useTerminalBus } from './lib/payments/drivers';
+import { STONE_RETURN_NOT_COVERED, syncStoneCentral } from './lib/payments/stoneCentral';
 import { getReviewHoldByKey, setReviewHold } from './lib/payments/reviewHolds';
 import { LoginScreen } from './screens/LoginScreen';
 import { HelpCenter } from './screens/HelpCenter';
@@ -128,6 +129,10 @@ function AppBody() {
         if (recovered > 0) toast.alert(`⚠️ ${recovered} cobrança(s) da Stone sem desfecho gravado. Confira o comprovante e resolva na conta marcada.`);
         if (orphans.length > 0 && orphans.length !== lastOrphans) toast.alert(`⚠️ ${orphans.length} retorno(s) da Stone sem comanda guardados. Confira o extrato da maquininha.`);
         lastOrphans = orphans.length;
+        // Rodada 13: o servidor fica sabendo da versão pendente de cada trava da Stone (ninguém libera a reserva em outro
+        // aparelho; retorno tardio depois da liberação volta a reservar o valor).
+        const { uncovered } = await syncStoneCentral();
+        if (uncovered.length > 0) toast.alert(`⚠️ ${STONE_RETURN_NOT_COVERED}`);
       } catch {
         // Falha inesperada nesta rodada: as pendências continuam na ponte e a próxima rodada tenta de novo.
       } finally {

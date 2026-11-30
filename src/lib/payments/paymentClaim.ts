@@ -50,6 +50,7 @@ export const CLAIM_ERRORS: Record<string, string> = {
   TF009: 'A chave deste pagamento já está em uso por outra cobrança. Nada foi recebido; tente de novo.',
   TF010: CLAIM_REQUIRED_ERROR,
   TF011: 'Reserva em andamento (outro aparelho): ainda não pode ser liberada.',
+  TF014: 'A maquininha Stone devolveu um retorno desta cobrança que ainda não foi resolvido no aparelho que cobrou. A reserva continua: resolva a pendência na conta, no aparelho da maquininha.',
 };
 
 /** TF011 numa reserva que este aparelho fez: o prazo dela foi renovado pela cobrança daqui. */
@@ -295,7 +296,7 @@ export type ReleaseResult =
   /** notFound: o servidor não tem a reserva (TF005). */
   | { ok: true; notFound?: true }
   /** transient: sem resposta do servidor (vale tentar de novo); noToken: só o gerente libera (lista de reservas). */
-  | { ok: false; transient: boolean; noToken?: true; error: string };
+  | { ok: false; transient: boolean; noToken?: true; stoneReturn?: true; error: string };
 
 /** Sem o segredo da reserva neste aparelho: a liberação só sai pelo gerente. */
 export const RELEASE_NEEDS_MANAGER = 'Este aparelho não tem o código desta reserva: só o gerente libera, em "Liberar reserva".';
@@ -315,6 +316,9 @@ export async function releasePaymentClaim(key: string, reason: string, releaseTo
     // TF005: não há reserva com a chave (nada a liberar). TF007: já virou pagamento (não reserva mais à toa).
     if (out.kind === 'refused' && out.code === 'TF005') return { ok: true, notFound: true };
     if (out.kind === 'refused' && out.code === 'TF007') return { ok: true };
+    // TF014: retorno da Stone relatado e ainda sem resolução neste aparelho. Não é recusa de vez: depois de a pendência
+    // ser resolvida na conta (trava), a liberação passa; até lá a reserva protege o saldo em todos os aparelhos.
+    if (out.kind === 'refused' && out.code === 'TF014') return { ok: false, transient: true, stoneReturn: true, error: CLAIM_ERRORS.TF014! };
     // Recusa sem SQLSTATE (HTML de portal, proxy): não prova nada; fica com o segredo e tenta de novo.
     if (out.kind === 'refused' && !out.code) return { ok: false, transient: true, error: 'O servidor não confirmou a liberação da reserva. Tentando de novo.' };
     if (out.kind === 'refused') return { ok: false, transient: false, error: `O servidor não liberou a reserva: ${out.message}` };
@@ -406,8 +410,11 @@ export async function retryPendingClaimReleases(deps: ClaimDeps = defaultClaimDe
 export type ManagerReleaseResult =
   /** notFound: o servidor não tem a reserva (TF005): nada foi conferido lá; quem chama confere o PIN aqui. */
   | { ok: true; notFound?: true }
-  /** pin: PIN de gerente recusado ou bloqueado (a função devolveu NULL). active: cobrança ainda rodando (TF011). */
-  | { ok: false; pin?: true; active?: true; error: string };
+  /**
+   * pin: PIN de gerente recusado ou bloqueado (a função devolveu NULL). active: cobrança ainda rodando (TF011).
+   * stoneReturn: retorno da Stone relatado e ainda não resolvido no aparelho que cobrou (TF014).
+   */
+  | { ok: false; pin?: true; active?: true; stoneReturn?: true; error: string };
 
 /**
  * Liberação pelo gerente (tchefood_release_payment_claim_manager): reserva presa de outro aparelho, ou a
@@ -437,6 +444,8 @@ export async function releasePaymentClaimManager(key: string, managerPin: string
         const lead = localClaim(key) ? CLAIM_ACTIVE_HERE : CLAIM_ERRORS.TF011!;
         return { ok: false, active: true, error: at ? `${lead} O gerente pode liberar a partir de ${at} (horário de Brasília).` : lead };
       }
+      // TF014: o aparelho que cobrou relatou um retorno da Stone ainda sem resolução. Ninguém libera, nem o gerente.
+      if (out.code === 'TF014') return { ok: false, stoneReturn: true, error: CLAIM_ERRORS.TF014! };
       // Auditoria interna 2 (P2-8): recusa desconhecida não mostra a mensagem crua do PostgREST.
       return { ok: false, error: `${MANAGER_RELEASE_REFUSED}${out.code ? ` (código ${out.code})` : ''}` };
     }

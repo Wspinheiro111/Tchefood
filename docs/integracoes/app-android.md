@@ -84,9 +84,14 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
   recusado (a versão mudou), nada vai ao servidor e a reserva continua lá, bloqueando a cobrança da conta em qualquer
   aparelho. Se devolve DEPOIS do encerramento, enquanto o servidor responde, e o servidor liberou: a trava não sai,
   passa a mostrar a versão nova e vira `CLAIM_RELEASED` (só "Estornei / devolvi" a tira; registrar pelo comprovante é
-  recusado). Essa janela, do tamanho de uma chamada ao servidor, não tem bloqueio central: a conta fica travada neste
-  aparelho e o dinheiro é devolvido pelo estorno; fechar a janela por inteiro pede reserva em duas fases no servidor
-  (migração), fora deste PR. A lista de reservas presas não oferece "Liberar reserva" para cobrança Stone que tem trava
+  recusado). Até a rodada 12 essa janela, do tamanho de uma chamada ao servidor, não tinha bloqueio central. Rodada 13:
+  o servidor passa a conhecer o livro nativo (`db/schema_stone_retorno.sql`, migration
+  `20261130090000_stone_retorno_central.sql`, a aplicar à mão; protocolo em `stone-resolucao-central.md`). O aparelho
+  relata a versão encerrada ANTES de pedir a liberação; a reserva sai, mas o saldo continua reservado até o aparelho
+  reler o livro e confirmar (ou 5 minutos). Retorno novo nesse intervalo, ou depois com o saldo ainda livre, volta a
+  reservar o valor em todos os aparelhos até o estorno ser registrado com o PIN do gerente e o encerramento relatado.
+  Com um retorno pendente relatado, ninguém libera a reserva, nem o gerente em outro aparelho (TF014). Sem a migration
+  aplicada o servidor recusa o relato e nenhuma trava da Stone nativa com reserva no servidor é liberada (falha fechada). A lista de reservas presas não oferece "Liberar reserva" para cobrança Stone que tem trava
   de conferência neste aparelho (sai pela trava). Quem ainda vai gravar algo (registro pelo comprovante, estorno
   confirmado) também encerra antes de gravar, e as telas perguntam (`dryRun`) antes de qualquer passo. Aparelho sem
   reserva no servidor: a pendência excepcional pede o PIN do gerente no próprio botão.

@@ -13,6 +13,7 @@ import { clearReviewHold, getReviewHoldByKey, getReviewHolds, reviewHoldKey, set
 import { ManagerAuthSheet, MAX_REASON_LENGTH, SERVER_REASON_MIN_LENGTH } from './ManagerAuthSheet';
 import { rememberServerReservation } from '../lib/payments/pointReservation';
 import { confirmClaimRefunded } from '../lib/payments/claimFlow';
+import { confirmStoneCentral, reportStoneSettled, STONE_RETURN_NOT_COVERED, syncStoneCentral } from '../lib/payments/stoneCentral';
 import { STONE_RETURN_AFTER_RELEASE, stoneExaminedOf, stoneRefusalMessage, stoneRefusedByNewReturn, type StoneExamined } from '../lib/payments/drivers';
 
 /** Hora no horário de Brasília (o servidor também fala nesse horário). */
@@ -88,7 +89,7 @@ interface ReleaseProps {
    * a ENCERRA aqui, na versão conferida, e devolve o motivo se não conseguiu. Recusou: nada vai ao servidor e a reserva
    * continua lá, protegendo a conta em todos os aparelhos (auditoria #75, P0-75-38).
    */
-  beforeRelease?: (auth: { managerPin: string; reason: string }) => string | null;
+  beforeRelease?: (auth: { managerPin: string; reason: string }) => string | null | Promise<string | null>;
 }
 
 /** PIN de gerente + motivo (10+) para liberar uma reserva no servidor (tchefood_release_payment_claim_manager). */
@@ -114,14 +115,16 @@ export function ReleaseClaimSheet({ open, onClose, claimKey, title = 'Liberar re
       setPin('');
       return;
     }
-    const blocked = beforeRelease?.({ managerPin: pinValue, reason }) ?? null;
+    setBusy(true);
+    setError(null);
+    // Pode falar com o servidor (relato da pendência da Stone encerrada): a liberação só é pedida depois.
+    const blocked = (await beforeRelease?.({ managerPin: pinValue, reason })) ?? null;
     if (blocked) {
+      setBusy(false);
       setError(blocked);
       setPin('');
       return;
     }
-    setBusy(true);
-    setError(null);
     const out = await releasePaymentClaimManager(claimKey, pinValue, reason);
     setBusy(false);
     // O servidor não tem a reserva (TF005): ele não conferiu o PIN, então o PIN do gerente é conferido aqui.
@@ -356,11 +359,21 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
    * pode mais ser registrada como pagamento desta conta).
    */
   const finish = (authorized: boolean, released: boolean) => {
-    if (clearReviewHold(hold.order_id, holdKey, { authorized, examined: examined.current })) return onCleared();
+    const before = getReviewHoldByKey(holdKey);
+    if (clearReviewHold(hold.order_id, holdKey, { authorized, examined: examined.current })) {
+      // O livro foi relido e nada mudou: o servidor tira a proteção do saldo (rodada 13).
+      void confirmStoneCentral(before);
+      return onCleared();
+    }
     const current = getReviewHoldByKey(holdKey);
     if (released && stoneRefusedByNewReturn() && current) {
       setReviewHold({ ...current, code: 'CLAIM_RELEASED', reason: STONE_RETURN_AFTER_RELEASE });
       toast.alert(`⚠️ ${STONE_RETURN_AFTER_RELEASE}`);
+      // O servidor fica sabendo do retorno novo: o valor volta a ficar reservado para os outros aparelhos (ou, se o
+      // saldo já foi usado, fica gravado que não está coberto e a tela avisa).
+      void syncStoneCentral().then(({ uncovered }) => {
+        if (uncovered.some((h) => reviewHoldKey(h) === holdKey)) toast.alert(`⚠️ ${STONE_RETURN_NOT_COVERED}`);
+      });
       return;
     }
     toast.error(stoneRefusalMessage());
@@ -370,6 +383,13 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
     // Antes do servidor: a pendência nativa (se houver) é encerrada para a versão conferida.
     if (!prepare(false)) return void toast.error(stoneRefusalMessage());
     setBusy(true);
+    // O servidor fica sabendo da versão encerrada ANTES da liberação: a reserva sai, mas o saldo continua protegido até
+    // este aparelho reler o livro. Sem essa confirmação nada é liberado.
+    const reported = await reportStoneSettled(hold);
+    if (!reported.ok) {
+      setBusy(false);
+      return void toast.error(reported.error);
+    }
     const r = await releasePaymentClaim(k, 'Conferido no extrato: não foi cobrado', token);
     setBusy(false);
     if (r.ok) {
@@ -384,14 +404,17 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
     else setOpen(true);
   };
   /** Pendência que só o gerente encerra (a maquininha não guardou todos os retornos)? Então o PIN é conferido aqui antes. */
-  const prepareWithManager = (auth: { managerPin: string; reason: string }): string | null => {
+  const prepareWithManager = async (auth: { managerPin: string; reason: string }): Promise<string | null> => {
     const plain = wouldClear(false);
     if (!plain) {
       if (!wouldClear(true)) return stoneRefusalMessage();
       const pin = useTcheStore.getState().verifyManagerPin(auth, { orderId: hold.order_id, action: 'CHARGE_CONFIRMED_MANUALLY' });
       if (!pin.ok) return pin.error;
     }
-    return prepare(!plain) ? null : stoneRefusalMessage();
+    if (!prepare(!plain)) return stoneRefusalMessage();
+    // Encerrada no livro: o servidor fica sabendo antes de liberar (o saldo fica protegido até o livro ser relido).
+    const reported = await reportStoneSettled(hold);
+    return reported.ok ? null : reported.error;
   };
   const onClick = () => {
     examined.current = stoneExaminedOf(hold);
