@@ -48,6 +48,8 @@ interface Props {
  * o PIN e o pagamento entra sem nova cobrança. Fica em audit_logs.
  */
 export const ONLY_MANAGER_RELEASES = 'Só o gerente libera esta reserva (este aparelho não tem o código dela): use "Liberar reserva" na lista de reservas da conta e registre de novo.';
+/** O pagamento foi registrado, mas a gravação no aparelho não foi confirmada: a trava da Stone continua protegendo a conta. */
+export const REVIEW_HOLD_NOT_SAVED = 'Pagamento registrado, mas a gravação neste aparelho não foi confirmada: a trava continua na conta. Confira se o pagamento aparece na conta antes de liberar a trava.';
 export const CLAIM_READ_FAILED = 'Não consegui ler as reservas desta conta no servidor: tente de novo.';
 
 /** Chaves das reservas abertas da conta no servidor (sem renovar nada); null = sem leitura. */
@@ -190,6 +192,11 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
     toast.success(`✅ ${formatBRL(res.data.payment.amount)} registrado pelo comprovante · NSU ${res.data.payment.nsu}`);
     toast.alert('🔔 Registrado em audit_logs e alerta enviado ao WhatsApp do proprietário.');
     if (res.data.reviewHoldKept) toast.alert(`Pagamento registrado, mas a trava continua: ${stoneRefusalMessage()}`);
+    // Pendência nativa da Stone: a trava só sai com o pagamento gravado no aparelho; se não saiu, a tela avisa.
+    void res.data.reviewHoldSettled?.then((outcome) => {
+      if (outcome === 'refused') toast.alert(`Pagamento registrado, mas a trava continua: ${stoneRefusalMessage()}`);
+      else if (outcome === 'not_saved') toast.alert(REVIEW_HOLD_NOT_SAVED);
+    });
     onSuccess(res.data);
     onClose();
   };

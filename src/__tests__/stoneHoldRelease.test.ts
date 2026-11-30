@@ -9,7 +9,12 @@
  *     em cada instante e falha de gravação;
  *  3. as ações da loja que tiram trava (registro pelo comprovante e estorno confirmado).
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// A gravação do estado no aparelho (awaitPersisted): neste ambiente não há IndexedDB e o adaptador guarda na memória.
+// `persisted.ok = false` faz a gravação contar como NÃO feita (só na memória), como no aparelho sem espaço.
+const persisted = vi.hoisted(() => ({ ok: true }));
+vi.mock('../lib/idbStorage', async (orig) => ({ ...(await orig<typeof import('../lib/idbStorage')>()), storedOnlyInMemory: () => !persisted.ok }));
 import {
   decideStoneHoldRelease,
   isStoneLedgerItem,
@@ -800,7 +805,7 @@ describe('registro pelo comprovante (confirmReviewedCharge) com pendência nativ
   beforeEach(() => { st().resetDemo(); orderId = openTable(); });
   afterEach(() => purgeReviewHolds(orderId));
 
-  it('excepcional: o livro encerra a versão conferida ANTES de o pagamento ser registrado, e a trava sai', () => {
+  it('excepcional: o livro encerra a versão conferida ANTES de o pagamento ser registrado; a trava só sai com o pagamento GRAVADO no aparelho', async () => {
     const f = book({ dropped: 3 });
     let paymentsAtSettle = -1;
     f.afterSettle = () => { paymentsAtSettle = approvedPayments().length; };
@@ -810,8 +815,26 @@ describe('registro pelo comprovante (confirmReviewedCharge) com pendência nativ
     expect(settled(f)).toEqual([`${ID}|${KEY}@4:gerente`]);
     expect(paymentsAtSettle).toBe(0);
     expect(approvedPayments()).toHaveLength(1);
-    expect(getReviewHoldByKey(KEY)).toBeNull();
+    // O livro já encerrou e não devolve mais a cobrança: até a gravação ser confirmada, a trava é o que protege a conta.
+    expect(getReviewHoldByKey(KEY)).not.toBeNull();
     expect(r.ok && r.data.reviewHoldKept).toBeUndefined();
+    expect(await (r.ok ? r.data.reviewHoldSettled : undefined)).toBe('cleared');
+    expect(getReviewHoldByKey(KEY)).toBeNull();
+  });
+
+  it('o pagamento NÃO fica gravado no aparelho (armazenamento recusou): a trava continua e a ação diz por quê', async () => {
+    book();
+    nativeHold(ledgerItem(4));
+    persisted.ok = false;
+    try {
+      const r = st().confirmReviewedCharge({ orderId, ...RECEIPT, holdKey: KEY, examined: ex(4) }, MANAGER);
+      expect(r.ok).toBe(true);
+      expect(await (r.ok ? r.data.reviewHoldSettled : undefined)).toBe('not_saved');
+      expect(approvedPayments()).toHaveLength(1);
+      expect(getReviewHoldByKey(KEY)).not.toBeNull();
+    } finally {
+      persisted.ok = true;
+    }
   });
 
   it('pendência comum: o registro pelo comprovante também encerra a versão conferida no livro antes de registrar', () => {
@@ -868,12 +891,12 @@ describe('registro pelo comprovante (confirmReviewedCharge) com pendência nativ
     expect(f.settleCalls).toHaveLength(0);
   });
 
-  it('outro retorno chega entre o encerramento e a saída: o pagamento fica registrado e a ação avisa que a trava continua, na versão nova', () => {
+  it('outro retorno chega entre o encerramento e a saída: o pagamento fica registrado e a ação avisa que a trava continua, na versão nova', async () => {
     const f = book();
     nativeHold(ledgerItem(4));
     afterStatusCall(1, () => f.lateReturn(ID)); // logo depois de o livro confirmar o encerramento
     const r = st().confirmReviewedCharge({ orderId, ...RECEIPT, holdKey: KEY, examined: ex(4) }, MANAGER);
-    expect(r.ok && r.data.reviewHoldKept).toBe(true);
+    expect(await (r.ok ? r.data.reviewHoldSettled : undefined)).toBe('refused');
     expect(approvedPayments()).toHaveLength(1);
     expect(getReviewHoldByKey(KEY)?.evidence).toMatchObject({ ledger_rev: '6' });
     expect(f.settleCalls).toHaveLength(1);
@@ -882,7 +905,7 @@ describe('registro pelo comprovante (confirmReviewedCharge) com pendência nativ
   it('trava Stone sem nada nativo (Stone Connect, demonstração) continua registrando sem a ponte e sem versão', () => {
     setReviewHold({ order_id: orderId, amount: st().orders.find((o) => o.id === orderId)!.remaining_balance, reason: 'x', code: 'WRAPPER_EXCEPTION', method: 'CREDIT', acquirer: 'STONE', terminal_id: null, terminal_serial: 'STONE-01', idempotency_key: KEY });
     expect(st().confirmReviewedCharge({ orderId, ...RECEIPT, holdKey: KEY }, MANAGER).ok).toBe(true);
-    expect(getReviewHoldByKey(KEY)).toBeNull();
+    expect(getReviewHoldByKey(KEY)).toBeNull(); // sem pendência nativa encerrada: sai na hora, como antes
   });
 });
 

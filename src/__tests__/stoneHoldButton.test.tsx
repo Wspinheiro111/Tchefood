@@ -29,6 +29,7 @@ const { stoneEvidence, STONE_RETURN_AFTER_RELEASE } = await import('../lib/payme
 const { confirmClaimRefunded } = await import('../lib/payments/claimFlow');
 const { CLAIM_RELEASED_REGISTER_ERROR } = await import('../store/useTcheStore');
 const { useToast } = await import('../components/ui');
+const { ConfirmReviewedChargeSheet, REVIEW_HOLD_NOT_SAVED } = await import('../components/ConfirmReviewedChargeSheet');
 
 const g = globalThis as unknown as { window: Record<string, unknown> };
 const st = () => useTcheStore.getState();
@@ -530,5 +531,62 @@ describe('lista de reservas presas (StuckClaimsPanel)', () => {
     holds.setReviewHold({ order_id: 'o-outra', amount: 5, reason: 'x', code: 'TIMEOUT', method: 'CREDIT', acquirer: 'PAGBANK', idempotency_key: 'k-pag', item_ids: [] });
     render(<StuckClaimsPanel claims={[claim('k-livre'), { ...claim('k-pag'), acquirer: 'PAGBANK' }]} label="Mesa 1" />);
     expect(screen.getAllByRole('button', { name: 'Liberar reserva' })).toHaveLength(2);
+  });
+});
+
+describe('registro pelo comprovante (ConfirmReviewedChargeSheet) com pendência nativa da Stone: a trava espera a gravação do pagamento', () => {
+  /** Conta de verdade, em pagamento, com a trava da cobrança Stone que o livro tem como pendência (versão 4). */
+  function orderWithHold() {
+    const r = st().openTable(st().tables.find((t) => t.number === 1)!.id, 2, null);
+    if (!r.ok) throw new Error(r.error);
+    const p = st().products.find((x) => x.code === '101')!;
+    const t = st().addToTray({
+      order_id: r.data.id, product_id: p.id, half_product_ids: [], quantity: 1, unit_price: p.price, modifiers: [], modifiers_unit_price: 0,
+      meat_doneness: p.requires_meat_doneness ? 'Ao Ponto' : null, quick_tags: [], free_notes: '', sector: p.sector,
+    });
+    if (!t.ok) throw new Error(t.error);
+    st().dispatchTray(r.data.id);
+    expect(st().startCheckout(r.data.id).ok).toBe(true);
+    const hold = holds.setReviewHold({
+      order_id: r.data.id, amount: st().orders.find((o) => o.id === r.data.id)!.remaining_balance, reason: 'x', code: 'STONE_RECOVERED_CONFLICT', method: 'CREDIT',
+      acquirer: 'STONE', terminal_id: null, terminal_serial: 'STONE-01', idempotency_key: KEY, item_ids: [], evidence: stoneEvidence(item(4) as never),
+    });
+    return { orderId: r.data.id, hold };
+  }
+  async function register(hold: ReturnType<typeof orderWithHold>['hold']) {
+    const onSuccess = vi.fn();
+    render(<ConfirmReviewedChargeSheet open onClose={() => undefined} hold={hold} label="Mesa 1" onSuccess={onSuccess} />);
+    fireEvent.change(screen.getByPlaceholderText('Só números'), { target: { value: '004512' } });
+    fireEvent.change(screen.getByPlaceholderText('Letras e números'), { target: { value: 'A1B2C3' } });
+    for (const d of '9999') fireEvent.click(screen.getByRole('button', { name: d }));
+    await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+  }
+  const paid = (orderId: string) => st().payments.filter((p) => p.order_id === orderId && p.status === 'APPROVED');
+
+  it('pagamento gravado no aparelho: a trava sai depois da gravação', async () => {
+    const { orderId, hold } = orderWithHold();
+    try {
+      await register(hold);
+      expect(paid(orderId)).toHaveLength(1);
+      expect(f.get(ID)).toMatchObject({ state: 'delivered', resolvedRev: 4 });
+      await waitFor(() => expect(holds.getReviewHoldByKey(KEY)).toBeNull());
+      expect(toasts()).not.toContain(REVIEW_HOLD_NOT_SAVED);
+    } finally {
+      holds.purgeReviewHolds(orderId);
+    }
+  });
+
+  it('a gravação no aparelho falha: o pagamento fica registrado, a trava CONTINUA e a tela avisa', async () => {
+    const { orderId, hold } = orderWithHold();
+    const spy = vi.spyOn(useTcheStore.persist.getOptions().storage!, 'setItem').mockImplementation(async () => { throw new Error('sem espaço'); });
+    try {
+      await register(hold);
+      expect(paid(orderId)).toHaveLength(1);
+      await waitFor(() => expect(toasts()).toContain(REVIEW_HOLD_NOT_SAVED));
+      expect(holds.getReviewHoldByKey(KEY)).not.toBeNull();
+    } finally {
+      spy.mockRestore();
+      holds.purgeReviewHolds(orderId);
+    }
   });
 });

@@ -90,6 +90,11 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
   de conferência neste aparelho (sai pela trava). Quem ainda vai gravar algo (registro pelo comprovante, estorno
   confirmado) também encerra antes de gravar, e as telas perguntam (`dryRun`) antes de qualquer passo. Aparelho sem
   reserva no servidor: a pendência excepcional pede o PIN do gerente no próprio botão.
+- Registro pelo comprovante com pendência nativa: o livro é encerrado antes de o pagamento ser registrado, e a trava só
+  sai depois de o pagamento estar GRAVADO no aparelho (`awaitPersisted()`), porque o livro encerrado não devolve mais a
+  cobrança. Gravação não confirmada: o pagamento fica registrado, a trava continua e a tela avisa.
+- Liberar a reserva pelo segredo deste aparelho ("não foi cobrado" sem o gerente) não vale para trava da Stone cuja
+  evidência guardada mostra aprovação (código 0, sucesso, ATK ou autorização): vai para o gerente.
 - Serial: só vale o serial que a ponte leu do aparelho. Se o firmware não deixar ler, toda aprovação vai para revisão
   manual (`APPROVED_WITHOUT_TERMINAL`): o serial do cadastro não prova qual maquininha cobrou.
 - Sem retorno em 5 minutos a tela vira revisão manual (`STONE_RESULT_TIMEOUT`); o retorno tardio é aceito pela ponte e

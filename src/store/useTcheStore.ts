@@ -95,6 +95,7 @@ import { checkReceiptProof } from '../lib/payments/terminalGuard';
 import { isTf012Rejection, reservationExceeds, TOTAL_BELOW_PAID } from '../lib/payments/pointReservation';
 import { localClaim } from '../lib/payments/claimLedger';
 import { ACQUIRER_CNPJ, stoneRefusalMessage, type StoneExamined } from '../lib/payments/drivers';
+import { stoneVersionOf } from '../lib/payments/stoneHoldRelease';
 import { MP_TERMINAL_ID, PAIRING_TEXT, pairingState, type PointListing } from '../lib/payments/pointTerminals';
 import { buildAccessKey } from '../lib/nfce';
 import { NFCE_ORDER_STATUS, missingPrintData, nextNfceRecord, nfceEligible, ordersWithPendingEvents, type NfceEmitOutcome } from '../lib/sync/nfceEmission';
@@ -231,6 +232,12 @@ export interface PaymentOutcome {
   closed: boolean;
   /** Só em confirmReviewedCharge: o pagamento foi registrado, mas a trava de conferência NÃO saiu (a tela avisa). */
   reviewHoldKept?: boolean;
+  /**
+   * Só em confirmReviewedCharge, com pendência nativa da Stone já encerrada na maquininha: a trava só sai depois de o
+   * pagamento estar gravado neste aparelho (o livro nativo não devolve mais a cobrança; se o app fechasse antes da
+   * gravação, não sobraria nem o pagamento nem a trava). Resolve com o que aconteceu com a trava.
+   */
+  reviewHoldSettled?: Promise<'cleared' | 'not_saved' | 'refused'>;
 }
 
 /**
@@ -2989,7 +2996,17 @@ export const useTcheStore = create<TcheState>()(
           set((s) => ({ auditLogs: [log, ...s.auditLogs], outbox: [...s.outbox, managerAuthEvent(log, auth.managerPin)] }));
           // Mesmas opções da preparação. Se ainda assim a trava não sair (o livro mudou neste instante), o pagamento já
           // está registrado e a tela avisa: a trava fica para nova conferência.
-          const released = clearReviewHold(order.id, reviewHoldKey(hold), release);
+          const holdKey = reviewHoldKey(hold);
+          // Pendência nativa da Stone: a preparação acima já a encerrou no livro, que não a devolve mais. A trava é a
+          // única proteção da conta até o pagamento estar GRAVADO no aparelho: só então ela sai (Codex no PR #75).
+          if (hold.acquirer === 'STONE' && stoneVersionOf(getReviewHoldByKey(holdKey) ?? hold) !== null) {
+            const reviewHoldSettled = awaitPersisted().then(
+              (saved): 'cleared' | 'not_saved' | 'refused' => (!saved ? 'not_saved' : clearReviewHold(order.id, holdKey, release) ? 'cleared' : 'refused'),
+              (): 'not_saved' => 'not_saved',
+            );
+            return { ok: true, data: { ...pay.data, reviewHoldSettled } };
+          }
+          const released = clearReviewHold(order.id, holdKey, release);
           return released ? pay : { ok: true, data: { ...pay.data, reviewHoldKept: true } };
         },
 
