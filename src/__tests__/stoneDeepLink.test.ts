@@ -236,8 +236,8 @@ describe('StonePosDriver nativo', () => {
   // P0-75-03: o que a ponte guardou continua visível até alguém confirmar.
   it('lista e confirma (ack) os resultados guardados pela ponte, sem apagar sozinho', async () => {
     const acked: string[] = [];
-    g.window = { StoneBridge: { unresolved: () => JSON.stringify([{ id: 'u-1', state: 'unmatched', code: '0', amount: '100' }]), ack: (id: string, rev: string) => { acked.push(`${id}@${rev}`); return true; } } };
-    expect(listStoneUnresolved()).toEqual([{ id: 'u-1', state: 'unmatched', code: '0', amount: '100' }]);
+    g.window = { StoneBridge: { unresolved: () => JSON.stringify([{ id: 'u-1', state: 'unmatched', rev: 1, code: '0', amount: '100' }]), ack: (id: string, rev: string) => { acked.push(`${id}@${rev}`); return true; } } };
+    expect(listStoneUnresolved()).toEqual([{ id: 'u-1', state: 'unmatched', rev: 1, code: '0', amount: '100' }]);
     expect(listStoneUnresolved()).toHaveLength(1);
     expect(acked).toEqual([]);
     expect(ackStoneUnresolved('u-1', 3)).toBe(true);
@@ -265,7 +265,7 @@ describe('StonePosDriver nativo', () => {
     const items = [
       { id: 'q1', state: 'result', request_id: 'q1', order_ref: 'ord-1', idempotency_key: 'K1', transaction_type: 'credit', amount_cents: 15000, terminal_serial: 'S1', rev: 4, atk: 'ATK1', nsu: '77', authorization_code: 'AB12', amount: '15100', item_ids: ['i1', 'i2'] },
       { id: 'q2', state: 'lost', request_id: 'q2', order_ref: 'ord-2', idempotency_key: 'K2', transaction_type: 'pix', amount_cents: 500, rev: 2 },
-      { id: 'u-9', state: 'unmatched', code: '0', amount: '100' },
+      { id: 'u-9', state: 'unmatched', rev: 1, code: '0', amount: '100' },
     ];
     g.window = { StoneBridge: { unresolved: () => JSON.stringify(items), ack: (id: string, rev: string) => { acked.push(`${id}@${rev}`); return true; } } };
     const holds: Array<Record<string, unknown>> = [];

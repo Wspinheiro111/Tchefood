@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ReceiptText } from 'lucide-react';
 import { Btn, Sheet, toast } from './ui';
 import { PinPad } from './PinPad';
 import { MIN_REASON_LENGTH, RECEIPT_CARD_BRANDS, useTcheStore, type PaymentOutcome } from '../store/useTcheStore';
 import { PointReviewSheet } from './PointReviewSheet';
-import { getReviewHoldByKey, reviewHoldKey, setReviewHold, type ReviewHold } from '../lib/payments/reviewHolds';
+import { clearReviewHold, getReviewHoldByKey, reviewHoldKey, setReviewHold, type ReviewHold } from '../lib/payments/reviewHolds';
+import { stoneExaminedOf, stoneRefusalMessage, type StoneExamined } from '../lib/payments/drivers';
 import { checkHoldClaim, CLAIM_RELEASED_DURING_CHARGE, finishReclaim, reclaimForHold, startPaymentClaim, type ClaimHandle } from '../lib/payments/claimFlow';
 import { localClaim } from '../lib/payments/claimLedger';
 import { uuid } from '../lib/ids';
@@ -73,9 +74,13 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  // Versão da pendência Stone que esta tela mostra: capturada quando a conferência começa (a tela abre ou a trava muda,
+  // e aí o formulário recomeça). A autorização do gerente vale só para ela.
+  const examined = useRef<StoneExamined | null>(stoneExaminedOf(hold));
 
   useEffect(() => {
     if (!open) return;
+    examined.current = stoneExaminedOf(hold);
     setNsu('');
     setAuthCode('');
     setBrand(null);
@@ -102,6 +107,14 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
     if (!proof.ok) return setError(proof.error);
     if (!method || !acquirer) return setError('Informe a forma de pagamento e a maquininha do comprovante.');
     if (!reasonOk) return setError(`Informe o motivo (mínimo ${MIN_REASON_LENGTH} caracteres).`);
+    // Stone nativa: antes de qualquer passo no servidor, a trava tem de poder sair para a versão que o gerente está vendo.
+    // Recusou (o livro mudou, a ponte não responde): nada é reservado nem registrado, e a tela passa a mostrar a versão atual.
+    const holdKey = reviewHoldKey(hold);
+    if (!clearReviewHold(hold.order_id, holdKey, { authorized: true, examined: examined.current, dryRun: true })) {
+      const now = getReviewHoldByKey(holdKey);
+      if (now && now !== hold) onHoldChanged?.(now);
+      return refuse(stoneRefusalMessage());
+    }
     // Aparelho ligado à nuvem: antes de registrar, a reserva desta cobrança ainda está no servidor?
     let registerKey: string | undefined;
     let freshClaim: ClaimHandle | null = null;
@@ -164,7 +177,7 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
       }
     }
     const res = useTcheStore.getState().confirmReviewedCharge(
-      { orderId: hold.order_id, nsu, authorization_code: authCode, card_brand: method === 'PIX' ? null : brand, method, acquirer, holdKey: reviewHoldKey(hold), ...(registerKey ? { registerKey } : {}) },
+      { orderId: hold.order_id, nsu, authorization_code: authCode, card_brand: method === 'PIX' ? null : brand, method, acquirer, holdKey: reviewHoldKey(hold), examined: examined.current, ...(registerKey ? { registerKey } : {}) },
       { managerPin: pinValue, reason },
     );
     if (!res.ok) {
@@ -176,6 +189,7 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
     else if (registerKey) finishReclaim(hold.idempotency_key, registerKey);
     toast.success(`✅ ${formatBRL(res.data.payment.amount)} registrado pelo comprovante · NSU ${res.data.payment.nsu}`);
     toast.alert('🔔 Registrado em audit_logs e alerta enviado ao WhatsApp do proprietário.');
+    if (res.data.reviewHoldKept) toast.alert(`Pagamento registrado, mas a trava continua: ${stoneRefusalMessage()}`);
     onSuccess(res.data);
     onClose();
   };

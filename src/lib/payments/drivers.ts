@@ -25,6 +25,17 @@ import {
 import { UniversalEscPosBuilder } from '../../services/printer/escposBuilder';
 import { MercadoPagoPointDriver } from './mercadoPagoPointDriver';
 import { onBeforeReviewHoldCleared, reviewHoldsUnsaved, setReviewHold, type ReviewHold } from './reviewHolds';
+import {
+  decideStoneHoldRelease,
+  isStoneLedgerList,
+  STONE_RESOLUTION_MARK,
+  stoneItemNeedsManager,
+  stoneResolutionMark,
+  stoneVersionOf,
+  type StoneLedgerRead,
+  type StoneReleaseReason,
+  type StoneVersion,
+} from './stoneHoldRelease';
 
 type ReviewHoldInput = Omit<ReviewHold, 'created_at'>;
 
@@ -382,22 +393,14 @@ export type StoneUnresolvedRead =
   | { status: 'ok'; items: StoneUnresolvedItem[] }
   | { status: 'error'; items: [] };
 
-function isUnresolvedShape(v: unknown): boolean {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
-  const i = v as Record<string, unknown>;
-  const text = (x: unknown) => typeof x === 'string' && x.length > 0;
-  if (!text(i.id) || !text(i.state)) return false;
-  if (i.idempotency_key !== undefined && i.idempotency_key !== null && !text(i.idempotency_key)) return false;
-  return i.rev === undefined || typeof i.rev === 'number' || typeof i.rev === 'string';
-}
-
 export function readStoneUnresolved(): StoneUnresolvedRead {
   const bridge = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
   if (!bridge?.unresolved) return { status: 'no_bridge', items: [] };
   try {
     const parsed = JSON.parse(bridge.unresolved()) as unknown;
-    // Lista só vale com cada registro bem formado (id, estado e, quando há dono, a chave): lista malformada = livro ilegível (P1-75-37).
-    return Array.isArray(parsed) && parsed.every(isUnresolvedShape) ? { status: 'ok', items: parsed as StoneUnresolvedItem[] } : { status: 'error', items: [] };
+    // A lista só vale inteira: cada registro bem formado como a ponte escreve (estado conhecido, revisão inteira, chave
+    // financeira quando há dono) e sem identificador repetido. Qualquer outra coisa = livro ilegível (P1-75-37).
+    return isStoneLedgerList(parsed) ? { status: 'ok', items: parsed as unknown as StoneUnresolvedItem[] } : { status: 'error', items: [] };
   } catch {
     return { status: 'error', items: [] };
   }
@@ -418,90 +421,92 @@ export function ackStoneUnresolved(id: string, rev: string | number): boolean {
   return bridge?.ack?.(id, String(rev)) === true;
 }
 
-/**
- * Retornos conflitantes que passaram do limite do livro: o ack comum é recusado para sempre. Quando o gerente libera a
- * trava (PIN e conferência com a adquirente feitos pela tela que a libera), a ponte encerra a pendência por uma resolução
- * excepcional com nota, SEM apagar o histórico (P1-75-27). Sem isso a recuperação reapresentaria a trava depois de liberada.
- */
-export type StoneResolution = 'resolved' | 'gone' | 'refused';
-export interface StoneExamined { ledger_id: string; ledger_rev: string }
+/** Versão do livro que a trava mostra agora: a conferência do gerente a captura quando COMEÇA e a carrega até o fim. */
+export type StoneExamined = StoneVersion;
+export const stoneExaminedOf = stoneVersionOf;
 
-/** A versão do livro que a trava mostra agora (a conferência do gerente a captura quando COMEÇA e a carrega até o fim). */
-export function stoneExaminedOf(hold: { evidence?: Record<string, string> | null }): StoneExamined | null {
-  const id = hold.evidence?.ledger_id ?? '';
-  const rev = hold.evidence?.ledger_rev ?? '';
-  return id && rev ? { ledger_id: id, ledger_rev: rev } : null;
+/** A trava não saiu porque a política da Stone recusou (texto para as telas). */
+export const STONE_HOLD_KEPT = 'A pendência da Stone mudou ou não foi confirmada na maquininha: confira a versão atual antes de liberar.';
+
+const STONE_REFUSAL_TEXT: Partial<Record<StoneReleaseReason, string>> = {
+  no_bridge: 'Esta pendência é da maquininha Stone: só dá para liberar no aplicativo aberto na própria maquininha.',
+  ledger_unreadable: 'Não foi possível ler as pendências da maquininha Stone agora. A trava continua: tente de novo.',
+  identity_mismatch: 'A pendência da maquininha Stone não confere com esta trava (identificador ou chave do pagamento). A trava continua: chame o suporte.',
+  manager_required: 'Esta pendência da Stone perdeu parte dos retornos da maquininha: só o gerente libera, com o PIN, depois de conferir no extrato.',
+  cannot_resolve: 'Este aplicativo não consegue encerrar esta pendência na maquininha Stone. A trava continua: atualize o aplicativo.',
+  resolution_unconfirmed: 'A maquininha Stone não confirma que esta pendência foi encerrada. A trava continua: chame o suporte.',
+};
+let lastStoneRefusal: StoneReleaseReason | null = null;
+/** Por que a última saída de trava Stone foi recusada (para a tela dizer o que fazer). */
+export function stoneRefusalMessage(): string {
+  return (lastStoneRefusal && STONE_REFUSAL_TEXT[lastStoneRefusal]) || STONE_HOLD_KEPT;
 }
 
 /**
- * Regra única: nenhuma autorização encerra pendência cuja evidência mudou depois da conferência. A resolução vale só para
- * a versão `examined` (a que o gerente conferiu, não a trava atualizada pela recuperação nem a versão atual do livro).
- * Ponte ausente, livro ilegível, exceção ou recusa da ponte NUNCA são "pode sair": a trava fica (P0-75-34, P1-75-36).
- * `gone`: o livro foi lido e a pendência já não existe (nada mais a proteger).
- */
-export function stoneResolutionOutcome(hold: { idempotency_key?: string | null; code?: string; order_id: string }, examined: StoneExamined | null | undefined): StoneResolution {
-  const key = hold.idempotency_key ?? '';
-  const bridge = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
-  if (!key || !bridge?.resolve) return 'refused';
-  const read = readStoneUnresolved();
-  if (read.status !== 'ok') return 'refused';
-  const item = read.items.find((i) => i.idempotency_key === key && stoneNeedsManager(i));
-  if (!item) return 'gone';
-  if (!examined || item.id !== examined.ledger_id || String(item.rev ?? '') !== examined.ledger_rev) return 'refused';
-  try {
-    const ok = bridge.resolve(item.id, examined.ledger_rev, `Gerente liberou a trava ${hold.code ?? ''} da comanda ${hold.order_id} depois de conferir com a adquirente`) === true;
-    return ok ? 'resolved' : 'refused';
-  } catch {
-    return 'refused';
-  }
-}
-
-/** Evidência que o livro não guardou por inteiro (retornos passaram do limite ou impressões saturadas): só o gerente encerra. */
-function stoneNeedsManager(i: Partial<StoneUnresolvedItem>): boolean {
-  return Number(i.conflicts_dropped ?? 0) > 0 || i.fingerprints_saturated === true || i.fingerprints_saturated === 'true';
-}
-
-function sameVersion(a: StoneExamined | null | undefined, b: StoneExamined | null | undefined): boolean {
-  return !!a && !!b && a.ledger_id === b.ledger_id && a.ledger_rev === b.ledger_rev;
-}
-
-/**
- * Duas regras separadas (auditoria #75 r9):
- *  1. TODA trava Stone com versão do livro respeita a versão que o gerente conferiu: autorizada, a trava precisa mostrar
- *     exatamente a versão examinada e o livro lido não pode estar em outra. Conflito comum ou excepcional, tanto faz.
- *  2. Só a pendência excepcional (retornos descartados ou impressões saturadas) exige a resolução nativa, e sem a
- *     autorização do gerente a trava excepcional NÃO sai (a liberação genérica não encerra pendência financeira).
- * Livro ilegível, ponte ausente ou recusa nunca são "pode sair".
+ * Guarda de saída de TODA trava Stone: cumpre a decisão da política única (stoneHoldRelease.ts). Aqui ficam só os
+ * efeitos: ler a ponte, atualizar a evidência da trava recusada e, na pendência excepcional, gravar o pedido de
+ * resolução na trava ANTES de chamar a ponte (a resolução vale só para a versão conferida; o histórico do livro fica).
+ * `dryRun`: só responde se a trava sairia; não resolve nada na ponte.
  */
 onBeforeReviewHoldCleared((h, opts) => {
   if (h.acquirer !== 'STONE') return true;
-  const version = stoneExaminedOf(h);
-  const flagged = Number(h.evidence?.conflitos_descartados ?? 0) > 0 || h.evidence?.impressoes_saturadas === 'true';
+  let bridge: StoneBridge | undefined;
   let read: StoneUnresolvedRead = { status: 'no_bridge', items: [] };
   try {
+    bridge = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
     read = readStoneUnresolved();
   } catch {
-    // Sem janela/ponte (ambiente sem WebView): nada nativo a proteger, salvo se a própria trava já diz que há.
+    // Sem janela (ambiente sem WebView): não há ponte. A política decide o que isso significa para esta trava.
   }
-  const current = read.status === 'ok' ? read.items.find((i) => i.idempotency_key === h.idempotency_key) : undefined;
-  const refuse = () => {
-    // Recusada: a trava NÃO sai. Se o livro mudou, a evidência da trava passa a mostrar a versão nova para outra conferência.
-    if (current) setReviewHold({ ...h, evidence: { ...(h.evidence ?? {}), ...stoneEvidence(current) } });
+  const decision = decideStoneHoldRelease({
+    hold: h,
+    authorized: opts.authorized === true,
+    examined: opts.examined ?? null,
+    read: read as StoneLedgerRead,
+    canResolve: typeof bridge?.resolve === 'function',
+    known: () => {
+      try {
+        return bridge?.known ? bridge.known(h.evidence?.ledger_id ?? '', h.idempotency_key ?? '') === true : null;
+      } catch {
+        return null;
+      }
+    },
+  });
+  lastStoneRefusal = decision.verdict === 'refuse' ? decision.reason : null;
+  if (decision.verdict === 'allow') return true;
+  if (decision.verdict === 'refuse') {
+    // A trava NÃO sai. Se o livro mudou, a evidência passa a mostrar a versão nova para outra conferência.
+    if (decision.current) setReviewHold({ ...h, evidence: { ...(h.evidence ?? {}), ...stoneEvidence(decision.current as Partial<StoneUnresolvedItem>) } });
+    return false;
+  }
+  if (opts.dryRun) return true;
+  const kept = (reason: StoneReleaseReason) => {
+    lastStoneRefusal = reason;
     return false;
   };
-  // Regra 1: versão conferida x versão da trava x versão do livro.
-  if (version && (opts.authorized || opts.examined)) {
-    if (!sameVersion(opts.examined, version)) return refuse();
-    // Livro ilegível (ou lista malformada): não se sabe se a versão conferida ainda é a atual.
-    if (opts.authorized && read.status === 'error') return refuse();
-    if (current && !sameVersion(opts.examined, { ledger_id: current.id, ledger_rev: String(current.rev ?? '') })) return refuse();
+  // Pedido de resolução gravado na trava (no aparelho, não só na memória) antes de a ponte resolver.
+  setReviewHold({ ...h, evidence: { ...(h.evidence ?? {}), [STONE_RESOLUTION_MARK]: stoneResolutionMark({ ledger_id: decision.id, ledger_rev: decision.rev }) } });
+  if (reviewHoldsUnsaved()) return kept('resolution_unconfirmed');
+  let resolved: boolean;
+  try {
+    resolved = bridge?.resolve?.(decision.id, decision.rev, `Gerente liberou a trava ${h.code ?? ''} da comanda ${h.order_id} depois de conferir com a adquirente`) === true;
+  } catch {
+    // Desfecho desconhecido: o pedido fica marcado; a próxima tentativa lê o livro e decide.
+    return kept('resolution_unconfirmed');
   }
-  // Regra 2: pendência excepcional.
-  const exceptional = flagged || (current !== undefined && stoneNeedsManager(current));
-  if (!exceptional) return true;
-  if (!opts.authorized) return false;
-  return stoneResolutionOutcome(h, opts.examined) !== 'refused' || refuse();
+  // A ponte disse NÃO (versão mudou, registro não achado): nada foi resolvido, então o pedido não fica marcado.
+  if (!resolved) {
+    setReviewHold({ ...h, evidence: withoutMark(h.evidence) });
+    return kept('hold_outdated');
+  }
+  return true;
 });
+
+function withoutMark(evidence: Record<string, string> | null | undefined): Record<string, string> {
+  const { [STONE_RESOLUTION_MARK]: _mark, ...rest } = evidence ?? {};
+  void _mark;
+  return rest;
+}
 
 /**
  * A cobrança `requestId` teve o desfecho gravado no app: a ponte pode tirá-la da lista de pendências. Só com a versão
@@ -630,7 +635,7 @@ export interface StoneRecoveryDeps {
  * conflito, sem resultado ou ambíguo nunca confere: vira trava de conferência.
  */
 export function stonePaymentMatches(item: StoneUnresolvedItem, p: StonePaymentView): boolean {
-  if (item.state !== 'result' || (item.conflicts ?? []).length > 0 || stoneNeedsManager(item)) return false;
+  if (item.state !== 'result' || (item.conflicts ?? []).length > 0 || stoneItemNeedsManager(item)) return false;
   // Identidade da operação original: a mesma comanda, a mesma adquirente e a mesma maquininha (P1-75-25).
   if (p.order_id !== undefined && item.order_ref && p.order_id !== item.order_ref) return false;
   if (p.acquirer !== undefined && p.acquirer !== 'STONE') return false;

@@ -24,7 +24,7 @@ vi.mock('../lib/payments/claimFlow', async (orig) => {
 
 import { useTcheStore, type PickupLine } from '../store/useTcheStore';
 import { chargePickupOrder } from '../lib/pickupCharge';
-import { clearReviewHold, getReviewHold } from '../lib/payments/reviewHolds';
+import { purgeReviewHolds, getReviewHold } from '../lib/payments/reviewHolds';
 import { recoverStoneUnresolved } from '../lib/payments/drivers';
 
 // P0-75-31 / P2-75-09: a venda de retirada (senha) com a Stone não libera a cobrança quando o ack é recusado por conflito.
@@ -36,12 +36,13 @@ function bridge(kind: 'approved' | 'declined', ackOk: boolean, ledger?: () => un
   const acks: string[] = [];
   let rid = '';
   let amountCents = 0;
+  let idem = '';
   g.window = {
     StoneBridge: {
       known: () => false,
       pay: (json: string) => {
-        const p = JSON.parse(json) as { request_id: string; amount_cents: number };
-        rid = p.request_id; amountCents = p.amount_cents;
+        const p = JSON.parse(json) as { request_id: string; amount_cents: number; idempotency_key: string };
+        rid = p.request_id; amountCents = p.amount_cents; idem = p.idempotency_key;
         setTimeout(() => {
           const ok = { request_id: rid, order_matched: 'true', rev: 1, code: '0', success: 'true', amount: String(amountCents), atk: '9', nsu: '123456', authorization_code: '187607', brand: 'VISA', type: 'credit', installment_count: '1', terminal_serial: 'S1' };
           const no = { request_id: rid, order_matched: 'true', rev: 1, success: 'false', reason: '1016', response_code: '-6', code: '-6' };
@@ -49,7 +50,7 @@ function bridge(kind: 'approved' | 'declined', ackOk: boolean, ledger?: () => un
         }, 0);
       },
       ack: (id: string, rev: string) => { acks.push(`${id}@${rev}`); return ackOk; },
-      unresolved: () => ledger ? JSON.stringify(ledger()) : JSON.stringify(ackOk ? [] : [{ id: rid, request_id: rid, state: 'conflict', rev: 2, conflicts: [{ atk: 'OUTRO', amount: '1' }] }]),
+      unresolved: () => ledger ? JSON.stringify(ledger()) : JSON.stringify(ackOk ? [] : [{ id: rid, request_id: rid, idempotency_key: idem, state: 'conflict', rev: 2, conflicts: [{ atk: 'OUTRO', amount: '1' }] }]),
     },
   };
   return acks;
@@ -82,7 +83,7 @@ describe('retirada: ack da Stone recusado', () => {
     const hold = getReviewHold(o.id);
     expect(hold?.code).toBe('STONE_RESULT_CHANGED');
     expect(hold?.evidence).toMatchObject({ conflito1_atk: 'OUTRO' });
-    clearReviewHold(o.id);
+    purgeReviewHolds(o.id);
   });
 
   it('recusada, mas a ponte recusa o ack por retorno conflitante: NÃO libera, trava a conta', async () => {
@@ -92,7 +93,7 @@ describe('retirada: ack da Stone recusado', () => {
     expect(r.status).toBe('MANUAL_REVIEW');
     expect(claimCalls.noCharge).toBe(0); // a reserva da cobrança não foi liberada
     expect(getReviewHold(o.id)?.code).toBe('STONE_RESULT_CHANGED');
-    clearReviewHold(o.id);
+    purgeReviewHolds(o.id);
   });
 
   it('recusada e ack aceito: recusa normal, sem trava', async () => {
@@ -111,7 +112,7 @@ describe('retirada: ack da Stone recusado', () => {
     expect(r.status).toBe('MANUAL_REVIEW');
     expect(claimCalls.noCharge).toBe(0); // a reserva da cobrança não foi liberada
     expect(getReviewHold(o.id)?.code).toBe('STONE_RESULT_CHANGED');
-    clearReviewHold(o.id);
+    purgeReviewHolds(o.id);
   });
 
   it('ack recusado e a ponte sumiu: NÃO libera, trava a conta', async () => {
@@ -122,7 +123,7 @@ describe('retirada: ack da Stone recusado', () => {
     expect(r.status).toBe('MANUAL_REVIEW');
     expect(claimCalls.noCharge).toBe(0); // a reserva da cobrança não foi liberada
     expect(getReviewHold(o.id)?.evidence).toMatchObject({ ledger_read: 'no_bridge' });
-    clearReviewHold(o.id);
+    purgeReviewHolds(o.id);
   });
 
   it('desfecho que não ficou gravado no aparelho: recusa NÃO libera a reserva', async () => {
@@ -133,7 +134,7 @@ describe('retirada: ack da Stone recusado', () => {
     expect(r.status).toBe('MANUAL_REVIEW');
     expect(claimCalls.noCharge).toBe(0); // a reserva da cobrança não foi liberada
     expect(getReviewHold(o.id)?.code).toBe('STONE_RESULT_CHANGED');
-    clearReviewHold(o.id);
+    purgeReviewHolds(o.id);
   });
 
   it('a recuperação periódica não disputa a cobrança que a tela está finalizando', async () => {
@@ -158,7 +159,7 @@ describe('retirada: ack da Stone recusado', () => {
     expect(rev2Acked).toBe(1);
     expect(holds).toHaveLength(0); // a recuperação não criou trava nem deu ack enquanto a tela finalizava
     expect(r.status).toBe('MANUAL_REVIEW'); // e a tela, com o ack recusado, também não liberou
-    clearReviewHold(o.id);
+    purgeReviewHolds(o.id);
   });
 });
 

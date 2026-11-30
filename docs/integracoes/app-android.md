@@ -57,6 +57,21 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
   mesma chave: só o ack, sem trava nova; trava já existente da chave é preservada e recebe a evidência. Se a leitura
   de `unresolved()` falhar, o operador é avisado (não se confunde com "sem pendências"). Retorno sem comanda (sem
   `order_id` válido) não tem onde virar trava: o operador é avisado e o item continua em `unresolved()`.
+- Saída da trava de conferência da Stone: uma política só (`src/lib/payments/stoneHoldRelease.ts`, função pura
+  `decideStoneHoldRelease`), cumprida pela guarda de `clearReviewHold` em TODA chamada (telas, loja, com ou sem opções).
+  Quatro perguntas, nesta ordem: (1) disponibilidade: trava com evidência do livro nativo (ou com registro dela no livro
+  lido) só sai com o livro lido agora; ponte ausente ou leitura inválida (registro sem identificador, sem revisão inteira
+  >= 1, sem chave fora de `unmatched`, identificador repetido) = a trava fica. Trava Stone sem nada nativo (Stone Connect
+  pela nuvem, demonstração) não depende da ponte. (2) identidade: o registro tem de ser o mesmo pelo identificador E pela
+  chave do pagamento. (3) revisão: a trava tem de mostrar a versão atual do livro, e a versão que o gerente conferiu
+  (capturada quando a conferência começou) tem de ser essa. Recusou por versão: a trava passa a mostrar a nova.
+  (4) autorização: pendência excepcional (retornos descartados ou impressões saturadas) só sai com o PIN do gerente e
+  com `resolve(id, rev, nota)` da versão conferida; o pedido fica gravado na trava (`resolucao_pedida = id@rev`) antes de
+  a ponte ser chamada. Excepcional que sumiu do livro só sai com esse pedido gravado para a versão conferida e com
+  `known()` verdadeiro; sem isso a trava fica e é caso de suporte. Quem ainda vai gravar algo (registro pelo
+  comprovante, estorno confirmado) prepara a saída antes (`prepareOnly`: a resolução nativa acontece antes do
+  pagamento) e as telas perguntam (`dryRun`) antes de liberar reserva no servidor. Aparelho sem reserva no servidor:
+  a pendência excepcional pede o PIN do gerente no próprio botão "Conferi no extrato: não foi cobrado".
 - Serial: só vale o serial que a ponte leu do aparelho. Se o firmware não deixar ler, toda aprovação vai para revisão
   manual (`APPROVED_WITHOUT_TERMINAL`): o serial do cadastro não prova qual maquininha cobrou.
 - Sem retorno em 5 minutos a tela vira revisão manual (`STONE_RESULT_TIMEOUT`); o retorno tardio é aceito pela ponte e

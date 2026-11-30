@@ -289,6 +289,14 @@ export function setReviewHold(hold: Omit<ReviewHold, 'created_at'> & { created_a
 export interface ClearOptions {
   authorized?: boolean;
   examined?: { ledger_id: string; ledger_rev: string } | null;
+  /** Só pergunta às guardas se a trava sairia: nada é removido e nenhuma guarda executa efeito definitivo. */
+  dryRun?: boolean;
+  /**
+   * Prepara a saída sem remover: as guardas rodam por inteiro (inclusive o efeito definitivo, como a resolução nativa
+   * da Stone), mas a trava fica. Para quem ainda vai gravar algo (o pagamento, o registro do estorno) antes de a trava
+   * sair: o passo que pode falhar acontece ANTES, e a saída de verdade vem depois, com as mesmas opções.
+   */
+  prepareOnly?: boolean;
 }
 
 const clearGuards = new Set<(h: ReviewHold, opts: ClearOptions) => boolean>();
@@ -298,6 +306,23 @@ const clearGuards = new Set<(h: ReviewHold, opts: ClearOptions) => boolean>();
  */
 export function onBeforeReviewHoldCleared(fn: (h: ReviewHold, opts: ClearOptions) => boolean): void {
   clearGuards.add(fn);
+}
+
+/**
+ * Limpeza ADMINISTRATIVA do armazenamento local (testes e reinício da demonstração): apaga as travas da comanda sem
+ * perguntar às guardas. NÃO é liberação financeira e nenhuma tela chama isto; liberar é sempre clearReviewHold.
+ */
+export function purgeReviewHolds(orderId: string): void {
+  load();
+  const removed: Array<[string, null]> = [];
+  for (const [k, h] of [...memory.entries()]) {
+    if (h.order_id !== orderId) continue;
+    memory.delete(k);
+    removed.push([k, null]);
+  }
+  if (removed.length === 0) return;
+  persist(removed);
+  notify(orderId);
 }
 
 /**
@@ -326,12 +351,11 @@ export function clearReviewHold(orderId: string, key?: string, opts: ClearOption
       if (!ok) return false;
     }
   }
+  if (opts.dryRun || opts.prepareOnly) return true;
+  // Pela chave, não pelo objeto: uma guarda pode ter regravado a trava (evidência nova) antes de aprovar a saída.
   for (const h of cleared) {
-    const k = [...memory.entries()].find(([, v]) => v === h)?.[0];
-    if (k !== undefined) {
-      memory.delete(k);
-      removed.push([k, null]);
-    }
+    const k = reviewHoldKey(h);
+    if (memory.delete(k)) removed.push([k, null]);
   }
   persist(removed);
   notify(orderId);

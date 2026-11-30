@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { setReviewHold, clearReviewHold, getReviewHold } from '../lib/payments/reviewHolds';
+import { setReviewHold, clearReviewHold, getReviewHold, purgeReviewHolds } from '../lib/payments/reviewHolds';
 import { acknowledgeStoneChargeChecked, stonePaymentMatches, StonePosDriver, stoneEvidence, type ChargeRequest, type StoneUnresolvedItem } from '../lib/payments/drivers';
 import type { StoneDeepLinkRaw } from '../lib/payments/terminalGuard';
 
@@ -37,7 +37,7 @@ describe('P0-75-31: ack recusado por retorno conflitante não libera a cobrança
   it('a ponte recusa o ack porque chegou outro retorno: refused, com a evidência dos dois retornos', async () => {
     const c = await charged();
     c.setAck(() => false);
-    c.setLedger([{ id: c.id, request_id: c.id, state: 'conflict', rev: 2, atk: '1', conflicts: [{ atk: '9', amount: '200' }] }]);
+    c.setLedger([{ id: c.id, request_id: c.id, idempotency_key: 'k', state: 'conflict', rev: 2, atk: '1', conflicts: [{ atk: '9', amount: '200' }] }]);
     const r = await acknowledgeStoneChargeChecked(c.id, async () => true);
     expect(r.outcome).toBe('refused');
     expect(r.evidence).toMatchObject({ atk: '1', conflito1_atk: '9', conflito1_amount: '200', ledger_state: 'conflict' });
@@ -46,7 +46,7 @@ describe('P0-75-31: ack recusado por retorno conflitante não libera a cobrança
   it('versão nova no livro (rev mudou) também é recusa', async () => {
     const c = await charged();
     c.setAck(() => false);
-    c.setLedger([{ id: c.id, request_id: c.id, state: 'result', rev: 5 }]);
+    c.setLedger([{ id: c.id, request_id: c.id, idempotency_key: 'k', state: 'result', rev: 5 }]);
     expect((await acknowledgeStoneChargeChecked(c.id, async () => true)).outcome).toBe('refused');
   });
 
@@ -59,7 +59,7 @@ describe('P0-75-31: ack recusado por retorno conflitante não libera a cobrança
 
   it('desfecho ainda não gravado no aparelho: not_durable (a recuperação confere depois)', async () => {
     const c = await charged();
-    c.setLedger([{ id: c.id, request_id: c.id, state: 'result', rev: 1 }]);
+    c.setLedger([{ id: c.id, request_id: c.id, idempotency_key: 'k', state: 'result', rev: 1 }]);
     expect((await acknowledgeStoneChargeChecked(c.id, async () => false)).outcome).toBe('not_durable');
   });
 
@@ -116,7 +116,7 @@ describe('P0-75-34 / P1-75-36 / P2-75-09: nenhuma autorização encerra pendênc
     g.window = { StoneBridge: { unresolved: () => JSON.stringify(items ? items() : [item(rev())]), resolve: (id: string, r: string, note: string) => { calls.push(`${id}@${r}:${note}`); return resolve(id, r); } } };
     return calls;
   }
-  afterEach(() => clearReviewHold('o-d'));
+  afterEach(() => purgeReviewHolds('o-d'));
 
   it('a evidência da trava guarda o identificador e a versão do livro', () => {
     expect(evidenceAt(4)).toMatchObject({ ledger_id: 'r9', ledger_rev: '4', conflitos_descartados: '3' });
@@ -180,10 +180,14 @@ describe('P0-75-34 / P1-75-36 / P2-75-09: nenhuma autorização encerra pendênc
     expect(getReviewHold('o-d')?.code).toBe('STONE_RECOVERED_CONFLICT');
   });
 
-  it('pendência que já não existe no livro lido: a trava sai (nada mais a proteger)', () => {
-    bridge(() => 4, () => true, () => []);
+  // Rodada 11 (P1-75-37): ausência do livro NÃO confirma a resolução de uma pendência excepcional. A confirmação
+  // explícita (pedido marcado para a versão + known()) está em stoneHoldRelease.test.ts.
+  it('pendência excepcional que já não existe no livro lido, sem confirmação da resolução: a trava fica', () => {
+    const calls = bridge(() => 4, () => true, () => []);
     setReviewHold({ ...holdBase, evidence: evidenceAt(4) });
-    expect(clearReviewHold('o-d', 'KD', { authorized: true, examined: ex(4) })).toBe(true);
+    expect(clearReviewHold('o-d', 'KD', { authorized: true, examined: ex(4) })).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(getReviewHold('o-d')).not.toBeNull();
   });
 
   it('liberação genérica, sem autorização do gerente: a trava EXCEPCIONAL continua e nada é resolvido (P1-75-36)', () => {

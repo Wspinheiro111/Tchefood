@@ -94,7 +94,7 @@ import type { ServerOrderSnapshot } from '../lib/payments/pointPaymentsServer';
 import { checkReceiptProof } from '../lib/payments/terminalGuard';
 import { isTf012Rejection, reservationExceeds, TOTAL_BELOW_PAID } from '../lib/payments/pointReservation';
 import { localClaim } from '../lib/payments/claimLedger';
-import { ACQUIRER_CNPJ } from '../lib/payments/drivers';
+import { ACQUIRER_CNPJ, stoneRefusalMessage, type StoneExamined } from '../lib/payments/drivers';
 import { MP_TERMINAL_ID, PAIRING_TEXT, pairingState, type PointListing } from '../lib/payments/pointTerminals';
 import { buildAccessKey } from '../lib/nfce';
 import { NFCE_ORDER_STATUS, missingPrintData, nextNfceRecord, nfceEligible, ordersWithPendingEvents, type NfceEmitOutcome } from '../lib/sync/nfceEmission';
@@ -229,6 +229,8 @@ export interface PaymentOutcome {
   payment: Payment;
   order: Order;
   closed: boolean;
+  /** Só em confirmReviewedCharge: o pagamento foi registrado, mas a trava de conferência NÃO saiu (a tela avisa). */
+  reviewHoldKept?: boolean;
 }
 
 /**
@@ -254,6 +256,8 @@ export interface ReviewedChargeInput {
   holdKey?: string;
   /** Chave do pagamento quando a reserva foi trocada para a adquirente real (tchefood_reclaim_payment). */
   registerKey?: string;
+  /** Stone nativa: a versão da pendência que o gerente conferiu, capturada quando a conferência começou. */
+  examined?: StoneExamined | null;
 }
 
 /** Linha da venda de balcão (Ficha Rápida): unidades inteiras, uma ficha por unidade. */
@@ -583,7 +587,7 @@ interface Actions {
    * com o id do audit_log que o servidor gravou (tchefood_authorize_claim_refunded, via claimFlow.confirmClaimRefunded);
    * o registro daqui fica só neste aparelho (não sobe pela fila) e aponta para esse id.
    */
-  resolveRefundedClaimHold: (orderId: UUID, auth: ManagerAuthInput, holdKey?: string, server?: RefundedServerProof) => ActionResult<AuditLog>;
+  resolveRefundedClaimHold: (orderId: UUID, auth: ManagerAuthInput, holdKey?: string, server?: RefundedServerProof, examined?: StoneExamined | null) => ActionResult<AuditLog>;
   /**
    * Confere só o PIN de gerente e o motivo, sem registrar a ação (antes de um passo no servidor). PIN errado conta
    * para o bloqueio e fica no audit_log como as outras tentativas.
@@ -2922,6 +2926,12 @@ export const useTcheStore = create<TcheState>()(
           if (!authRes.ok) return authRes;
           const manager = authRes.data;
 
+          // A trava tem de poder sair ANTES de o pagamento ser registrado. Na pendência excepcional da Stone a resolução
+          // nativa (o passo que pode falhar) acontece aqui, para a versão que o gerente conferiu; a trava continua até o
+          // pagamento estar gravado. Recusou: nada é registrado.
+          const release = { authorized: true, examined: input.examined ?? null };
+          if (!clearReviewHold(order.id, reviewHoldKey(hold), { ...release, prepareOnly: true })) return fail(stoneRefusalMessage());
+
           // A maquininha cobrou de verdade (o comprovante tem NSU e autorização): o pagamento é
           // registrado mesmo com a conta segurada por um recusado (chargeBlock), como a resposta da
           // cobrança em andamento (fromLockedCharge). Ele entra na fila atrás do recusado e sobe
@@ -2977,13 +2987,15 @@ export const useTcheStore = create<TcheState>()(
           // Sobe por tchefood_authorize_manager, depois do pagamento: o servidor confere o
           // PIN e que o pagamento com este NSU já está na conta.
           set((s) => ({ auditLogs: [log, ...s.auditLogs], outbox: [...s.outbox, managerAuthEvent(log, auth.managerPin)] }));
-          clearReviewHold(order.id, reviewHoldKey(hold));
-          return pay;
+          // Mesmas opções da preparação. Se ainda assim a trava não sair (o livro mudou neste instante), o pagamento já
+          // está registrado e a tela avisa: a trava fica para nova conferência.
+          const released = clearReviewHold(order.id, reviewHoldKey(hold), release);
+          return released ? pay : { ok: true, data: { ...pay.data, reviewHoldKept: true } };
         },
 
         verifyManagerPin: (auth, context) => authorizeManager(auth, context),
 
-        resolveRefundedClaimHold: (orderId, auth, holdKey, server) => {
+        resolveRefundedClaimHold: (orderId, auth, holdKey, server, examined) => {
           const serverAuditId = server && 'auditId' in server ? server.auditId : undefined;
           const claimMissing = Boolean(server && 'claimMissing' in server);
           const hold = holdKey ? getReviewHoldByKey(holdKey) : getReviewHold(orderId);
@@ -2997,6 +3009,10 @@ export const useTcheStore = create<TcheState>()(
           const authRes = authorizeManager(auth, { orderId, action: 'CLAIM_RELEASED_REFUNDED' });
           if (!authRes.ok) return authRes;
           const manager = authRes.data;
+          // Mesma regra de confirmReviewedCharge: a saída da trava é preparada (resolução nativa da Stone, se for o caso)
+          // antes de o registro do estorno ser gravado.
+          const release = { authorized: true, examined: examined ?? null };
+          if (!clearReviewHold(orderId, reviewHoldKey(hold), { ...release, prepareOnly: true })) return fail(stoneRefusalMessage());
           const log = buildAudit({
             order_id: orderId,
             performed_by_user_id: user.id,
@@ -3023,7 +3039,7 @@ export const useTcheStore = create<TcheState>()(
           });
           // Registro só deste aparelho: o do servidor é o de tchefood_authorize_claim_refunded (server_audit_id).
           set((s) => ({ auditLogs: [log, ...s.auditLogs] }));
-          clearReviewHold(orderId, reviewHoldKey(hold));
+          if (!clearReviewHold(orderId, reviewHoldKey(hold), release)) return fail(stoneRefusalMessage());
           return { ok: true, data: log };
         },
 

@@ -13,7 +13,7 @@ import { clearReviewHold, getReviewHolds, reviewHoldKey, type ReviewHold } from 
 import { ManagerAuthSheet, MAX_REASON_LENGTH, SERVER_REASON_MIN_LENGTH } from './ManagerAuthSheet';
 import { rememberServerReservation } from '../lib/payments/pointReservation';
 import { confirmClaimRefunded } from '../lib/payments/claimFlow';
-import { stoneExaminedOf, type StoneExamined } from '../lib/payments/drivers';
+import { stoneExaminedOf, stoneRefusalMessage, type StoneExamined } from '../lib/payments/drivers';
 
 /** Hora no horário de Brasília (o servidor também fala nesse horário). */
 export function brasiliaTime(ms: number): string {
@@ -82,10 +82,15 @@ interface ReleaseProps {
   title?: string;
   summary: ReactNode;
   onReleased: () => void;
+  /**
+   * Conferido logo antes de pedir a liberação ao servidor: devolve o motivo se a trava local não poderia sair depois
+   * (pendência da Stone mudou, ponte fora). Assim a reserva não é liberada no servidor com a trava ficando presa.
+   */
+  beforeRelease?: () => string | null;
 }
 
 /** PIN de gerente + motivo (10+) para liberar uma reserva no servidor (tchefood_release_payment_claim_manager). */
-export function ReleaseClaimSheet({ open, onClose, claimKey, title = 'Liberar reserva', summary, onReleased }: ReleaseProps) {
+export function ReleaseClaimSheet({ open, onClose, claimKey, title = 'Liberar reserva', summary, onReleased, beforeRelease }: ReleaseProps) {
   const [reason, setReason] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -104,6 +109,12 @@ export function ReleaseClaimSheet({ open, onClose, claimKey, title = 'Liberar re
   const submit = async (pinValue = pin) => {
     if (!reasonOk) {
       setError(`Informe o motivo (mínimo ${MANAGER_RELEASE_MIN_REASON} caracteres) antes do PIN.`);
+      setPin('');
+      return;
+    }
+    const blocked = beforeRelease?.() ?? null;
+    if (blocked) {
+      setError(blocked);
       setPin('');
       return;
     }
@@ -305,14 +316,18 @@ export const OWN_CLAIM_RELEASED = 'Reserva desta cobrança liberada no servidor 
 export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: HoldButtonProps) {
   const needsClaim = useTcheStore((s) => requirePaymentClaim(s));
   const [open, setOpen] = useState(false);
+  const [pinOpen, setPinOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   // Versão da evidência no INÍCIO da conferência do gerente: a recuperação pode atualizar a trava enquanto ele digita o PIN,
   // mas a autorização vale só para esta versão (P0-75-34).
   const examined = useRef<StoneExamined | null>(null);
+  const holdKey = reviewHoldKey(hold);
+  /** A trava sairia agora? Só pergunta à política (nada é removido nem resolvido na maquininha). */
+  const wouldClear = (authorized: boolean) => clearReviewHold(hold.order_id, holdKey, { authorized, examined: examined.current, dryRun: true });
   const clear = (authorized = false) => {
-    const done = clearReviewHold(hold.order_id, reviewHoldKey(hold), { authorized, examined: examined.current });
+    const done = clearReviewHold(hold.order_id, holdKey, { authorized, examined: examined.current });
     if (!done) {
-      toast.error('A pendência da Stone mudou ou não foi confirmada na maquininha: confira a versão atual antes de liberar.');
+      toast.error(stoneRefusalMessage());
       return;
     }
     onCleared();
@@ -335,9 +350,14 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
   };
   const onClick = () => {
     examined.current = stoneExaminedOf(hold);
-    if (!needsClaim || !key) return clear();
+    // A política da trava é perguntada ANTES de qualquer passo no servidor: reserva nenhuma é liberada se a trava local
+    // não puder sair. Sem o gerente não sai, mas com ele sairia (pendência excepcional da Stone): vai para o PIN.
+    const plain = wouldClear(false);
+    const withManager = plain || wouldClear(true);
+    if (!withManager) return void toast.error(stoneRefusalMessage());
+    if (!needsClaim || !key) return plain ? clear() : setPinOpen(true);
     const token = localClaim(key)?.release_token;
-    if (token && !isClaimActiveHere(key) && !holdHasApprovalEvidence(hold)) return void releaseOwn(key, token);
+    if (plain && token && !isClaimActiveHere(key) && !holdHasApprovalEvidence(hold)) return void releaseOwn(key, token);
     setOpen(true);
   };
   return (
@@ -350,9 +370,28 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
           claimKey={key}
           title="Não foi cobrado: liberar a reserva"
           summary={<span>{label} · {formatBRL(hold.amount)}</span>}
+          beforeRelease={() => (wouldClear(true) ? null : stoneRefusalMessage())}
           onReleased={() => clear(true)}
         />
       )}
+      {/* Aparelho sem reserva no servidor: a pendência excepcional da Stone só sai com o PIN do gerente conferido aqui. */}
+      <ManagerAuthSheet
+        open={pinOpen}
+        onClose={() => setPinOpen(false)}
+        title="Não foi cobrado: liberar a pendência da Stone"
+        summary={<span>{label} · {formatBRL(hold.amount)} · A maquininha não guardou todos os retornos desta cobrança. Confira no extrato da Stone antes de liberar.</span>}
+        confirmLabel="Liberar com o PIN do gerente"
+        quickReasons={['Conferido no extrato da Stone: não foi cobrado']}
+        successMessage="Pendência da Stone liberada pelo gerente."
+        onSubmit={(managerPin, reason) => {
+          const auth = useTcheStore.getState().verifyManagerPin({ managerPin, reason }, { orderId: hold.order_id, action: 'CHARGE_CONFIRMED_MANUALLY' });
+          if (!auth.ok) return auth;
+          return clearReviewHold(hold.order_id, holdKey, { authorized: true, examined: examined.current })
+            ? { ok: true as const, data: null }
+            : { ok: false as const, error: stoneRefusalMessage() };
+        }}
+        onSuccess={() => onCleared()}
+      />
     </>
   );
 }

@@ -22,7 +22,8 @@ import {
   authorizeClaimRefunded, CLAIM_HEARTBEAT_MS, CLAIM_OFFLINE_ERROR, claimPayment, reclaimPayment, releaseClaimAfterNoCharge, releasePaymentClaim,
   requirePaymentClaim, touchPaymentClaim, type ClaimAcquirer, type ClaimDeps, type ClaimInput, type ClaimResult,
 } from './paymentClaim';
-import { getReviewHoldByKey, reviewHoldKey, setReviewHold, type ReviewHold } from './reviewHolds';
+import { clearReviewHold, getReviewHoldByKey, reviewHoldKey, setReviewHold, type ReviewHold } from './reviewHolds';
+import { stoneExaminedOf, stoneRefusalMessage } from './drivers';
 
 export const CLAIM_RELEASED_DURING_CHARGE = 'A reserva foi liberada pelo gerente durante a cobrança: confira e estorne na maquininha';
 export const CLAIM_RELEASED_BEFORE_PUSH = 'Reserva liberada pelo gerente antes do pagamento chegar ao servidor: confira e estorne';
@@ -251,7 +252,11 @@ export async function confirmClaimRefunded(
 ): Promise<ActionResult<AuditLog>> {
   const store = useTcheStore.getState();
   const holdKey = reviewHoldKey(hold);
-  if (!requirePaymentClaim(store)) return store.resolveRefundedClaimHold(hold.order_id, auth, holdKey);
+  // Stone nativa: a versão da pendência que o gerente viu nesta trava. Antes de o servidor registrar o estorno, a trava
+  // tem de poder sair para essa versão (senão o servidor registraria e a trava ficaria).
+  const examined = stoneExaminedOf(hold);
+  if (!clearReviewHold(hold.order_id, holdKey, { authorized: true, examined, dryRun: true })) return { ok: false, error: stoneRefusalMessage() };
+  if (!requirePaymentClaim(store)) return store.resolveRefundedClaimHold(hold.order_id, auth, holdKey, undefined, examined);
   const key = hold.idempotency_key;
   if (!key) return { ok: false, error: 'Trava sem a chave da reserva: o gerente confere pela lista de reservas.' };
   const paymentId = store.payments.find((p) => p.idempotency_key === key)?.id;
@@ -265,12 +270,12 @@ export async function confirmClaimRefunded(
   }
   // O servidor não tem esta reserva (TF005): tira a trava só com o PIN e o motivo daqui (audit local marcado).
   if (!r.ok && r.notFound) {
-    const local = useTcheStore.getState().resolveRefundedClaimHold(hold.order_id, auth, holdKey, { claimMissing: true });
+    const local = useTcheStore.getState().resolveRefundedClaimHold(hold.order_id, auth, holdKey, { claimMissing: true }, examined);
     if (local.ok) endLocalClaim(key);
     return local;
   }
   if (!r.ok) return { ok: false, error: r.error };
-  const res = useTcheStore.getState().resolveRefundedClaimHold(hold.order_id, auth, holdKey, { auditId: r.auditId });
+  const res = useTcheStore.getState().resolveRefundedClaimHold(hold.order_id, auth, holdKey, { auditId: r.auditId }, examined);
   if (res.ok) endLocalClaim(key);
   return res;
 }
