@@ -112,6 +112,8 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [newOpen, setNewOpen] = useState(false);
+  // Para qual lançamento em dúvida o formulário foi aberto (null: lançamento novo). Se isso mudar com o formulário aberto, ele fecha.
+  const [sheetFor, setSheetFor] = useState<string | null>(null);
   const [settling, setSettling] = useState<FinTitle | null>(null);
   const [canceling, setCanceling] = useState<FinTitle | null>(null);
   const [pending, setPending] = useState<FinPendingIntent | null>(() => loadPending(tenantId));
@@ -141,6 +143,7 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
     const gen = ++loadGen.current;
     setLoading(true);
     setLoadError(null);
+    setNotice(null); // o aviso de uma atualização anterior não pode ficar ao lado do resultado desta
     const cfg = await freshCloudConfig();
     if (gen !== loadGen.current) return 'stale';
     if (!cfg) {
@@ -197,6 +200,7 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
       // Sem o resumo não dá para saber se outro aparelho mexeu nas contas: não junta a página e não mostra total velho como atual.
       if (sum.refused) return lockRef.current();
       setSummary(null);
+      setNotice(null);
       return setLoadError(`Não deu para conferir se as contas mudaram em outro aparelho (${sum.message}). Toque em Atualizar.`);
     }
     if (listRev.current === null || page.value.rev !== listRev.current || sum.value.rev !== listRev.current) {
@@ -208,6 +212,7 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
           // A lista antiga continua na tela, mas não é mais confiável: sem aviso de sucesso e sem total velho como atual.
           listRev.current = null;
           setSummary(null);
+          setNotice(null);
           setLoadError((e) => e ?? 'As contas mudaram em outro aparelho e não deu para atualizar a lista. Toque em Atualizar.');
         }
       });
@@ -222,6 +227,15 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
   };
 
   const refreshPending = () => setPending(loadPending(tenantId));
+  // O formulário só vale para o lançamento para o qual foi aberto: se outra aba resolveu ou trocou a pendência, ele fecha
+  // e o gerente precisa conferir a pendência que ficou.
+  const sheetMatches = (pending?.group_id ?? null) === sheetFor;
+  useEffect(() => {
+    if (newOpen && !sheetMatches) {
+      setNewOpen(false);
+      setNotice('O lançamento em dúvida mudou em outro aparelho. Confira de novo antes de repetir.');
+    }
+  }, [newOpen, sheetMatches]);
   // Outra aba deixou (ou resolveu) um lançamento em dúvida: esta tela acompanha.
   useEffect(() => {
     const onStorage = (e: StorageEvent) => { if (!e.key || e.key.startsWith('tchefood.fin.pending.')) setPending(loadPending(tenantId)); };
@@ -241,11 +255,11 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
         </div>
         <div className="flex gap-2">
           <Btn variant="secondary" onClick={() => void reload()} disabled={loading} aria-label="Atualizar"><RefreshCw className={`mr-1 inline h-4 w-4 ${loading ? 'animate-spin' : ''}`} />Atualizar</Btn>
-          <Btn variant="gold" onClick={() => setNewOpen(true)} disabled={pending !== null}><Plus className="mr-1 inline h-4 w-4" />Novo lançamento</Btn>
+          <Btn variant="gold" onClick={() => { setSheetFor(null); setNewOpen(true); }} disabled={pending !== null}><Plus className="mr-1 inline h-4 w-4" />Novo lançamento</Btn>
         </div>
       </div>
 
-      {pending && <PendingBanner key={`${pending.tenant_id}:${pending.group_id}`} pending={pending} reader={reader} onResolved={() => { refreshPending(); void reload(); }} onRetry={() => setNewOpen(true)} />}
+      {pending && <PendingBanner key={`${pending.tenant_id}:${pending.group_id}`} pending={pending} reader={reader} onResolved={() => { refreshPending(); void reload(); }} onRetry={() => { setSheetFor(pending.group_id); setNewOpen(true); }} />}
       {loadError && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{loadError}</p>}
       {notice && <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">{notice}</p>}
 
@@ -310,7 +324,7 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
       </p>
 
       <NewTitleSheet
-        open={newOpen}
+        open={newOpen && sheetMatches}
         kind={pending?.kind ?? kind}
         pending={pending}
         tenantId={tenantId}
@@ -444,13 +458,16 @@ function NewTitleSheet({ open, kind, pending, tenantId, onClose, onCreated, staf
     setBusy(true);
     setError(null);
     try {
-      const cfg = await freshCloudConfig();
-      if (!cfg) return setError('Sem sessão da nuvem. Entre de novo em Retaguarda › Nuvem.');
+      // A intenção inteira (com o identificador) é montada ANTES do primeiro await: um evento de outra aba durante a
+      // renovação da sessão pode trocar `pending` e `groupId`, mas não muda o que este envio já decidiu.
       const intent: FinPendingIntent = pending ?? {
         v: 1, tenant_id: tenantId, staff_id: staffId, group_id: groupId.current, kind, description: description.trim(),
         category: category as FinCategory, party_name: party.trim() || null,
         supplier_id: kind === 'PAYABLE' && supplierId ? supplierId : null, installments: plan, saved_at: new Date().toISOString(),
       };
+      const repeating = pending !== null;
+      const cfg = await freshCloudConfig();
+      if (!cfg) return setError('Sem sessão da nuvem. Entre de novo em Retaguarda › Nuvem.');
       // Guarda a intenção ANTES de enviar: se a resposta se perder, o aparelho sabe o que ficou em dúvida.
       if (!savePending(intent)) return setError('Este aparelho não conseguiu guardar o lançamento para conferir depois. Libere o armazenamento do navegador e tente de novo.');
       const r = await createTitles(cfg, {
@@ -472,7 +489,7 @@ function NewTitleSheet({ open, kind, pending, tenantId, onClose, onCreated, staf
           return onClose();
         }
         // Recusa da nuvem (PIN, dado inválido): nada foi gravado. Repetindo um lançamento antigo, o pendente fica até conferir.
-        if (!pending) clearPending(tenantId, intent.group_id);
+        if (!repeating) clearPending(tenantId, intent.group_id);
         return setError(r.message);
       }
       clearPending(tenantId, intent.group_id);

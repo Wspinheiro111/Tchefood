@@ -12,11 +12,15 @@ import type { StaffUser } from '../types';
 
 const calls: Array<{ url: string; body: Record<string, unknown> | null }> = [];
 let titles: Array<Record<string, unknown>> = [];
+let freshGate: Promise<void> | null = null;
 let nextReply: (url: string, body: Record<string, unknown> | null) => { status: number; body: unknown } | null = () => null;
 
 vi.mock('../lib/sync/useCloudSync', async (orig) => ({
   ...(await orig<typeof import('../lib/sync/useCloudSync')>()),
-  freshCloudConfig: async () => ({ url: 'https://x.supabase.co', anonKey: 'anon', accessToken: 'jwt' }),
+  freshCloudConfig: async () => {
+    if (freshGate) await freshGate;
+    return { url: 'https://x.supabase.co', anonKey: 'anon', accessToken: 'jwt' };
+  },
 }));
 
 const staff = [
@@ -243,6 +247,25 @@ describe('Financeiro (tela)', () => {
     expect(pendingKeys()).toHaveLength(0); // gravou: nada ficou pendente
   });
 
+  it('outra aba grava uma pendência enquanto a sessão renova: o envio mantém o próprio identificador e não mexe na pendência alheia', async () => {
+    await openFinanceiro();
+    const tenant = useTcheStore.getState().tenant.id;
+    await fillNewTitle();
+    let release: () => void = () => undefined;
+    freshGate = new Promise<void>((r) => { release = r; });
+    await pinKeys(OWNER_PIN);
+    const B = { v: 1, tenant_id: tenant, staff_id: 'own', group_id: T(952), kind: 'PAYABLE', description: 'Pendência B', category: 'RENT', party_name: null, supplier_id: null, installments: [{ due_date: '2026-12-10', amount: 50 }], saved_at: '2026-11-30T12:00:01Z' };
+    const kB = `tchefood.fin.pending.${tenant}.${B.group_id}`;
+    localStorage.setItem(kB, JSON.stringify(B));
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: kB })); });
+    freshGate = null;
+    release();
+    await waitFor(() => expect(createCalls()).toHaveLength(1));
+    expect(createCalls()[0]!.body!.p_group_id).not.toBe(T(952));
+    expect(createCalls()[0]!.body!.p_description).toBe('Compra de carne');
+    expect(localStorage.getItem(kB)).not.toBeNull(); // a pendência da outra aba continua intacta
+  });
+
   it('lançamento sem resposta fica guardado (sem o PIN), trava o novo e sobrevive a fechar e reabrir; repetir usa o mesmo identificador', async () => {
     await openFinanceiro();
     await fillNewTitle();
@@ -454,6 +477,49 @@ describe('Financeiro (tela)', () => {
     await pinKeys(OWNER_PIN);
     await waitFor(() => expect(screen.getByText('Conta 000')).toBeTruthy());
     expect(listCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it('atualização concorrente que deu certo e depois outra que falha: o aviso de sucesso some', async () => {
+    titles = manyOpen();
+    setup('own');
+    render(<Financeiro />);
+    await pinKeys(OWNER_PIN);
+    await waitFor(() => expect(screen.getByText('Conta 000')).toBeTruthy());
+    settledElsewhere(T(100), 'PAID');
+    fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
+    await waitFor(() => expect(screen.getByText(/a lista foi atualizada/)).toBeTruthy());
+    settledElsewhere(T(101), 'PAID');
+    nextReply = (url, body) => (url.includes('tchefood_fin_list') && !body!.p_after ? { status: 503, body: 'x' } : null);
+    fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.queryByText(/a lista foi atualizada/)).toBeNull();
+  });
+
+  it('formulário de repetição aberto para A não assume B quando A é resolvida em outra aba', async () => {
+    await openFinanceiro();
+    const tenant = useTcheStore.getState().tenant.id;
+    const mk = (n: number, description: string, savedAt: string) => ({ v: 1, tenant_id: tenant, staff_id: 'own', group_id: T(n), kind: 'PAYABLE', description, category: 'RENT', party_name: null, supplier_id: null, installments: [{ due_date: '2026-12-10', amount: 50 }], saved_at: savedAt });
+    const A = mk(961, 'Pendência A', '2026-11-30T12:00:00Z');
+    const B = mk(962, 'Pendência B', '2026-11-30T12:00:01Z');
+    const kA = `tchefood.fin.pending.${tenant}.${A.group_id}`;
+    const kB = `tchefood.fin.pending.${tenant}.${B.group_id}`;
+    localStorage.setItem(kA, JSON.stringify(A));
+    localStorage.setItem(kB, JSON.stringify(B));
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: kA })); });
+    await waitFor(() => expect(screen.getByText(/Pendência A/)).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Conferir na nuvem' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Repetir o lançamento' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Repetir o lançamento' }));
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+    expect(screen.getByRole('dialog').textContent).toMatch(/Pendência A/);
+    // Outra aba resolve A: o formulário fecha e B continua exigindo a própria conferência.
+    localStorage.removeItem(kA);
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: kA })); });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByText(/Pendência B/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Repetir o lançamento' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Conferir na nuvem' })).toBeTruthy();
+    expect(createCalls()).toHaveLength(0);
   });
 
   it('duas pendências: a conferência de A não vale para B quando A é resolvida em outra aba', async () => {
