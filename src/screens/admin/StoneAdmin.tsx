@@ -42,12 +42,17 @@ export function StoneAdmin() {
 
 function StoneRow({ terminal, canEdit }: { terminal: PosTerminal; canEdit: boolean }) {
   const save = useTcheStore((s) => s.saveStoneTerminal);
-  const [name, setName] = useState(terminal.name);
+  // Edição em andamento: null = o campo mostra sempre o nome atual do cadastro (acompanha o que outro aparelho mudou).
+  // `base` é o nome que estava no cadastro quando a pessoa começou a digitar (para avisar de alteração concorrente).
+  const [edit, setEdit] = useState<{ text: string; base: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const name = edit?.text ?? terminal.name;
+  const concurrent = edit !== null && edit.base !== terminal.name;
   const apply = (draft: { name: string; active: boolean }) => {
     const r = save({ id: terminal.id, name: draft.name, serial_number: terminal.serial_number, active: draft.active });
     if (!r.ok) return setError(r.error);
     setError(null);
+    setEdit(null);
     toast.success(draft.active ? `${r.data.name}: salva.` : `${r.data.name}: desativada no caixa.`);
   };
   return (
@@ -59,8 +64,9 @@ function StoneRow({ terminal, canEdit }: { terminal: PosTerminal; canEdit: boole
       <div className="mb-1 break-all font-mono text-xs text-slate-600">{terminal.serial_number}</div>
       {canEdit && (
         <div className="mt-2 grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
-          <Field label="Nome no caixa"><TextInput value={name} maxLength={50} onChange={(e) => setName(e.target.value)} /></Field>
-          <Btn variant="secondary" disabled={name.trim() === terminal.name} onClick={() => apply({ name, active: terminal.online })}>Salvar nome</Btn>
+          <Field label="Nome no caixa"><TextInput value={name} maxLength={50} onChange={(e) => setEdit({ text: e.target.value, base: edit?.base ?? terminal.name })} /></Field>
+          <Btn variant="secondary" disabled={edit === null || name.trim() === terminal.name} onClick={() => apply({ name, active: terminal.online })}>Salvar nome</Btn>
+          {concurrent && <p role="alert" className="text-sm font-semibold text-brasa sm:col-span-2" data-testid="stone-name-conflict">O nome foi alterado em outro aparelho para "{terminal.name}". Salvar troca esse nome pelo que você digitou.</p>}
           <div className="sm:col-span-2"><Toggle checked={terminal.online} label="Ativa no caixa" disabled={!terminal.online && !STONE_CLOUD_DRIVER_READY} onChange={(v) => apply({ name: terminal.name, active: v })} /></div>
         </div>
       )}

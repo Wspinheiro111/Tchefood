@@ -32,7 +32,7 @@ describe('saveStoneTerminal', () => {
     expect(events().map((e) => e.op)).toEqual(['INSERT']);
   });
 
-  it('exige nuvem, permissão, série válida e série nova (sem diferenciar maiúsculas)', () => {
+  it('exige nuvem, série válida e série nova (sem diferenciar maiúsculas)', () => {
     expect(st().login('8888').ok).toBe(true);
     expect(st().saveStoneTerminal({ name: 'S', serial_number: 'ABC12345', active: false }).ok).toBe(false);
     withCloud();
@@ -88,6 +88,25 @@ describe('saveStoneTerminal', () => {
   });
 });
 
+describe('permissão STORE_SETTINGS no store (sem depender da tela)', () => {
+  it('quem não tem Loja (caixa 5555) não cadastra, não renomeia e não desativa: nada muda e nada vai para a outbox', () => {
+    withCloud();
+    expect(st().login('8888').ok).toBe(true);
+    const created = st().saveStoneTerminal({ name: 'Stone', serial_number: 'ABC12345', active: false });
+    if (!created.ok) throw new Error('falhou');
+    const demo = st().terminals.find((t) => t.serial_number === 'STONE-01')!;
+    st().logout();
+    expect(st().login('5555').ok).toBe(true);
+    useTcheStore.setState({ outbox: [] } as never);
+    const before = JSON.stringify(st().terminals);
+    expect(st().saveStoneTerminal({ name: 'Outra', serial_number: 'ZZZ99999', active: false }).ok).toBe(false);
+    expect(st().saveStoneTerminal({ id: created.data.id, name: 'Renomeada', serial_number: 'ABC12345', active: false }).ok).toBe(false);
+    expect(st().saveStoneTerminal({ id: demo.id, name: demo.name, serial_number: demo.serial_number, active: false }).ok).toBe(false);
+    expect(JSON.stringify(st().terminals)).toBe(before);
+    expect(events()).toHaveLength(0);
+  });
+});
+
 describe('tela Stone nuvem', () => {
   it('sem nuvem explica e não mostra o cadastro', () => {
     expect(st().login('8888').ok).toBe(true);
@@ -110,6 +129,40 @@ describe('tela Stone nuvem', () => {
     expect(toggle.disabled).toBe(true);
     fireEvent.click(toggle);
     expect(stones()[0]!.online).toBe(false);
+  });
+
+  it('P2-01: o campo do nome acompanha uma atualização vinda de outro aparelho, sem habilitar Salvar nem gerar evento', () => {
+    withCloud();
+    expect(st().login('8888').ok).toBe(true);
+    const r = st().saveStoneTerminal({ name: 'Stone Caixa', serial_number: 'ABC12345', active: false });
+    if (!r.ok) throw new Error('falhou');
+    render(<StoneAdmin />);
+    const row = () => screen.getByTestId('stone-ABC12345');
+    const input = () => within(row()).getByDisplayValue(/Stone/) as HTMLInputElement;
+    expect(input().value).toBe('Stone Caixa');
+    useTcheStore.setState({ outbox: [] } as never);
+    // Outro aparelho renomeou (chega pela sincronização: sem evento local).
+    act(() => useTcheStore.setState((s) => ({ terminals: s.terminals.map((t) => (t.id === r.data.id ? { ...t, name: 'Stone Balcão' } : t)) })));
+    expect(input().value).toBe('Stone Balcão');
+    expect((within(row()).getByRole('button', { name: 'Salvar nome' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(events()).toHaveLength(0);
+  });
+
+  it('P2-01: atualização concorrente NÃO apaga a edição em andamento e avisa o conflito; salvar é explícito', () => {
+    withCloud();
+    expect(st().login('8888').ok).toBe(true);
+    const r = st().saveStoneTerminal({ name: 'Stone Caixa', serial_number: 'ABC12345', active: false });
+    if (!r.ok) throw new Error('falhou');
+    render(<StoneAdmin />);
+    const row = () => screen.getByTestId('stone-ABC12345');
+    fireEvent.change(within(row()).getByDisplayValue('Stone Caixa'), { target: { value: 'Minha edição' } });
+    act(() => useTcheStore.setState((s) => ({ terminals: s.terminals.map((t) => (t.id === r.data.id ? { ...t, name: 'Stone Balcão' } : t)) })));
+    expect((within(row()).getByDisplayValue('Minha edição') as HTMLInputElement).value).toBe('Minha edição');
+    expect(screen.getByTestId('stone-name-conflict').textContent).toMatch(/Stone Balcão/);
+    useTcheStore.setState({ outbox: [] } as never);
+    fireEvent.click(within(row()).getByRole('button', { name: 'Salvar nome' }));
+    expect(stones()[0]!.name).toBe('Minha edição');
+    expect(events().map((e) => (e as { terminal_edit_fields?: string[] }).terminal_edit_fields)).toEqual([['name']]);
   });
 
   it('cadastro com série inválida mostra o erro e não cria', () => {
