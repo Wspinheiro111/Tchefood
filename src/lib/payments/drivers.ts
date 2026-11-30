@@ -24,7 +24,7 @@ import {
 } from './terminalGuard';
 import { UniversalEscPosBuilder } from '../../services/printer/escposBuilder';
 import { MercadoPagoPointDriver } from './mercadoPagoPointDriver';
-import { getReviewHoldByKey, onBeforeReviewHoldCleared, reviewHoldKey, reviewHoldsUnsaved, setReviewHold, type ReviewHold } from './reviewHolds';
+import { getReviewHoldByKey, HOLD_CENTRAL_UNSAVED, onBeforeReviewHoldCleared, reviewHoldClearBlockedByStorage, reviewHoldKey, reviewHoldsUnsaved, setReviewHold, type ReviewHold } from './reviewHolds';
 import {
   decideStoneHoldRelease,
   isStoneLedgerList,
@@ -447,6 +447,7 @@ const STONE_REFUSAL_TEXT: Partial<Record<StoneReleaseReason, string>> = {
 let lastStoneRefusal: StoneReleaseReason | null = null;
 /** Por que a última saída de trava Stone foi recusada (para a tela dizer o que fazer). */
 export function stoneRefusalMessage(): string {
+  if (!lastStoneRefusal && reviewHoldClearBlockedByStorage()) return HOLD_CENTRAL_UNSAVED;
   return (lastStoneRefusal && STONE_REFUSAL_TEXT[lastStoneRefusal]) || STONE_HOLD_KEPT;
 }
 /** A última recusa foi porque a pendência MUDOU no livro (outro retorno da Stone) depois de conferida. */

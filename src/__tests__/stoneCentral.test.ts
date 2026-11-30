@@ -185,8 +185,34 @@ describe('retorno depois de a trava já ter saído (Codex em f121fe0)', () => {
     expect(out.uncovered.map((h) => h.idempotency_key)).toEqual([KEY]);
     expect(hold()).toMatchObject({ code: 'CLAIM_RELEASED', reason: STONE_RETURN_NOT_COVERED });
   });
-  it('a saída pela tela (clearReviewHold) guarda o que a trava tinha na hora, e a memória serve se o aparelho não grava', async () => {
+  it('a saída pela tela (clearReviewHold) guarda o que a trava tinha na hora; se o aparelho não grava, a trava NÃO sai (Codex em dd959a2)', async () => {
+    const { stoneRefusalMessage } = await import('../lib/payments/drivers');
     nativeHold(4, { evidence: { nsu: '1' }, central: { token: TOKEN, native_id: ID, seen: 4, settled: 4, refused: 4 } });
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => {
+      throw new Error('cheio');
+    };
+    try {
+      // Só a simulação não é barrada; a saída de verdade é.
+      expect(holds.clearReviewHold(ORDER, KEY, { authorized: true, dryRun: true })).toBe(true);
+      expect(holds.clearReviewHold(ORDER, KEY, { authorized: true })).toBe(false);
+      expect(holds.reviewHoldClearBlockedByStorage()).toBe(true);
+      expect(stoneRefusalMessage()).toBe(holds.HOLD_CENTRAL_UNSAVED);
+    } finally {
+      Storage.prototype.setItem = set;
+    }
+    // A trava continua gravada, com o segredo: reiniciar o app não perde nada.
+    expect(JSON.parse(localStorage.getItem(`tchefood.paymentReviewHolds.v3:${KEY}`)!).central.token).toBe(TOKEN);
+    expect(localStorage.getItem(`tchefood.stoneCentralRetired.v1:${KEY}`)).toBeNull();
+    // Com o aparelho gravando de novo, a saída vale e o segredo fica guardado fora da trava.
+    expect(holds.clearReviewHold(ORDER, KEY, { authorized: true })).toBe(true);
+    expect(holds.reviewHoldClearBlockedByStorage()).toBe(false);
+    expect(hold()).toBeNull();
+    expect(JSON.parse(localStorage.getItem(`tchefood.stoneCentralRetired.v1:${KEY}`)!).central).toEqual({ token: TOKEN, native_id: ID, seen: 4, settled: 4 });
+    expect(nativeHold(6).central).toEqual({ token: TOKEN, native_id: ID, seen: 4, settled: 4 });
+  });
+  it('trava sem relato da Stone sai como antes, mesmo com o aparelho sem gravar', () => {
+    nativeHold(4, { evidence: { nsu: '1' }, acquirer: 'PAGBANK' });
     const set = Storage.prototype.setItem;
     Storage.prototype.setItem = () => {
       throw new Error('cheio');
@@ -197,7 +223,6 @@ describe('retorno depois de a trava já ter saído (Codex em f121fe0)', () => {
       Storage.prototype.setItem = set;
     }
     expect(hold()).toBeNull();
-    expect(nativeHold(6).central).toEqual({ token: TOKEN, native_id: ID, seen: 4, settled: 4 });
   });
   it('só o segredo de trava que tinha relato é guardado; outra chave não o recebe', async () => {
     await leave();

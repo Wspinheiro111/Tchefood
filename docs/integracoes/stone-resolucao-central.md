@@ -67,6 +67,7 @@ a versão nova e a trava vira estorno obrigatório. Falha em (2) ou (3): nada sa
 - Retorno tardio DEPOIS de a trava ter saído: na saída, o segredo da reserva e o que já foi relatado ficam guardados
   fora da trava, por chave do pagamento (os 500 mais novos). A recuperação do livro recria a trava com a mesma chave,
   o que estava guardado volta para ela, e o relato da versão nova segue como no item abaixo.
+  Se o aparelho não consegue gravar (armazenamento cheio), a trava não sai: ela continua gravada com o segredo.
 - Retorno tardio com o aparelho sem conexão: a trava mostra a versão nova e `syncStoneCentral()` a relata quando a
   conexão volta (roda junto da recuperação do livro, ao abrir o app e a cada 30 s, e depois de cada saída de trava).
 - Estorno do retorno tardio: o servidor registra o estorno (PIN do gerente), o livro encerra a versão, o servidor fica

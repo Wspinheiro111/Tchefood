@@ -295,15 +295,28 @@ type Central = NonNullable<ReviewHold['central']>;
 /** Só quando não há armazenamento (ou a gravação falhou): vale até o app fechar. */
 const retiredMemory = new Map<string, Central>();
 
-function retireCentral(h: ReviewHold): void {
-  if (!h.idempotency_key || !h.central) return;
+/**
+ * Guarda o relato da trava que vai sair. false = o aparelho TEM armazenamento e não aceitou a gravação (cheio ou
+ * bloqueado): quem chama não tira a trava, porque depois de um reinício não sobraria o segredo (Codex em dd959a2).
+ * Sem armazenamento nenhum (fora do navegador) não há o que gravar: fica na memória.
+ */
+function retireCentral(h: ReviewHold): boolean {
+  if (!h.idempotency_key || !h.central) return true;
   // `refused` é da versão que a trava mostrava; a trava nova mostra outra.
   const { refused: _refused, ...central } = h.central;
   const st = storage();
+  if (!st) {
+    retiredMemory.set(h.idempotency_key, central);
+    return true;
+  }
   try {
-    if (!st) throw new Error('sem armazenamento');
     st.setItem(RETIRED_PREFIX + h.idempotency_key, JSON.stringify({ at: Date.now(), central }));
-    retiredMemory.delete(h.idempotency_key);
+  } catch {
+    retiredMemory.set(h.idempotency_key, central);
+    return false;
+  }
+  retiredMemory.delete(h.idempotency_key);
+  try {
     const all: Array<[string, number]> = [];
     for (let i = 0; i < st.length; i++) {
       const k = st.key(i);
@@ -319,9 +332,18 @@ function retireCentral(h: ReviewHold): void {
     all.sort((x, y) => y[1] - x[1]);
     for (const [k] of all.slice(RETIRED_MAX)) st.removeItem(k);
   } catch {
-    retiredMemory.set(h.idempotency_key, central);
+    // A limpeza dos mais antigos fica para a próxima saída.
   }
+  return true;
 }
+
+let clearBlockedByStorage = false;
+/** A última saída de trava foi recusada porque o aparelho não gravou o segredo do relato da Stone. */
+export function reviewHoldClearBlockedByStorage(): boolean {
+  return clearBlockedByStorage;
+}
+export const HOLD_CENTRAL_UNSAVED =
+  'Este aparelho não conseguiu gravar os dados desta pendência da Stone (armazenamento cheio ou bloqueado). A trava continua: libere espaço no aparelho e tente de novo, ou chame o suporte.';
 
 function retiredCentral(key: string): Central | undefined {
   const mem = retiredMemory.get(key);
@@ -402,6 +424,7 @@ export function purgeReviewHolds(orderId: string): void {
  */
 export function clearReviewHold(orderId: string, key?: string, opts: ClearOptions = {}): boolean {
   load();
+  clearBlockedByStorage = false;
   const removed: Array<[string, null]> = [];
   const cleared: ReviewHold[] = [];
   if (key !== undefined) {
@@ -423,11 +446,17 @@ export function clearReviewHold(orderId: string, key?: string, opts: ClearOption
     }
   }
   if (opts.dryRun || opts.prepareOnly) return true;
+  // O segredo do relato da Stone fica gravado ANTES de a trava sair (a versão de agora: uma guarda pode tê-la regravado).
+  // Sem a gravação, a trava fica: um retorno depois de reiniciar o app não teria como ser relatado ao servidor.
+  for (const h of cleared) {
+    if (!retireCentral(memory.get(reviewHoldKey(h)) ?? h)) {
+      clearBlockedByStorage = true;
+      return false;
+    }
+  }
   // Pela chave, não pelo objeto: uma guarda pode ter regravado a trava (evidência nova) antes de aprovar a saída.
   for (const h of cleared) {
     const k = reviewHoldKey(h);
-    // A versão de agora (uma guarda pode ter regravado a trava), com o relato ao servidor que ela guarda.
-    retireCentral(memory.get(k) ?? h);
     if (memory.delete(k)) removed.push([k, null]);
   }
   persist(removed);
