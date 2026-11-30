@@ -101,8 +101,8 @@ export function BackOffice({ onExit, onOpenCheckout }: { onExit?: (view: BackOff
         {tabs.map((t) => (
           <button key={t.key} onClick={() => setTab(t.key)} className={`flex min-h-touch shrink-0 items-center gap-2 rounded-xl px-4 font-bold ${tab === t.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
             <t.icon className="h-4 w-4" /> {t.label}
-            {t.key === 'audit' && alerts > 0 && <span className="rounded-full bg-brasa px-2 text-xs text-white">{alerts}</span>}
-            {t.key === 'chopp' && kegAlerts > 0 && <span className="rounded-full bg-rose-600 px-2 text-xs text-white">{kegAlerts}</span>}
+            {t.key === 'audit' && alerts > 0 && <span className="rounded bg-brasa px-2 text-xs text-white">{alerts}</span>}
+            {t.key === 'chopp' && kegAlerts > 0 && <span className="rounded bg-rose-600 px-2 text-xs text-white">{kegAlerts}</span>}
           </button>
         ))}
       </div>

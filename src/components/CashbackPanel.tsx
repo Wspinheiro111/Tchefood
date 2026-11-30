@@ -61,8 +61,8 @@ export function CashbackCapture({ orderId }: { orderId: string }) {
       <div className="w-full rounded-2xl border border-stone/50 bg-stone/10 p-4 text-left">
         <div className="mb-2 flex items-center gap-2 font-black text-verde"><Gift className="h-5 w-5" /> {formatBRL(earned.amount)} de cashback para {customer.name ?? formatWhatsapp(customer.phone_whatsapp)}</div>
         <div className="mb-3 rounded-xl bg-[#0b141a] p-3 text-sm">
-          <div className="mb-1 text-[11px] font-bold text-emerald-600">WhatsApp · {formatWhatsapp(customer.phone_whatsapp)}</div>
-          <div className="whitespace-pre-wrap rounded-lg rounded-tl-none bg-[#005c4b] p-2 text-[13px] leading-snug text-white">{message}</div>
+          <div className="mb-1 text-[9px] font-bold text-emerald-600">WhatsApp · {formatWhatsapp(customer.phone_whatsapp)}</div>
+          <div className="whitespace-pre-wrap rounded-lg rounded-tl-none bg-[#005c4b] p-2 text-[10.4px] leading-snug text-white">{message}</div>
         </div>
         <div className="grid grid-cols-2 gap-2">
           <a href={whatsappLink(customer.phone_whatsapp, message)} target="_blank" rel="noreferrer" className="inline-flex min-h-touch items-center justify-center gap-2 rounded-xl bg-[#25d366] px-3 font-bold text-slate-950">
@@ -77,7 +77,7 @@ export function CashbackCapture({ orderId }: { orderId: string }) {
   const submit = () => {
     const r = s.earnCashback(orderId, { phone, name: name || null, cpf: null, optIn });
     if (!r.ok) return toast.error(r.error);
-    toast.success(`🎁 ${formatBRL(r.data.entry.amount)} de cashback creditado.`);
+    toast.success(`${formatBRL(r.data.entry.amount)} de cashback creditado.`);
   };
 
   return (
@@ -111,7 +111,7 @@ export function CashbackRedeem({ orderId }: { orderId: string }) {
   if (!order) return null;
 
   if (used) {
-    return <div className="mb-3 rounded-2xl border border-stone/50 bg-stone/10 p-3 text-sm font-bold text-verde">🎁 Cashback de {formatBRL(used.amount)} abatido desta conta.</div>;
+    return <div className="mb-3 rounded-2xl border border-stone/50 bg-stone/10 p-3 text-sm font-bold text-verde">Cashback de {formatBRL(used.amount)} abatido desta conta.</div>;
   }
   const today = isCashbackDay(now);
   return (
@@ -126,7 +126,7 @@ export function CashbackRedeem({ orderId }: { orderId: string }) {
           onClick={() => {
             const r = s.redeemCashback(orderId, phone);
             if (!r.ok) return toast.error(r.error);
-            toast.success(`🎁 ${formatBRL(r.data.amount)} de cashback abatido.`);
+            toast.success(`${formatBRL(r.data.amount)} de cashback abatido.`);
           }}
         >
           {usable > 0 ? `Usar ${formatBRL(usable)}` : 'Usar'}

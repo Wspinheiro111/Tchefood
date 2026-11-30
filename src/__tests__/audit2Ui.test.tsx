@@ -249,7 +249,7 @@ describe('auditoria 2 — telas', () => {
     render(<PickupCounterScreen />);
     fireEvent.click(await screen.findByRole('button', { name: /Ana/ }));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Cobrar R\$/ })); });
-    await waitFor(() => expect(toasts().join('\n')).toContain('❌ Transação recusada: saldo ou limite insuficiente.'));
+    await waitFor(() => expect(toasts().join('\n')).toContain('Transação recusada: saldo ou limite insuficiente.'));
   });
 
   it('sobra 2: ficha rápida mostra a recusa do Mercado Pago em português, sem repetir', async () => {
@@ -265,7 +265,7 @@ describe('auditoria 2 — telas', () => {
     fireEvent.click(btns[btns.length - 1]!);
     fireEvent.click(screen.getByRole('button', { name: /Crédito/ }));
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Cobrar R\$/ })); });
-    await waitFor(() => expect(toasts().join('\n')).toContain('❌ Transação recusada: saldo ou limite insuficiente.'));
+    await waitFor(() => expect(toasts().join('\n')).toContain('Transação recusada: saldo ou limite insuficiente.'));
   });
 
   it('P2-2: código do servidor vira texto; o código só como detalhe', async () => {
@@ -289,7 +289,7 @@ describe('auditoria 2 — telas', () => {
     render(<CheckoutScreen orderId={id} onBack={() => undefined} onClosed={() => undefined} />);
     await waitFor(() => expect((chargeButton() as HTMLButtonElement).disabled).toBe(false));
     await act(async () => { fireEvent.click(chargeButton()); });
-    await waitFor(() => expect(toasts().join('\n')).toContain('❌ Transação recusada: saldo ou limite insuficiente.'));
+    await waitFor(() => expect(toasts().join('\n')).toContain('Transação recusada: saldo ou limite insuficiente.'));
     expect(toasts().join('\n')).not.toMatch(/cc_rejected|recusada: Transação recusada/);
   });
 

@@ -199,7 +199,7 @@ export function ModelViewer({ model, alt, variant, onEvent, onPick, onInfo, high
   const showLabels = exploded || variant === 'admin';
 
   return (
-    <div className={`relative overflow-hidden bg-gradient-to-b from-slate-100 to-slate-300 ${className}`}>
+    <div className={`relative overflow-hidden bg-slate-200 ${className}`}>
       {libReady && src && (
         <model-viewer
           ref={ref}
@@ -231,13 +231,13 @@ export function ModelViewer({ model, alt, variant, onEvent, onPick, onInfo, high
               data-visibility-attribute="visible"
               onClick={(e) => e.stopPropagation()}
               style={{ opacity: showLabels && !animating ? 1 : 0, pointerEvents: showLabels ? 'auto' : 'none', transition: 'opacity .25s' }}
-              className={`whitespace-nowrap rounded-full border-2 px-2 py-0.5 text-left text-[11px] font-bold shadow-lg ${highlightId === c.id ? 'border-amber-400 bg-amber-300 text-slate-950' : 'border-white bg-slate-900/85 text-white'}`}
+              className={`whitespace-nowrap rounded border-2 px-2 py-0.5 text-left text-[9px] font-bold shadow-lg ${highlightId === c.id ? 'border-amber-400 bg-amber-300 text-slate-950' : 'border-white bg-slate-900/85 text-white'}`}
             >
-              <span className="mr-1 inline-grid h-4 w-4 place-items-center rounded-full bg-rose-600 text-[10px] text-white">{i + 1}</span>
+              <span className="mr-1 inline-grid h-4 w-4 place-items-center rounded-full bg-rose-600 text-[9px] text-white">{i + 1}</span>
               {c.label}
             </button>
           ))}
-          <button slot="ar-button" onClick={() => callbacks.current.onEvent?.('AR_START')} className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-rose-600 px-5 py-3 text-sm font-black text-white shadow-xl">
+          <button slot="ar-button" onClick={() => callbacks.current.onEvent?.('AR_START')} className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded bg-rose-600 px-5 py-3 text-sm font-black text-white shadow-xl">
             <Smartphone className="h-5 w-5" /> Ver na minha mesa
           </button>
         </model-viewer>
@@ -256,16 +256,16 @@ export function ModelViewer({ model, alt, variant, onEvent, onPick, onInfo, high
 
       {state === 'ready' && (
         <>
-          <div className="pointer-events-none absolute left-2 top-2 rounded-lg bg-white/90 px-2 py-1 text-[11px] font-bold text-slate-800 shadow">
+          <div className="pointer-events-none absolute left-2 top-2 rounded-lg bg-white/90 px-2 py-1 text-[9px] font-bold text-slate-800 shadow">
             Tamanho real · {formatArSize(model)}
           </div>
           {model.components.length > 0 && variant === 'customer' && (
-            <button onClick={toggleExplode} className={`absolute right-2 top-2 flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-black shadow ${exploded ? 'bg-amber-400 text-slate-950' : 'bg-white/90 text-slate-800'}`}>
+            <button onClick={toggleExplode} className={`absolute right-2 top-2 flex items-center gap-1 rounded-lg px-2 py-1 text-[9px] font-black shadow ${exploded ? 'bg-amber-400 text-slate-950' : 'bg-white/90 text-slate-800'}`}>
               <Layers className="h-4 w-4" /> {exploded ? 'Juntar' : 'Ver os itens'}
             </button>
           )}
           {!canAR && variant === 'customer' && (
-            <div className="pointer-events-none absolute inset-x-2 bottom-2 flex items-center justify-center gap-1 rounded-lg bg-white/90 px-2 py-1.5 text-center text-[11px] font-semibold text-slate-700 shadow">
+            <div className="pointer-events-none absolute inset-x-2 bottom-2 flex items-center justify-center gap-1 rounded-lg bg-white/90 px-2 py-1.5 text-center text-[9px] font-semibold text-slate-700 shadow">
               <Move3d className="h-4 w-4 shrink-0" /> Arraste para girar. No celular aparece o botão “Ver na minha mesa”.
             </div>
           )}
