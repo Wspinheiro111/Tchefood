@@ -70,6 +70,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_fin_titles_invoice_installment ON fin_titl
 
 ALTER TABLE fin_titles ENABLE ROW LEVEL SECURITY;
 
+-- Identificadores de lançamento que o gerente descartou (lançamento que ficou sem resposta e não foi gravado).
+-- Só a função tchefood_fin_discard grava; um envio atrasado desse identificador é recusado para sempre.
+CREATE TABLE IF NOT EXISTS fin_discarded_groups (
+    group_id UUID PRIMARY KEY,
+    tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    discarded_by_user_id UUID NOT NULL REFERENCES staff_users(id),
+    authorized_by_manager_id UUID NOT NULL REFERENCES staff_users(id),
+    discarded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE fin_discarded_groups ENABLE ROW LEVEL SECURITY;
+
 DO $$
 DECLARE
     v_role TEXT;
@@ -77,11 +88,13 @@ BEGIN
     FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated'] LOOP
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_role) THEN
             EXECUTE format('REVOKE ALL ON fin_titles FROM %I', v_role);
+            EXECUTE format('REVOKE ALL ON fin_discarded_groups FROM %I', v_role);
         END IF;
     END LOOP;
     -- Nem a service role escreve direto: baixa e cancelamento só pelas funções (PIN e auditoria).
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
         REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON fin_titles FROM service_role;
+        REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON fin_discarded_groups FROM service_role;
     END IF;
 END $$;
 -- A leitura do aparelho também sai pelas funções (resumo, lista e conferência do lançamento),
@@ -186,8 +199,18 @@ BEGIN
 
     -- Dois envios do mesmo lançamento juntos: o segundo espera e encontra o do primeiro.
     PERFORM pg_advisory_xact_lock(hashtext('tchefood_fin_create:' || p_group_id::text));
+    -- Identificador descartado pelo gerente (tchefood_fin_discard): um envio atrasado dele não grava mais.
+    IF EXISTS (SELECT 1 FROM fin_discarded_groups d WHERE d.group_id = p_group_id) THEN
+        RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: este lançamento foi descartado; lance de novo com outro identificador.';
+    END IF;
     SELECT array_agg(t ORDER BY t.installment_no) INTO v_existing FROM fin_titles t WHERE t.group_id = p_group_id;
     IF v_existing IS NOT NULL THEN
+        -- Reenvio também só devolve o conteúdo com o PIN do gerente (sem gravar nem auditar de novo).
+        v_manager := tchefood_check_pin(v_tenant, ARRAY[p_manager_pin], ARRAY['MANAGER', 'OWNER']::user_role[], NULL,
+                                        p_performed_by, 'FIN_TITLE_CREATED', 'manager');
+        IF v_manager.id IS NULL THEN
+            RETURN jsonb_build_object('error', 'TCHEFOOD_PIN_RECUSADO');
+        END IF;
         -- Reenvio: só vale com os mesmos termos; o mesmo id com outros termos não é reenvio.
         IF (v_existing[1]).tenant_id <> v_tenant OR (v_existing[1]).kind IS DISTINCT FROM p_kind OR (v_existing[1]).description IS DISTINCT FROM v_desc
            OR (v_existing[1]).category IS DISTINCT FROM p_category OR array_length(v_existing, 1) <> v_count
@@ -299,7 +322,13 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: título não encontrado nesta loja.';
     END IF;
-    -- Reenvio: o mesmo título já baixado com os mesmos dados devolve a linha, sem pedir o PIN de novo.
+    -- O PIN vem antes de qualquer devolução: nem o reenvio devolve o título sem a autorização do gerente.
+    v_manager := tchefood_check_pin(v_tenant, ARRAY[p_manager_pin], ARRAY['MANAGER', 'OWNER']::user_role[], NULL,
+                                    p_performed_by, 'FIN_TITLE_SETTLED', 'manager');
+    IF v_manager.id IS NULL THEN
+        RETURN jsonb_build_object('error', 'TCHEFOOD_PIN_RECUSADO');
+    END IF;
+    -- Reenvio: o mesmo título já baixado com os mesmos dados devolve a linha (sem baixar nem auditar de novo).
     IF v_title.status = 'PAID' THEN
         IF v_title.paid_on = p_paid_on AND v_title.paid_method = p_method AND v_title.settled_by_user_id = v_actor.id THEN
             RETURN to_jsonb(v_title);
@@ -308,12 +337,6 @@ BEGIN
     END IF;
     IF v_title.status = 'CANCELED' THEN
         RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: este título está cancelado.';
-    END IF;
-
-    v_manager := tchefood_check_pin(v_tenant, ARRAY[p_manager_pin], ARRAY['MANAGER', 'OWNER']::user_role[], NULL,
-                                    p_performed_by, 'FIN_TITLE_SETTLED', 'manager');
-    IF v_manager.id IS NULL THEN
-        RETURN jsonb_build_object('error', 'TCHEFOOD_PIN_RECUSADO');
     END IF;
 
     PERFORM set_config('tchefood.fin_rpc', 'on', true);
@@ -365,6 +388,11 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: título não encontrado nesta loja.';
     END IF;
+    v_manager := tchefood_check_pin(v_tenant, ARRAY[p_manager_pin], ARRAY['MANAGER', 'OWNER']::user_role[], NULL,
+                                    p_performed_by, 'FIN_TITLE_CANCELED', 'manager');
+    IF v_manager.id IS NULL THEN
+        RETURN jsonb_build_object('error', 'TCHEFOOD_PIN_RECUSADO');
+    END IF;
     IF v_title.status = 'CANCELED' THEN
         IF v_title.cancel_reason = v_reason AND v_title.settled_by_user_id = v_actor.id THEN
             RETURN to_jsonb(v_title);
@@ -373,12 +401,6 @@ BEGIN
     END IF;
     IF v_title.status = 'PAID' THEN
         RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: título já baixado não se cancela.';
-    END IF;
-
-    v_manager := tchefood_check_pin(v_tenant, ARRAY[p_manager_pin], ARRAY['MANAGER', 'OWNER']::user_role[], NULL,
-                                    p_performed_by, 'FIN_TITLE_CANCELED', 'manager');
-    IF v_manager.id IS NULL THEN
-        RETURN jsonb_build_object('error', 'TCHEFOOD_PIN_RECUSADO');
     END IF;
 
     PERFORM set_config('tchefood.fin_rpc', 'on', true);
@@ -574,6 +596,53 @@ BEGIN
 END;
 $$;
 
+-- Descartar um lançamento que ficou sem resposta: definitivo e no servidor, com a mesma trava da criação.
+-- Se a gravação original já aconteceu (ou terminou depois da conferência), devolve as parcelas e NÃO descarta;
+-- se não, registra o identificador para sempre e um envio atrasado dele deixa de gravar.
+CREATE OR REPLACE FUNCTION tchefood_fin_discard(p_performed_by UUID, p_manager_pin VARCHAR, p_group_id UUID) RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+    v_tenant UUID := tchefood_tenant();
+    v_actor staff_users%ROWTYPE;
+    v_manager staff_users%ROWTYPE;
+    v_rows JSONB;
+BEGIN
+    IF v_tenant IS NULL THEN
+        RAISE EXCEPTION 'TCHEFOOD_AUTH: token sem loja (tenant_id).';
+    END IF;
+    IF p_group_id IS NULL OR p_performed_by IS NULL THEN
+        RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: descarte sem identificador ou sem operador.';
+    END IF;
+    v_actor := tchefood_fin_actor(v_tenant, p_performed_by);
+    PERFORM pg_advisory_xact_lock(hashtext('tchefood_fin_create:' || p_group_id::text));
+    v_manager := tchefood_check_pin(v_tenant, ARRAY[p_manager_pin], ARRAY['MANAGER', 'OWNER']::user_role[], NULL,
+                                    p_performed_by, 'FIN_GROUP_DISCARDED', 'manager');
+    IF v_manager.id IS NULL THEN
+        RETURN jsonb_build_object('error', 'TCHEFOOD_PIN_RECUSADO');
+    END IF;
+    SELECT jsonb_agg(to_jsonb(t) ORDER BY t.installment_no) INTO v_rows
+      FROM fin_titles t WHERE t.tenant_id = v_tenant AND t.group_id = p_group_id;
+    IF v_rows IS NOT NULL THEN
+        RETURN jsonb_build_object('status', 'EXISTS', 'rows', v_rows);
+    END IF;
+    IF EXISTS (SELECT 1 FROM fin_titles t WHERE t.group_id = p_group_id) THEN
+        RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: identificador de outra loja.';
+    END IF;
+    INSERT INTO fin_discarded_groups (group_id, tenant_id, discarded_by_user_id, authorized_by_manager_id)
+    VALUES (p_group_id, v_tenant, v_actor.id, v_manager.id)
+    ON CONFLICT (group_id) DO NOTHING;
+    IF NOT EXISTS (SELECT 1 FROM fin_discarded_groups d WHERE d.group_id = p_group_id AND d.tenant_id = v_tenant) THEN
+        RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: identificador de outra loja.';
+    END IF;
+    INSERT INTO audit_logs (tenant_id, order_id, performed_by_user_id, authorized_by_manager_id, action_type, amount_impact,
+                            reason, whatsapp_alert_sent, metadata)
+    VALUES (v_tenant, NULL, v_actor.id, v_manager.id, 'FIN_GROUP_DISCARDED', 0,
+            'Lançamento sem resposta descartado (não foi gravado)', FALSE,
+            jsonb_build_object('group_id', p_group_id, 'manager_id', v_manager.id, 'server_verified', true));
+    RETURN jsonb_build_object('status', 'DISCARDED', 'rows', '[]'::jsonb);
+END;
+$$;
+
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
@@ -593,5 +662,7 @@ BEGIN
         GRANT EXECUTE ON FUNCTION tchefood_fin_list(UUID, VARCHAR, VARCHAR, VARCHAR, JSONB, INT) TO authenticated;
         REVOKE ALL ON FUNCTION tchefood_fin_group(UUID, VARCHAR, UUID) FROM PUBLIC, anon;
         GRANT EXECUTE ON FUNCTION tchefood_fin_group(UUID, VARCHAR, UUID) TO authenticated;
+        REVOKE ALL ON FUNCTION tchefood_fin_discard(UUID, VARCHAR, UUID) FROM PUBLIC, anon;
+        GRANT EXECUTE ON FUNCTION tchefood_fin_discard(UUID, VARCHAR, UUID) TO authenticated;
     END IF;
 END $$;

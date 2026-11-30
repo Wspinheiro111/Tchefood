@@ -14,7 +14,7 @@ import { parseMoneyInput } from '../lib/cashRegister';
 import { formatBRL, fromCents, toCents } from '../lib/money';
 import { uuid } from '../lib/ids';
 import {
-  brasiliaToday, cancelTitle, categoryLabel, createTitles, FIN_METHOD_LABEL, FIN_OFFLINE, findGroup, fetchSummary, formatDay, isValidDay, listPage,
+  brasiliaToday, cancelTitle, categoryLabel, createTitles, discardGroup, FIN_METHOD_LABEL, FIN_OFFLINE, findGroup, fetchSummary, formatDay, isValidDay, listPage,
   MAX_INSTALLMENTS, PAYABLE_CATEGORIES, RECEIVABLE_CATEGORIES, settleTitle, situationOf, splitInstallments,
   type FinCategory, type FinCursor, type FinFilter, type FinKind, type FinMethod, type FinReader, type FinSituation, type FinSummary, type FinTitle,
 } from '../lib/financeiro';
@@ -175,11 +175,19 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
       setLoading(false);
       return setLoadError('Sem sessão da nuvem. Entre de novo em Retaguarda › Nuvem.');
     }
-    const page = await listPage(cfg, { ...reader, kind, filter, after: next }, browserFetch);
+    const [page, sum] = await Promise.all([
+      listPage(cfg, { ...reader, kind, filter, after: next }, browserFetch),
+      fetchSummary(cfg, { ...reader, kind }, browserFetch),
+    ]);
     if (gen !== loadGen.current) return;
     setLoading(false);
     if (!page.ok) return page.refused && page.code === 'TCHEFOOD_PIN_RECUSADO' ? lockRef.current() : setLoadError(page.message);
-    setTitles((old) => [...old, ...page.value.titles.filter((t) => !old.some((o) => o.id === t.id))]);
+    if (sum.ok) setSummary(sum.value); // o resumo acompanha a página: outro aparelho pode ter baixado contas no meio
+    // Parcela já carregada que reaparece (mudou de estado em outro aparelho): vale a versão nova, uma vez só.
+    setTitles((old) => {
+      const fresh = new Map(page.value.titles.map((t) => [t.id, t]));
+      return [...old.map((o) => fresh.get(o.id) ?? o), ...page.value.titles.filter((t) => !old.some((o) => o.id === t.id))];
+    });
     setNext(page.value.next);
   };
 
@@ -295,11 +303,27 @@ function PendingBanner({ pending, reader, onResolved, onRetry }: { pending: FinP
       const r = await findGroup(cfg, { ...reader, group_id: pending.group_id }, browserFetch);
       if (!r.ok) return setError(r.message);
       if (r.value.length > 0) {
-        clearPending(pending.tenant_id);
+        clearPending(pending.tenant_id, pending.group_id);
         toast.success('O lançamento já estava gravado na nuvem.');
         return onResolved();
       }
       setCheckedEmpty(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  // Descarte definitivo no servidor (mesma trava da criação): só apaga a pendência daqui depois da confirmação.
+  const discard = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const cfg = await freshCloudConfig();
+      if (!cfg) return setError('Sem sessão da nuvem. Entre de novo em Retaguarda › Nuvem.');
+      const r = await discardGroup(cfg, { ...reader, group_id: pending.group_id }, browserFetch);
+      if (!r.ok) return setError(r.message);
+      clearPending(pending.tenant_id, pending.group_id);
+      toast.success(r.value.outcome === 'EXISTS' ? 'O lançamento já estava gravado na nuvem; nada foi descartado.' : 'Lançamento descartado.');
+      onResolved();
     } finally {
       setBusy(false);
     }
@@ -312,7 +336,7 @@ function PendingBanner({ pending, reader, onResolved, onRetry }: { pending: FinP
       <div className="flex flex-wrap gap-2">
         <Btn variant="secondary" onClick={() => void check()} disabled={busy}>Conferir na nuvem</Btn>
         {checkedEmpty && <Btn variant="gold" onClick={() => { setCheckedEmpty(false); onRetry(); }}>Repetir o lançamento</Btn>}
-        {checkedEmpty && <Btn variant="danger" onClick={() => { clearPending(pending.tenant_id); onResolved(); }}>Descartar</Btn>}
+        {checkedEmpty && <Btn variant="danger" onClick={() => void discard()} disabled={busy}>Descartar</Btn>}
       </div>
     </div>
   );
@@ -392,6 +416,10 @@ function NewTitleSheet({ open, kind, pending, tenantId, onClose, onCreated, staf
         supplier_id: kind === 'PAYABLE' && supplierId ? supplierId : null, installments: plan, saved_at: new Date().toISOString(),
       };
       // Guarda a intenção ANTES de enviar: se a resposta se perder, o aparelho sabe o que ficou em dúvida.
+      const other = loadPending(tenantId);
+      if (other && other.group_id !== intent.group_id) {
+        return setError('Outro lançamento ficou em dúvida neste aparelho (talvez em outra aba). Feche esta janela e confira antes de lançar.');
+      }
       if (!savePending(intent)) return setError('Este aparelho não conseguiu guardar o lançamento para conferir depois. Libere o armazenamento do navegador e tente de novo.');
       const r = await createTitles(cfg, {
         group_id: intent.group_id,
@@ -412,10 +440,10 @@ function NewTitleSheet({ open, kind, pending, tenantId, onClose, onCreated, staf
           return onClose();
         }
         // Recusa da nuvem (PIN, dado inválido): nada foi gravado. Repetindo um lançamento antigo, o pendente fica até conferir.
-        if (!pending) clearPending(tenantId);
+        if (!pending) clearPending(tenantId, intent.group_id);
         return setError(r.message);
       }
-      clearPending(tenantId);
+      clearPending(tenantId, intent.group_id);
       toast.success(plan.length > 1 ? `${plan.length} parcelas lançadas.` : 'Lançamento feito.');
       onCreated();
     } finally {

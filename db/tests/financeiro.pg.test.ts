@@ -9,7 +9,7 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { cancelTitle, createTitles, fetchSummary, findGroup, listPage, settleTitle, splitInstallments, type FinCursor, type FinTitle } from '../../src/lib/financeiro';
+import { cancelTitle, createTitles, discardGroup, fetchSummary, findGroup, listPage, settleTitle, splitInstallments, type FinCursor, type FinTitle } from '../../src/lib/financeiro';
 import { createSupabaseLikeDb, pgTargetFromEnv, postgrestFetch, psql, psqlFile, type PgTarget } from './postgrestEmulator';
 
 const target = pgTargetFromEnv();
@@ -122,8 +122,10 @@ describe.skipIf(!target)('financeiro: contas a pagar e a receber com o banco rea
     expect(sql(`SELECT count(*) FROM fin_titles WHERE group_id = '${input.group_id}';`)).toBe('0');
     expect((await createTitles(CFG, input, mine)).ok).toBe(true);
     expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'FIN_TITLE_CREATED' AND metadata->>'group_id' = '${input.group_id}' AND authorized_by_manager_id = '${MANAGER}';`)).toBe('1');
-    // Reenvio com os mesmos termos devolve o gravado sem PIN e sem auditoria nova.
-    expect((await createTitles(CFG, { ...input, manager_pin: '0000' }, mine)).ok).toBe(true);
+    // Reenvio com PIN errado não devolve nada do gravado; com o PIN certo devolve, sem auditoria nova.
+    const replayWrong = await createTitles(CFG, { ...input, manager_pin: '0000' }, mine);
+    expect(!replayWrong.ok && replayWrong.code).toBe('TCHEFOOD_PIN_RECUSADO');
+    expect((await createTitles(CFG, input, mine)).ok).toBe(true);
     expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'FIN_TITLE_CREATED' AND metadata->>'group_id' = '${input.group_id}';`)).toBe('1');
   });
 
@@ -355,8 +357,10 @@ describe.skipIf(!target)('financeiro: contas a pagar e a receber com o banco rea
     const audit = sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'FIN_TITLE_SETTLED' AND metadata->>'title_id' = '${t!.id}' AND authorized_by_manager_id = '${MANAGER}';`);
     expect(audit).toBe('1');
 
-    // Reenvio com os mesmos dados devolve o gravado, sem pedir o PIN e sem auditoria nova.
-    const replay = await settleTitle(CFG, { title_id: t!.id, paid_on: '2026-11-29', method: 'PIX', staff_id: MANAGER, manager_pin: '0000' }, mine);
+    // Reenvio com PIN errado não devolve a baixa; com o PIN certo devolve o gravado, sem auditoria nova.
+    const replayWrong = await settleTitle(CFG, { title_id: t!.id, paid_on: '2026-11-29', method: 'PIX', staff_id: MANAGER, manager_pin: '0000' }, mine);
+    expect(!replayWrong.ok && replayWrong.code).toBe('TCHEFOOD_PIN_RECUSADO');
+    const replay = await settleTitle(CFG, { title_id: t!.id, paid_on: '2026-11-29', method: 'PIX', staff_id: MANAGER, manager_pin: PIN }, mine);
     expect(replay.ok).toBe(true);
     expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'FIN_TITLE_SETTLED' AND metadata->>'title_id' = '${t!.id}';`)).toBe('1');
     // Outra forma ou outra data não é reenvio: título já baixado.
@@ -420,5 +424,79 @@ describe.skipIf(!target)('financeiro: contas a pagar e a receber com o banco rea
     const r = psql(target!, `BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claims', '{"role":"authenticated","tenant_id":"${TENANT}"}', true) \\g /dev/null
       INSERT INTO audit_logs (tenant_id, performed_by_user_id, authorized_by_manager_id, action_type, reason) VALUES ('${TENANT}', '${MANAGER}', '${MANAGER}', 'FIN_TITLE_SETTLED', 'falsa'); COMMIT;`, DB);
     expect(r.ok).toBe(false);
+  });
+
+  it('reenvio de baixa e de cancelamento com PIN errado não devolve nem muda nada', async () => {
+    const [t] = await create({ description: 'Reenvio sem PIN' });
+    const [u] = await create({ description: 'Reenvio de cancelamento' });
+    const paid = await settleTitle(CFG, { title_id: t!.id, paid_on: '2026-11-29', method: 'PIX', staff_id: MANAGER, manager_pin: PIN }, mine);
+    expect(paid.ok).toBe(true);
+    const canceled = await cancelTitle(CFG, { title_id: u!.id, reason: 'duplicado por engano', staff_id: MANAGER, manager_pin: PIN }, mine);
+    expect(canceled.ok).toBe(true);
+    const audits = sql(`SELECT count(*) FROM audit_logs WHERE action_type IN ('FIN_TITLE_SETTLED', 'FIN_TITLE_CANCELED') AND metadata->>'title_id' IN ('${t!.id}', '${u!.id}');`);
+    const s1 = await settleTitle(CFG, { title_id: t!.id, paid_on: '2026-11-29', method: 'PIX', staff_id: MANAGER, manager_pin: '0000' }, mine);
+    const c1 = await cancelTitle(CFG, { title_id: u!.id, reason: 'duplicado por engano', staff_id: MANAGER, manager_pin: '0000' }, mine);
+    expect(!s1.ok && s1.code).toBe('TCHEFOOD_PIN_RECUSADO');
+    expect(!c1.ok && c1.code).toBe('TCHEFOOD_PIN_RECUSADO');
+    expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type IN ('FIN_TITLE_SETTLED', 'FIN_TITLE_CANCELED') AND metadata->>'title_id' IN ('${t!.id}', '${u!.id}');`)).toBe(audits);
+    // Com o PIN certo o reenvio devolve o gravado, sem gravar de novo.
+    expect((await settleTitle(CFG, { title_id: t!.id, paid_on: '2026-11-29', method: 'PIX', staff_id: MANAGER, manager_pin: PIN }, mine)).ok).toBe(true);
+    expect((await cancelTitle(CFG, { title_id: u!.id, reason: 'duplicado por engano', staff_id: MANAGER, manager_pin: PIN }, mine)).ok).toBe(true);
+    expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type IN ('FIN_TITLE_SETTLED', 'FIN_TITLE_CANCELED') AND metadata->>'title_id' IN ('${t!.id}', '${u!.id}');`)).toBe(audits);
+  });
+
+  it('descarte definitivo: conferência vazia, descarte, e o envio atrasado do mesmo identificador não grava', async () => {
+    const input = baseInput({ description: 'Conta que ficou sem resposta' });
+    // Conferência vazia (a gravação original ainda não terminou) e descarte com PIN.
+    const empty = await findGroup(CFG, { ...READER, group_id: input.group_id }, mine);
+    expect(empty.ok && empty.value).toEqual([]);
+    const wrong = await discardGroup(CFG, { staff_id: MANAGER, manager_pin: '0000', group_id: input.group_id }, mine);
+    expect(!wrong.ok && wrong.code).toBe('TCHEFOOD_PIN_RECUSADO');
+    const cashier = await discardGroup(CFG, { staff_id: CASHIER, manager_pin: PIN, group_id: input.group_id }, mine);
+    expect(!cashier.ok && cashier.message).toMatch(/gerente ou proprietário/);
+    const done = await discardGroup(CFG, { ...READER, group_id: input.group_id }, mine);
+    expect(done.ok && done.value.outcome).toBe('DISCARDED');
+    expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'FIN_GROUP_DISCARDED' AND metadata->>'group_id' = '${input.group_id}';`)).toBe('1');
+    // O envio atrasado do identificador descartado é recusado e não grava; descartar de novo é idempotente.
+    const late = await createTitles(CFG, input, mine);
+    expect(!late.ok && late.message).toMatch(/foi descartado/);
+    expect(sql(`SELECT count(*) FROM fin_titles WHERE group_id = '${input.group_id}';`)).toBe('0');
+    expect((await discardGroup(CFG, { ...READER, group_id: input.group_id }, mine)).ok).toBe(true);
+    // Lançar de novo com outro identificador funciona.
+    expect((await createTitles(CFG, { ...input, group_id: id() }, mine)).ok).toBe(true);
+  });
+
+  it('descarte depois de a gravação original terminar devolve as parcelas e não descarta', async () => {
+    const input = baseInput({ description: 'Gravou depois da conferência', installments: splitInstallments(400, 2, '2026-12-05') });
+    expect((await createTitles(CFG, input, mine)).ok).toBe(true);
+    const r = await discardGroup(CFG, { ...READER, group_id: input.group_id }, mine);
+    expect(r.ok && r.value.outcome).toBe('EXISTS');
+    expect(r.ok && r.value.rows).toHaveLength(2);
+    expect(sql(`SELECT count(*) FROM fin_discarded_groups WHERE group_id = '${input.group_id}';`)).toBe('0');
+    expect(sql(`SELECT count(*) FROM fin_titles WHERE group_id = '${input.group_id}';`)).toBe('2');
+  });
+
+  it('descarte e criação concorrentes do mesmo identificador: nunca os dois valem', async () => {
+    for (let round = 0; round < 3; round++) {
+      const input = baseInput({ description: `Concorrência ${round}` });
+      const [c, d] = await Promise.all([
+        createTitles(CFG, input, mine),
+        discardGroup(CFG, { ...READER, group_id: input.group_id }, mine),
+      ]);
+      const titles = Number(sql(`SELECT count(*) FROM fin_titles WHERE group_id = '${input.group_id}';`));
+      const discarded = Number(sql(`SELECT count(*) FROM fin_discarded_groups WHERE group_id = '${input.group_id}';`));
+      // Ou grava (e o descarte devolve EXISTS), ou descarta (e a criação é recusada): nunca os dois.
+      expect(titles > 0 && discarded > 0, `rodada ${round}`).toBe(false);
+      expect(titles + discarded).toBeGreaterThan(0);
+      if (titles > 0) expect(c.ok && d.ok && d.value.outcome).toBe('EXISTS');
+      else expect(!c.ok && d.ok && d.value.outcome).toBe('DISCARDED');
+    }
+  });
+
+  it('a tabela de descartes não é lida nem escrita direto pelo aparelho', () => {
+    const r = psql(target!, `SET ROLE authenticated; SELECT count(*) FROM fin_discarded_groups;`, DB);
+    expect(!r.ok && r.message).toMatch(/permission denied/i);
+    const w = psql(target!, `SET ROLE authenticated; INSERT INTO fin_discarded_groups (group_id, tenant_id, discarded_by_user_id, authorized_by_manager_id) VALUES ('${id()}', '${TENANT}', '${MANAGER}', '${MANAGER}');`, DB);
+    expect(!w.ok && w.message).toMatch(/permission denied/i);
   });
 });

@@ -194,7 +194,20 @@ describe('lançamento sem resposta guardado no aparelho', () => {
     expect(loadPending(U(9))).toEqual(intent());
     expect(JSON.stringify(Object.values(localStorage))).not.toMatch(/pin/i);
     expect(loadPending(U(8))).toBeNull(); // outra loja não vê
-    clearPending(U(9));
+    clearPending(U(9), intent().group_id);
+    expect(loadPending(U(9))).toBeNull();
+  });
+
+  it('outra aba não sobrescreve nem apaga o lançamento em dúvida de outro identificador', () => {
+    localStorage.clear();
+    const a = intent();
+    const b = intent({ group_id: U(77) });
+    expect(savePending(a)).toBe(true);
+    expect(savePending(b)).toBe(false); // não sobrescreve
+    clearPending(U(9), b.group_id); // não apaga o de A
+    expect(loadPending(U(9))?.group_id).toBe(a.group_id);
+    expect(savePending(a)).toBe(true); // o mesmo lançamento pode regravar
+    clearPending(U(9), a.group_id);
     expect(loadPending(U(9))).toBeNull();
   });
 

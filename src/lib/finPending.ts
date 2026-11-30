@@ -35,6 +35,8 @@ export function savePending(intent: FinPendingIntent): boolean {
   try {
     const st = storage();
     if (!st) return false;
+    const cur = loadPending(intent.tenant_id);
+    if (cur && cur.group_id !== intent.group_id) return false; // outra aba já deixou um lançamento em dúvida: não sobrescreve
     st.setItem(key(intent.tenant_id), JSON.stringify(intent));
     return st.getItem(key(intent.tenant_id)) !== null;
   } catch {
@@ -64,8 +66,11 @@ export function loadPending(tenantId: string): FinPendingIntent | null {
   }
 }
 
-export function clearPending(tenantId: string): void {
+/** Remove só a intenção daquele lançamento (outra aba pode ter guardado outra: ela não se apaga por engano). */
+export function clearPending(tenantId: string, groupId: string): void {
   try {
+    const cur = loadPending(tenantId);
+    if (cur && cur.group_id !== groupId) return;
     storage()?.removeItem(key(tenantId));
   } catch {
     // sem armazenamento: nada a limpar

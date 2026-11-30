@@ -455,3 +455,24 @@ export async function findGroup(cfg: SyncConfig, input: FinReader & { group_id: 
   if (rows.some((x) => x === null || x.group_id !== input.group_id)) return { ok: false, refused: false, message: 'Resposta inválida da nuvem.' };
   return { ok: true, value: rows as FinTitle[] };
 }
+
+export type FinDiscardOutcome = 'DISCARDED' | 'EXISTS';
+
+/** Descarte definitivo no servidor de um lançamento sem resposta: se a gravação original já existe, devolve as parcelas e não descarta. */
+export async function discardGroup(cfg: SyncConfig, input: FinReader & { group_id: UUID }, fetchFn: FetchLike): Promise<FinResult<{ outcome: FinDiscardOutcome; rows: FinTitle[] }>> {
+  const r = await call(cfg, fetchFn, 'rpc/tchefood_fin_discard', {
+    method: 'POST',
+    body: { p_performed_by: input.staff_id, p_manager_pin: input.manager_pin, p_group_id: input.group_id },
+  });
+  if (!r.ok) return r;
+  if (pinRefused(r.value)) return { ok: false, refused: true, message: FIN_PIN_REFUSED, code: 'TCHEFOOD_PIN_RECUSADO' };
+  const v = r.value as { status?: unknown; rows?: unknown } | null;
+  if (!v || typeof v !== 'object' || (v.status !== 'DISCARDED' && v.status !== 'EXISTS') || !Array.isArray(v.rows)) {
+    return { ok: false, refused: false, message: 'Resposta inválida da nuvem.' };
+  }
+  const rows = v.rows.map(parseTitleRow);
+  if (rows.some((x) => x === null || x.group_id !== input.group_id) || (v.status === 'EXISTS') !== (rows.length > 0)) {
+    return { ok: false, refused: false, message: 'Resposta inválida da nuvem.' };
+  }
+  return { ok: true, value: { outcome: v.status, rows: rows as FinTitle[] } };
+}

@@ -42,6 +42,11 @@ function server(url: string, body: Record<string, unknown> | null): { status: nu
     titles = [...titles, ...made];
     return { status: 200, body: made };
   }
+  if (body && url.includes('tchefood_fin_discard')) {
+    if (body.p_manager_pin !== OWNER_PIN) return { status: 200, body: { error: 'TCHEFOOD_PIN_RECUSADO' } };
+    const found = titles.filter((t) => t.group_id === body.p_group_id);
+    return { status: 200, body: found.length > 0 ? { status: 'EXISTS', rows: found } : { status: 'DISCARDED', rows: [] } };
+  }
   if (!body || !/tchefood_fin_(overview|list|group)/.test(url)) return null;
   if (body.p_manager_pin !== OWNER_PIN) return { status: 200, body: { error: 'TCHEFOOD_PIN_RECUSADO' } };
   const rank = (t: Record<string, unknown>) => (t.status === 'OPEN' ? 0 : t.status === 'PAID' ? 1 : 2);
@@ -115,6 +120,7 @@ async function openFinanceiro() {
 const pendingKeys = () => Object.keys(localStorage).filter((k) => k.startsWith('tchefood.fin.pending.'));
 const pendingStored = () => pendingKeys().map((k) => localStorage.getItem(k)).join('');
 const readCalls = () => calls.filter((c) => /tchefood_fin_(overview|list|group)/.test(c.url));
+const discardCalls = () => calls.filter((c) => c.url.includes('tchefood_fin_discard'));
 const createCalls = () => calls.filter((c) => c.url.includes('tchefood_fin_create'));
 
 describe('Financeiro (tela)', () => {
@@ -298,6 +304,53 @@ describe('Financeiro (tela)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Descartar' }));
     await waitFor(() => expect(screen.queryByText(/ficou sem resposta da nuvem/)).toBeNull());
     expect(pendingKeys()).toHaveLength(0);
+    // O descarte é definitivo no servidor: a nuvem foi avisada com o identificador do lançamento.
+    expect(discardCalls()).toHaveLength(1);
+    expect(discardCalls()[0]!.body!.p_group_id).toBe(createCalls()[0]!.body!.p_group_id);
+  });
+
+  it('descartar sem a nuvem confirmar mantém a pendência; se a gravação já terminou, não descarta', async () => {
+    await openFinanceiro();
+    await fillNewTitle();
+    nextReply = (url) => (url.includes('tchefood_fin_create') ? { status: 503, body: 'x' } : null);
+    await pinKeys(OWNER_PIN);
+    await waitFor(() => expect(screen.getByText(/ficou sem resposta da nuvem/)).toBeTruthy());
+    nextReply = () => null;
+    fireEvent.click(screen.getByRole('button', { name: 'Conferir na nuvem' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Descartar' })).toBeTruthy());
+    // A nuvem não responde ao descarte: a pendência fica.
+    nextReply = (url) => (url.includes('tchefood_fin_discard') ? { status: 503, body: 'x' } : null);
+    fireEvent.click(screen.getByRole('button', { name: 'Descartar' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(pendingKeys()).toHaveLength(1);
+    // A gravação original terminou depois da conferência: o servidor devolve as parcelas e nada é descartado.
+    const group = String(createCalls()[0]!.body!.p_group_id);
+    titles = [...titles, title({ id: T(900), group_id: group, description: 'Compra de carne' })];
+    nextReply = () => null;
+    fireEvent.click(screen.getByRole('button', { name: 'Descartar' }));
+    await waitFor(() => expect(screen.queryByText(/ficou sem resposta da nuvem/)).toBeNull());
+    expect(pendingKeys()).toHaveLength(0);
+    expect(createCalls()).toHaveLength(1);
+  });
+
+  it('dois aparelhos: parcela baixada no outro aparelho aparece uma vez só, já baixada, ao continuar a paginação', async () => {
+    titles = Array.from({ length: 120 }, (_, i) => title({ id: T(100 + i), group_id: T(300 + i), description: `Conta ${String(i).padStart(3, '0')}`, due_date: '2027-01-15', amount: 10 }));
+    setup('own');
+    render(<Financeiro />);
+    await pinKeys(OWNER_PIN);
+    await waitFor(() => expect(screen.getByText('Conta 000')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Todas' }));
+    await waitFor(() => expect(screen.getByText('Conta 000')).toBeTruthy());
+    expect(screen.getByRole('button', { name: 'Cancelar Conta 000' })).toBeTruthy();
+    // O outro aparelho baixa a Conta 000 (ela muda de posição na lista).
+    titles = titles.map((t) => (t.id === T(100) ? { ...t, status: 'PAID', paid_on: '2026-11-30', paid_method: 'PIX', settled_by_user_id: T(3), authorized_by_manager_id: T(3), settled_at: '2026-11-30T15:00:00Z' } : t));
+    fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
+    await waitFor(() => expect(screen.getByText('Conta 050')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Carregar mais/ })).toBeNull());
+    expect(screen.getAllByText('Conta 000')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Cancelar Conta 000' })).toBeNull(); // sem Pagar/Cancelar: já foi baixada
+    expect(screen.getByLabelText('Resumo').textContent).toMatch(/1\.190,00/); // o resumo acompanha a página
   });
 
   it('repetir o lançamento invalida a conferência: sem nova conferência não oferece descartar', async () => {
