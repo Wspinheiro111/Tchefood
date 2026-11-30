@@ -311,7 +311,7 @@ function PendingBanner({ pending, reader, onResolved, onRetry }: { pending: FinP
       {error && <p role="alert" className="font-semibold text-rose-700">{error}</p>}
       <div className="flex flex-wrap gap-2">
         <Btn variant="secondary" onClick={() => void check()} disabled={busy}>Conferir na nuvem</Btn>
-        {checkedEmpty && <Btn variant="gold" onClick={onRetry}>Repetir o lançamento</Btn>}
+        {checkedEmpty && <Btn variant="gold" onClick={() => { setCheckedEmpty(false); onRetry(); }}>Repetir o lançamento</Btn>}
         {checkedEmpty && <Btn variant="danger" onClick={() => { clearPending(pending.tenant_id); onResolved(); }}>Descartar</Btn>}
       </div>
     </div>

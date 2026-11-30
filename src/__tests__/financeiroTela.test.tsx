@@ -300,6 +300,26 @@ describe('Financeiro (tela)', () => {
     expect(pendingKeys()).toHaveLength(0);
   });
 
+  it('repetir o lançamento invalida a conferência: sem nova conferência não oferece descartar', async () => {
+    await openFinanceiro();
+    await fillNewTitle();
+    nextReply = (url) => (url.includes('tchefood_fin_create') ? { status: 503, body: 'x' } : null);
+    await pinKeys(OWNER_PIN);
+    await waitFor(() => expect(screen.getByText(/ficou sem resposta da nuvem/)).toBeTruthy());
+    nextReply = () => null;
+    fireEvent.click(screen.getByRole('button', { name: 'Conferir na nuvem' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Repetir o lançamento' })).toBeTruthy());
+    // A repetição também perde a resposta (pode ter gravado): a conferência antiga não vale mais.
+    nextReply = (url) => (url.includes('tchefood_fin_create') ? { status: 503, body: 'x' } : null);
+    fireEvent.click(screen.getByRole('button', { name: 'Repetir o lançamento' }));
+    await pinKeys(OWNER_PIN);
+    await waitFor(() => expect(createCalls()).toHaveLength(2));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Conferir na nuvem' })).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Descartar' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Repetir o lançamento' })).toBeNull();
+    expect(pendingKeys()).toHaveLength(1);
+  });
+
   it('PIN recusado ao lançar não deixa pendência (nada foi enviado como gravado)', async () => {
     await openFinanceiro();
     await fillNewTitle();
