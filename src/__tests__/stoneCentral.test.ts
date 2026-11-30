@@ -152,6 +152,61 @@ describe('relato da versão pendente (syncStoneCentral)', () => {
   });
 });
 
+describe('retorno depois de a trava já ter saído (Codex em f121fe0)', () => {
+  /** A saída completa de "não foi cobrado": relato, liberação (apaga o registro local da reserva), trava removida, confirmação. */
+  async function leave() {
+    const before = nativeHold(4);
+    expect(await reportStoneSettled(before, deps())).toEqual({ ok: true });
+    expect(central.release()).toEqual({ ok: true });
+    ledger.endLocalClaim(KEY);
+    const withSecret = hold()!;
+    holds.purgeReviewHolds(ORDER);
+    expect(hold()).toBeNull();
+    await confirmStoneCentral(withSecret, deps());
+    expect(central.reserved()).toBe(false);
+  }
+  it('a recuperação recria a trava sem o segredo: o relato do retorno novo ainda vai e o valor volta a ficar reservado', async () => {
+    await leave();
+    // A recuperação do livro não conhece o segredo da reserva.
+    nativeHold(6);
+    expect(stoneCentralTarget(hold()!)).toEqual({ key: KEY, token: TOKEN, nativeId: ID, rev: 6 });
+    expect(await syncStoneCentral(deps())).toMatchObject({ reported: 1, uncovered: [] });
+    expect(central.log.at(-1)).toBe('report 6/0');
+    expect(central.reserved()).toBe(true);
+    expect(hold()).toMatchObject({ code: 'CLAIM_RELEASED', reason: STONE_RETURN_COVERED, central: { token: TOKEN, seen: 6, settled: 4, covered: true } });
+  });
+  it('vale depois de reiniciar o app (o segredo fica gravado, não só na memória) e com o saldo já usado avisa a tela', async () => {
+    await leave();
+    central.free = false;
+    // Gravado no aparelho, fora da trava, sem a marca de recusa da versão antiga.
+    expect(JSON.parse(localStorage.getItem(`tchefood.stoneCentralRetired.v1:${KEY}`)!).central).toEqual({ token: TOKEN, native_id: ID, seen: 4, settled: 4 });
+    nativeHold(6);
+    const out = await syncStoneCentral(deps());
+    expect(out.uncovered.map((h) => h.idempotency_key)).toEqual([KEY]);
+    expect(hold()).toMatchObject({ code: 'CLAIM_RELEASED', reason: STONE_RETURN_NOT_COVERED });
+  });
+  it('a saída pela tela (clearReviewHold) guarda o que a trava tinha na hora, e a memória serve se o aparelho não grava', async () => {
+    nativeHold(4, { evidence: { nsu: '1' }, central: { token: TOKEN, native_id: ID, seen: 4, settled: 4, refused: 4 } });
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => {
+      throw new Error('cheio');
+    };
+    try {
+      expect(holds.clearReviewHold(ORDER, KEY, { authorized: true })).toBe(true);
+    } finally {
+      Storage.prototype.setItem = set;
+    }
+    expect(hold()).toBeNull();
+    expect(nativeHold(6).central).toEqual({ token: TOKEN, native_id: ID, seen: 4, settled: 4 });
+  });
+  it('só o segredo de trava que tinha relato é guardado; outra chave não o recebe', async () => {
+    await leave();
+    holds.setReviewHold({ order_id: ORDER, amount: 150, reason: 'x', code: 'TIMEOUT', method: 'CREDIT', acquirer: 'STONE', idempotency_key: 'k-outra', item_ids: [], evidence: stoneEvidence({ ...item(2), idempotency_key: 'k-outra' } as never) });
+    expect(holds.getReviewHoldByKey('k-outra')!.central).toBeUndefined();
+    expect(stoneCentralTarget(holds.getReviewHoldByKey('k-outra')!)).toBeNull();
+  });
+});
+
 describe('relato do encerramento antes da liberação (reportStoneSettled) e confirmação depois (confirmStoneCentral)', () => {
   it('guarda o segredo na trava ANTES da chamada e só responde ok com a confirmação do servidor', async () => {
     const h = nativeHold();

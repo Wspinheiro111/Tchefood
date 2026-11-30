@@ -283,13 +283,68 @@ export function getReviewHoldByKey(key: string): ReviewHold | null {
   return memory.get(key) ?? null;
 }
 
+/**
+ * O relato ao servidor (segredo da reserva e versões) das travas da Stone que já saíram, por chave do pagamento (Codex
+ * em f121fe0, PR #75): a Stone pode mandar outro retorno DEPOIS de a trava sair, a recuperação recria a trava sem o
+ * segredo, e sem ele o servidor não ficaria sabendo. Guardado fora da trava, no mesmo armazenamento; ficam os
+ * RETIRED_MAX mais novos (o livro nativo também guarda por quantidade, não por tempo).
+ */
+const RETIRED_PREFIX = 'tchefood.stoneCentralRetired.v1:';
+const RETIRED_MAX = 500;
+type Central = NonNullable<ReviewHold['central']>;
+/** Só quando não há armazenamento (ou a gravação falhou): vale até o app fechar. */
+const retiredMemory = new Map<string, Central>();
+
+function retireCentral(h: ReviewHold): void {
+  if (!h.idempotency_key || !h.central) return;
+  // `refused` é da versão que a trava mostrava; a trava nova mostra outra.
+  const { refused: _refused, ...central } = h.central;
+  const st = storage();
+  try {
+    if (!st) throw new Error('sem armazenamento');
+    st.setItem(RETIRED_PREFIX + h.idempotency_key, JSON.stringify({ at: Date.now(), central }));
+    retiredMemory.delete(h.idempotency_key);
+    const all: Array<[string, number]> = [];
+    for (let i = 0; i < st.length; i++) {
+      const k = st.key(i);
+      if (!k || !k.startsWith(RETIRED_PREFIX)) continue;
+      let at = 0;
+      try {
+        at = Number((JSON.parse(st.getItem(k) ?? '{}') as { at?: unknown }).at) || 0;
+      } catch {
+        at = 0;
+      }
+      all.push([k, at]);
+    }
+    all.sort((x, y) => y[1] - x[1]);
+    for (const [k] of all.slice(RETIRED_MAX)) st.removeItem(k);
+  } catch {
+    retiredMemory.set(h.idempotency_key, central);
+  }
+}
+
+function retiredCentral(key: string): Central | undefined {
+  const mem = retiredMemory.get(key);
+  if (mem) return mem;
+  try {
+    const raw = storage()?.getItem(RETIRED_PREFIX + key);
+    if (!raw) return undefined;
+    const c = (JSON.parse(raw) as { central?: Partial<Central> }).central;
+    if (!c || typeof c.token !== 'string' || !c.token || typeof c.native_id !== 'string' || !Number.isSafeInteger(c.seen) || !Number.isSafeInteger(c.settled)) return undefined;
+    return { token: c.token, native_id: c.native_id, seen: c.seen as number, settled: c.settled as number, ...(typeof c.covered === 'boolean' ? { covered: c.covered } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Grava (ou troca) a trava DESTE pagamento; as outras travas da comanda ficam. */
 export function setReviewHold(hold: Omit<ReviewHold, 'created_at'> & { created_at?: string }): ReviewHold {
   load();
   const key = reviewHoldKey(hold);
   const prev = memory.get(key);
   // O relato ao servidor (central) não se perde quando a trava é regravada por quem não o conhece (recuperação, telas).
-  const central = hold.central ?? prev?.central;
+  // Trava recriada depois de ter saído (retorno tardio visto pela recuperação): o segredo guardado na saída volta.
+  const central = hold.central ?? prev?.central ?? (hold.idempotency_key ? retiredCentral(hold.idempotency_key) : undefined);
   const full = { ...hold, ...(central ? { central } : {}), created_at: prev?.created_at ?? new Date().toISOString() };
   memory.set(key, full);
   persist([[key, full]]);
@@ -332,6 +387,7 @@ export function purgeReviewHolds(orderId: string): void {
   const removed: Array<[string, null]> = [];
   for (const [k, h] of [...memory.entries()]) {
     if (h.order_id !== orderId) continue;
+    retireCentral(h);
     memory.delete(k);
     removed.push([k, null]);
   }
@@ -370,6 +426,8 @@ export function clearReviewHold(orderId: string, key?: string, opts: ClearOption
   // Pela chave, não pelo objeto: uma guarda pode ter regravado a trava (evidência nova) antes de aprovar a saída.
   for (const h of cleared) {
     const k = reviewHoldKey(h);
+    // A versão de agora (uma guarda pode ter regravado a trava), com o relato ao servidor que ela guarda.
+    retireCentral(memory.get(k) ?? h);
     if (memory.delete(k)) removed.push([k, null]);
   }
   persist(removed);

@@ -64,6 +64,9 @@ a versão nova e a trava vira estorno obrigatório. Falha em (2) ou (3): nada sa
 - App fechado entre a liberação e a confirmação: o saldo fica protegido até 5 minutos. Ao reabrir, a trava ainda está
   no aparelho, com o segredo da reserva e o que já foi relatado (campo `central` da trava: a liberação apaga o registro
   local da reserva, e o relato do retorno tardio ainda precisa do segredo); o livro é relido e o que falta é reenviado.
+- Retorno tardio DEPOIS de a trava ter saído: na saída, o segredo da reserva e o que já foi relatado ficam guardados
+  fora da trava, por chave do pagamento (os 500 mais novos). A recuperação do livro recria a trava com a mesma chave,
+  o que estava guardado volta para ela, e o relato da versão nova segue como no item abaixo.
 - Retorno tardio com o aparelho sem conexão: a trava mostra a versão nova e `syncStoneCentral()` a relata quando a
   conexão volta (roda junto da recuperação do livro, ao abrir o app e a cada 30 s, e depois de cada saída de trava).
 - Estorno do retorno tardio: o servidor registra o estorno (PIN do gerente), o livro encerra a versão, o servidor fica
