@@ -349,7 +349,7 @@ function RatingCard({ r, badge }: { r: ReviewSummary; badge: string }) {
                 const qty = r.distribution[n - 1] ?? 0;
                 return (
                   <li key={n} className="grid grid-cols-[1.5rem_1fr_2rem] items-center gap-2">
-                    <span className="font-bold">{n}</span>
+                    <span className="font-bold">{n}★</span>
                     <Bar pct={(qty / r.count) * 100} tone={n >= 4 ? 'bg-verde' : n === 3 ? 'bg-amarelo' : 'bg-brasa'} />
                     <span className="text-right tabular-nums">{qty}</span>
                   </li>
@@ -362,7 +362,7 @@ function RatingCard({ r, badge }: { r: ReviewSummary; badge: string }) {
               <div className="mb-1 text-xs font-black uppercase text-slate-500">O que reclamaram</div>
               <ul className="space-y-1 text-sm">
                 {r.complaints.map((c) => (
-                  <li key={c.id}><b>{c.score}</b> “{c.comment}” <span className="text-xs text-slate-500">{new Date(c.created_at).toLocaleDateString('pt-BR')}</span></li>
+                  <li key={c.id}><b>{c.score}★</b> “{c.comment}” <span className="text-xs text-slate-500">{new Date(c.created_at).toLocaleDateString('pt-BR')}</span></li>
                 ))}
               </ul>
             </div>

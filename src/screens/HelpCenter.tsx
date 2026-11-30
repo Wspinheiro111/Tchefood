@@ -36,7 +36,7 @@ export function searchArticles(articles: ReadonlyArray<HelpArticle>, query: stri
 }
 
 function Mark({ on }: { on: boolean }) {
-  return on ? <span aria-label="sim" className="font-bold text-verde"></span> : <span aria-label="não" className="text-slate-300">—</span>;
+  return on ? <span aria-label="sim" className="font-bold text-verde">✓</span> : <span aria-label="não" className="text-slate-300">—</span>;
 }
 
 function MatrixTable({ head, rows }: { head: string[]; rows: Array<{ label: string; note?: string; cells: boolean[] }> }) {

@@ -412,7 +412,7 @@ function AuditCenter() {
               </dl>
             </div>
             <div className="rounded-2xl bg-[#0b141a] p-3">
-              <div className="mb-2 flex items-center gap-2 text-xs text-emerald-600"><MessageCircle className="h-4 w-4" /> WhatsApp do Proprietário {l.whatsapp_alert_sent ? '· enviado ' : '· sem alerta'}</div>
+              <div className="mb-2 flex items-center gap-2 text-xs text-emerald-600"><MessageCircle className="h-4 w-4" /> WhatsApp do Proprietário {l.whatsapp_alert_sent ? '· enviado ✓✓' : '· sem alerta'}</div>
               <div className="whitespace-pre-wrap rounded-lg rounded-tl-none bg-[#005c4b] p-2 text-xs text-white">{whatsappAlertText(l, staff, tables, orders)}</div>
             </div>
           </article>
