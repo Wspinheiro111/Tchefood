@@ -25,6 +25,7 @@ A maquininha Stone recebe a cobrança do servidor (não do app). É o caminho de
 
 ## Limites conhecidos (PRs seguintes)
 
-- PR 2: cadastro da maquininha Stone na tela e o driver do aparelho (reserva → criar → consultar → registrar o pagamento). Cobrança aprovada cujo pagamento nunca é registrado mantém a reserva.
+- PR 2a: cadastro da maquininha Stone na Retaguarda (aba "Stone nuvem": número de série da etiqueta, nome, ativar/desativar; exige nuvem e permissão Loja; série fixa depois do cadastro, guardada em maiúsculas; só cadastro, sem cobrança).
+- PR 2b: o driver do aparelho (reserva → criar → consultar → registrar o pagamento). Cobrança aprovada cujo pagamento nunca é registrado mantém a reserva.
 - PR 3: webhook, nova tentativa de fechar o pedido pago e impressão.
 - Estorno de cobrança Stone aprovada não existe ainda.
