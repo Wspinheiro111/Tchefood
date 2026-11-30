@@ -659,6 +659,37 @@ describe('estorno de pagamento recusado pelo servidor (PAYMENT_REJECTED) com pen
     expect(central.reserved()).toBe(false);
   });
 
+  it('Codex em 6eb94b9: recusa registrada com a chave, aprovação depois e a reserva ainda ABERTA: a trava de estorno libera a reserva pelo mesmo caminho e o estorno é confirmado', async () => {
+    const declined = { id: 'p-recusa', order_id: ORDER, idempotency_key: KEY, status: 'DECLINED' };
+    const before = st().payments;
+    useTcheStore.setState({ payments: [...before, declined] } as never);
+    try {
+      const hold = holds.setReviewHold({ ...nativeHold(item(4), 'STONE_RESULT_CHANGED'), code: 'CLAIM_RELEASED' });
+      const AUDIT = '11111111-2222-4333-8444-555555555555';
+      const { d, calls } = deps([OPEN, [200, `{"status":"released","idempotency_key":"${KEY}"}`], [200, JSON.stringify(AUDIT)]]);
+      const r = await confirmClaimRefunded(hold, AUTH, d as never);
+      expect(r.ok, r.ok ? '' : r.error).toBe(true);
+      expect(calls).toEqual(['tchefood_authorize_stone_refund', 'tchefood_release_payment_claim', 'tchefood_authorize_stone_refund']);
+      expect(f.get(ID)).toMatchObject({ state: 'delivered', resolvedRev: 4 });
+      expect(holds.getReviewHoldByKey(KEY)).toBeNull();
+      await waitFor(() => expect(central.log).toEqual(['report 4/4', 'release', `refund ${ID}@4`, 'report 4/4']));
+      expect(central.reserved()).toBe(false);
+    } finally {
+      useTcheStore.setState({ payments: before } as never);
+    }
+  });
+
+  it('trava CLAIM_RELEASED da Stone SEM recusa registrada e com a reserva aberta no servidor: nada é liberado por aqui (como antes)', async () => {
+    const hold = holds.setReviewHold({ ...nativeHold(item(4), 'TIMEOUT'), code: 'CLAIM_RELEASED' });
+    const { d, calls } = deps([OPEN]);
+    const r = await confirmClaimRefunded(hold, AUTH, d as never);
+    expect(r.ok).toBe(false);
+    expect(calls).toEqual(['tchefood_authorize_stone_refund']);
+    expect(central.status).toBe('open');
+    expect(f.settleCalls).toHaveLength(0);
+    expect(holds.getReviewHoldByKey(KEY)).not.toBeNull();
+  });
+
   it('rodada 13: reserva aberta e o relato ao servidor fica sem resposta: a liberação NÃO é pedida e a trava fica', async () => {
     central.offline = true;
     const hold = nativeHold(item(4), 'PAYMENT_REJECTED');

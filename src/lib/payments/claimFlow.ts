@@ -269,7 +269,10 @@ export async function confirmClaimRefunded(
   const nativeArg: [{ id: string; rev: number }] | [] = native ? [native] : [];
   let r = await authorizeClaimRefunded(key, auth.managerPin, auth.reason, meta, deps, ...nativeArg);
   // TF007 claim_consumed (já virou pagamento) não passa por aqui: não libera nem tenta de novo, só avisa.
-  if (!r.ok && r.notReleased && hold.code === 'PAYMENT_REJECTED') {
+  // Stone nativa com a recusa já registrada nesta chave e aprovação contraditória depois (Codex em 6eb94b9): a tela manteve
+  // a reserva ABERTA de propósito e a trava virou de estorno; a reserva sai aqui, pelo mesmo caminho.
+  const declinedThenApproved = native !== null && hold.code === 'CLAIM_RELEASED' && store.payments.some((p) => p.idempotency_key === key && p.status === 'DECLINED');
+  if (!r.ok && r.notReleased && (hold.code === 'PAYMENT_REJECTED' || declinedThenApproved)) {
     // A reserva ainda está aberta e vai ser liberada agora: antes, a pendência nativa da Stone (se houver) é ENCERRADA na
     // versão conferida. Pendência que só o gerente encerra: o PIN é conferido aqui antes (o servidor ainda não o aceitou).
     const plain = clearReviewHold(hold.order_id, holdKey, { authorized: false, examined, dryRun: true });
@@ -281,7 +284,8 @@ export async function confirmClaimRefunded(
     // O servidor fica sabendo da versão encerrada antes de liberar (liberada, o valor fica retido até o estorno desta versão).
     const reported = await reportStoneSettled(hold, deps);
     if (!reported.ok) return { ok: false, error: reported.error };
-    const rel = await releasePaymentClaim(key, 'Pagamento recusado pelo servidor: estornado ou devolvido ao cliente', localClaim(key)?.release_token, deps);
+    const why = declinedThenApproved ? 'Recusa registrada e aprovação da Stone depois: estornado na maquininha' : 'Pagamento recusado pelo servidor: estornado ou devolvido ao cliente';
+    const rel = await releasePaymentClaim(key, why, localClaim(key)?.release_token, deps);
     if (!rel.ok) return { ok: false, error: rel.noToken ? REFUND_NEEDS_MANAGER_RELEASE : rel.error };
     r = await authorizeClaimRefunded(key, auth.managerPin, auth.reason, meta, deps, ...nativeArg);
   }
