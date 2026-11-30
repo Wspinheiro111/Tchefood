@@ -382,12 +382,22 @@ export type StoneUnresolvedRead =
   | { status: 'ok'; items: StoneUnresolvedItem[] }
   | { status: 'error'; items: [] };
 
+function isUnresolvedShape(v: unknown): boolean {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const i = v as Record<string, unknown>;
+  const text = (x: unknown) => typeof x === 'string' && x.length > 0;
+  if (!text(i.id) || !text(i.state)) return false;
+  if (i.idempotency_key !== undefined && i.idempotency_key !== null && !text(i.idempotency_key)) return false;
+  return i.rev === undefined || typeof i.rev === 'number' || typeof i.rev === 'string';
+}
+
 export function readStoneUnresolved(): StoneUnresolvedRead {
   const bridge = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
   if (!bridge?.unresolved) return { status: 'no_bridge', items: [] };
   try {
     const parsed = JSON.parse(bridge.unresolved()) as unknown;
-    return Array.isArray(parsed) ? { status: 'ok', items: parsed as StoneUnresolvedItem[] } : { status: 'error', items: [] };
+    // Lista só vale com cada registro bem formado (id, estado e, quando há dono, a chave): lista malformada = livro ilegível (P1-75-37).
+    return Array.isArray(parsed) && parsed.every(isUnresolvedShape) ? { status: 'ok', items: parsed as StoneUnresolvedItem[] } : { status: 'error', items: [] };
   } catch {
     return { status: 'error', items: [] };
   }
@@ -451,8 +461,21 @@ function stoneNeedsManager(i: Partial<StoneUnresolvedItem>): boolean {
   return Number(i.conflicts_dropped ?? 0) > 0 || i.fingerprints_saturated === true || i.fingerprints_saturated === 'true';
 }
 
+function sameVersion(a: StoneExamined | null | undefined, b: StoneExamined | null | undefined): boolean {
+  return !!a && !!b && a.ledger_id === b.ledger_id && a.ledger_rev === b.ledger_rev;
+}
+
+/**
+ * Duas regras separadas (auditoria #75 r9):
+ *  1. TODA trava Stone com versão do livro respeita a versão que o gerente conferiu: autorizada, a trava precisa mostrar
+ *     exatamente a versão examinada e o livro lido não pode estar em outra. Conflito comum ou excepcional, tanto faz.
+ *  2. Só a pendência excepcional (retornos descartados ou impressões saturadas) exige a resolução nativa, e sem a
+ *     autorização do gerente a trava excepcional NÃO sai (a liberação genérica não encerra pendência financeira).
+ * Livro ilegível, ponte ausente ou recusa nunca são "pode sair".
+ */
 onBeforeReviewHoldCleared((h, opts) => {
   if (h.acquirer !== 'STONE') return true;
+  const version = stoneExaminedOf(h);
   const flagged = Number(h.evidence?.conflitos_descartados ?? 0) > 0 || h.evidence?.impressoes_saturadas === 'true';
   let read: StoneUnresolvedRead = { status: 'no_bridge', items: [] };
   try {
@@ -460,16 +483,24 @@ onBeforeReviewHoldCleared((h, opts) => {
   } catch {
     // Sem janela/ponte (ambiente sem WebView): nada nativo a proteger, salvo se a própria trava já diz que há.
   }
-  const pending = read.status === 'ok' && read.items.some((i) => i.idempotency_key === h.idempotency_key && stoneNeedsManager(i));
-  if (!flagged && !pending) return true;
-  // Liberação genérica (sem o gerente) não executa a resolução excepcional: a pendência nativa volta a pedir conferência.
-  if (!opts.authorized) return true;
-  const outcome = stoneResolutionOutcome(h, opts.examined);
-  if (outcome !== 'refused') return true;
-  // Recusada: a trava NÃO sai. Se o livro mudou, a evidência da trava passa a mostrar a versão nova para outra conferência.
   const current = read.status === 'ok' ? read.items.find((i) => i.idempotency_key === h.idempotency_key) : undefined;
-  if (current) setReviewHold({ ...h, evidence: { ...(h.evidence ?? {}), ...stoneEvidence(current) } });
-  return false;
+  const refuse = () => {
+    // Recusada: a trava NÃO sai. Se o livro mudou, a evidência da trava passa a mostrar a versão nova para outra conferência.
+    if (current) setReviewHold({ ...h, evidence: { ...(h.evidence ?? {}), ...stoneEvidence(current) } });
+    return false;
+  };
+  // Regra 1: versão conferida x versão da trava x versão do livro.
+  if (version && (opts.authorized || opts.examined)) {
+    if (!sameVersion(opts.examined, version)) return refuse();
+    // Livro ilegível (ou lista malformada): não se sabe se a versão conferida ainda é a atual.
+    if (opts.authorized && read.status === 'error') return refuse();
+    if (current && !sameVersion(opts.examined, { ledger_id: current.id, ledger_rev: String(current.rev ?? '') })) return refuse();
+  }
+  // Regra 2: pendência excepcional.
+  const exceptional = flagged || (current !== undefined && stoneNeedsManager(current));
+  if (!exceptional) return true;
+  if (!opts.authorized) return false;
+  return stoneResolutionOutcome(h, opts.examined) !== 'refused' || refuse();
 });
 
 /**

@@ -186,11 +186,62 @@ describe('P0-75-34 / P1-75-36 / P2-75-09: nenhuma autorização encerra pendênc
     expect(clearReviewHold('o-d', 'KD', { authorized: true, examined: ex(4) })).toBe(true);
   });
 
-  it('liberação genérica, sem autorização do gerente: nenhuma resolução excepcional', () => {
+  it('liberação genérica, sem autorização do gerente: a trava EXCEPCIONAL continua e nada é resolvido (P1-75-36)', () => {
     const calls = bridge(() => 4);
     setReviewHold({ ...holdBase, evidence: evidenceAt(4) });
-    expect(clearReviewHold('o-d', 'KD')).toBe(true);
+    expect(clearReviewHold('o-d', 'KD')).toBe(false);
+    expect(clearReviewHold('o-d', 'KD', { examined: ex(4) })).toBe(false);
     expect(calls).toHaveLength(0);
+    expect(getReviewHold('o-d')).not.toBeNull();
+  });
+
+  describe('conflito COMUM (sem descarte nem saturação): a versão conferida vale do mesmo jeito (P0-75-34)', () => {
+    const plain = (rev: number) => item(rev, {});
+    const plainEv = (rev: number) => stoneEvidence(plain(rev) as unknown as Partial<StoneUnresolvedItem>);
+    it('conferiu a 4, a trava foi atualizada para a 5: a autorização antiga NÃO libera', () => {
+      const calls = bridge(() => 5, () => true, () => [plain(5)]);
+      setReviewHold({ ...holdBase, evidence: plainEv(5) });
+      expect(clearReviewHold('o-d', 'KD', { authorized: true, examined: ex(4) })).toBe(false);
+      expect(calls).toHaveLength(0);
+      expect(getReviewHold('o-d')).not.toBeNull();
+    });
+    it('a recuperação já deu o ack da 5 (livro sem a pendência) e a conferência era da 4: a trava fica', () => {
+      bridge(() => 5, () => true, () => []);
+      setReviewHold({ ...holdBase, evidence: plainEv(5) });
+      expect(clearReviewHold('o-d', 'KD', { authorized: true, examined: ex(4) })).toBe(false);
+    });
+    it('a trava ainda mostra a 4 mas o livro já está na 5: recusa e passa a mostrar a 5', () => {
+      bridge(() => 5, () => true, () => [plain(5)]);
+      setReviewHold({ ...holdBase, evidence: plainEv(4) });
+      expect(clearReviewHold('o-d', 'KD', { authorized: true, examined: ex(4) })).toBe(false);
+      expect(getReviewHold('o-d')?.evidence).toMatchObject({ ledger_rev: '5' });
+    });
+    it('sem a versão conferida a autorização não vale', () => {
+      bridge(() => 4, () => true, () => [plain(4)]);
+      setReviewHold({ ...holdBase, evidence: plainEv(4) });
+      expect(clearReviewHold('o-d', 'KD', { authorized: true })).toBe(false);
+    });
+    it('livro ilegível com autorização: a trava fica', () => {
+      g.window = { StoneBridge: { unresolved: () => '[{}]' } };
+      setReviewHold({ ...holdBase, evidence: plainEv(4) });
+      expect(clearReviewHold('o-d', 'KD', { authorized: true, examined: ex(4) })).toBe(false);
+    });
+    it('autorização válida e versão correspondente: libera', () => {
+      bridge(() => 4, () => true, () => [plain(4)]);
+      setReviewHold({ ...holdBase, evidence: plainEv(4) });
+      expect(clearReviewHold('o-d', 'KD', { authorized: true, examined: ex(4) })).toBe(true);
+    });
+  });
+
+  it('lista nativa estruturalmente inválida ([{}]) ou livro vazio com versão local desatualizada: a trava excepcional fica (P1-75-37)', () => {
+    const calls = bridge(() => 4, () => true, () => [{}]);
+    setReviewHold({ ...holdBase, evidence: evidenceAt(4) });
+    expect(clearReviewHold('o-d', 'KD', { authorized: true, examined: ex(4) })).toBe(false);
+    bridge(() => 5, () => true, () => []);
+    setReviewHold({ ...holdBase, evidence: evidenceAt(5) });
+    expect(clearReviewHold('o-d', 'KD', { authorized: true, examined: ex(4) })).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(getReviewHold('o-d')).not.toBeNull();
   });
 
   it('trava sem retornos descartados nem impressões saturadas nunca aciona a ponte', () => {
