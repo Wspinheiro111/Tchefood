@@ -10,7 +10,7 @@ import { getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, ho
 import { cardReceiptLines } from '../lib/receipts';
 import { requirePaymentClaim } from '../lib/payments/paymentClaim';
 import { startPaymentClaim, type ClaimHandle } from '../lib/payments/claimFlow';
-import { HOLD_BLOCKS_ALL, holdBlocksCash, HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StuckClaimsPanel, useOrderClaims } from '../components/StuckClaims';
+import { HOLD_BLOCKS_ALL, holdBlocksCash, HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StoneRetainedPanel, StuckClaimsPanel, useOrderClaims } from '../components/StuckClaims';
 import { formatTicketToken, ticketPrint } from '../lib/eventTickets';
 import { ProductSheet, type ProductDraft } from '../components/ProductSheet';
 import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
@@ -355,6 +355,7 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
       </div>
 
       <StuckClaimsPanel claims={claims} excludeKeys={[hold?.idempotency_key]} label="Balcão" onReleased={refreshClaims} />
+      <StoneRetainedPanel orderId={orderId} label="Balcão" onReleased={refreshClaims} />
       <div className="mb-3 grid grid-cols-4 gap-2">
         {METHODS.map((m) => (
           <button key={m.key} onClick={() => setMethod(m.key)} className={`flex min-h-touch-lg flex-col items-center justify-center gap-1 rounded-xl text-sm font-bold ${method === m.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}><m.icon className="h-5 w-5" /> {m.label}</button>

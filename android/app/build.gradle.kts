@@ -57,11 +57,17 @@ android {
     }
 
     // pagbank: Moderninha Smart / SmartPOS PagBank, cobra pelo PlugPag dentro da máquina.
+    // stone: maquininha Android da Stone, cobra pelo app de pagamento da Stone (DeepLink), sem SDK nem token.
     // tablet: celular ou tablet Android comum, cobra pela nuvem (Stone Connect, Mercado Pago Point).
     flavorDimensions += "device"
     productFlavors {
         create("pagbank") {
             dimension = "device"
+            manifestPlaceholders["appLabel"] = "Tchê Food"
+        }
+        create("stone") {
+            dimension = "device"
+            applicationIdSuffix = ".stone"
             manifestPlaceholders["appLabel"] = "Tchê Food"
         }
         create("tablet") {
