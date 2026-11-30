@@ -95,6 +95,7 @@ import { checkReceiptProof } from '../lib/payments/terminalGuard';
 import { isTf012Rejection, reservationExceeds, TOTAL_BELOW_PAID } from '../lib/payments/pointReservation';
 import { localClaim } from '../lib/payments/claimLedger';
 import { ACQUIRER_CNPJ, stoneRefusalMessage, type StoneExamined } from '../lib/payments/drivers';
+import { normalizeStoneSerial, STONE_ACTIVATION_BLOCKED, STONE_CLOUD_DRIVER_READY, STONE_SERIAL } from '../lib/payments/stoneTerminals';
 import { stoneVersionOf } from '../lib/payments/stoneHoldRelease';
 import { MP_TERMINAL_ID, PAIRING_TEXT, pairingState, type PointListing } from '../lib/payments/pointTerminals';
 import { buildAccessKey } from '../lib/nfce';
@@ -840,6 +841,8 @@ interface Actions {
    * maquininha na conta da loja e no modo PDV: sem isso ela não aparece no caixa. O servidor confere de novo a cada cobrança.
    */
   savePointTerminal: (draft: { id?: UUID; name: string; serial_number: string; active: boolean }, check?: PointListing | null) => ActionResult<PosTerminal>;
+  /** Cadastro da maquininha Stone pela nuvem (Stone Connect): nome, número de série (fixo) e ativa no caixa. Sem dinheiro. */
+  saveStoneTerminal: (draft: { id?: UUID; name: string; serial_number: string; active: boolean }) => ActionResult<PosTerminal>;
   /** Pronto (saiu da cozinha) ou entregue. */
   setOwnDeliveryStatus: (deliveryId: UUID, status: 'READY' | 'DELIVERED') => ActionResult<OwnDelivery>;
   /** Entregador sai com as entregas escolhidas (rota). */
@@ -6411,6 +6414,50 @@ export const useTcheStore = create<TcheState>()(
             battery_level: existing?.battery_level ?? null,
           };
           // Nada mudou: não sobe evento (um PATCH sem campos voltaria vazio e o reenvio gravaria a linha inteira).
+          const changed = existing ? pointEditFields(existing, row) : [];
+          if (existing && changed.length === 0) return { ok: true, data: existing };
+          set((s) => ({
+            terminals: existing ? s.terminals.map((t) => (t.id === row.id ? row : t)) : [...s.terminals, row],
+            outbox: [
+              ...s.outbox,
+              existing
+                ? { ...syncEvent('pos_terminals', 'UPDATE', row), terminal_edit_fields: changed }
+                : syncEvent('pos_terminals', 'INSERT', row),
+            ],
+          }));
+          return { ok: true, data: row };
+        },
+
+        saveStoneTerminal: (draft) => {
+          const perm = requirePermission('STORE_SETTINGS');
+          if (!perm.ok) return perm;
+          if (!get().cloud) return fail('A Stone pela nuvem cobra pelo servidor: conecte este aparelho à nuvem (aba Nuvem) antes de cadastrar a maquininha.');
+          const name = draft.name.trim();
+          if (!name) return fail('Informe o nome da maquininha (ex.: Stone Caixa).');
+          if (name.length > 50) return fail('Nome da maquininha com no máximo 50 caracteres.');
+          const serial = normalizeStoneSerial(draft.serial_number);
+          const existing = draft.id ? get().terminals.find((t) => t.id === draft.id) : undefined;
+          if (draft.id && !existing) return fail('Maquininha não encontrada.');
+          if (existing && existing.acquirer !== 'STONE') return fail('Só a maquininha Stone é cadastrada aqui.');
+          if (existing && existing.serial_number.toUpperCase() !== serial) {
+            return fail('O número de série não muda depois do cadastro. Para trocar de aparelho, desative esta e cadastre a nova.');
+          }
+          if (!STONE_SERIAL.test(serial)) return fail('Número de série inválido: use o número impresso na etiqueta da maquininha (letras e números, 4 a 60).');
+          const dup = get().terminals.find((t) => t.id !== existing?.id && t.serial_number.toUpperCase() === serial);
+          if (dup) return fail(`Este número de série já está cadastrado em "${dup.name}".`);
+          // Ligar no caixa (cadastrar ativa ou religar) só com o driver da nuvem pronto; desativar sempre pode.
+          if (draft.active && !existing?.online && !STONE_CLOUD_DRIVER_READY) return fail(STONE_ACTIVATION_BLOCKED);
+          const row: PosTerminal = {
+            id: existing?.id ?? uuid(),
+            tenant_id: get().tenant.id,
+            name,
+            // O cadastro existente mantém o texto original (a nuvem compara sem diferenciar maiúsculas).
+            serial_number: existing?.serial_number ?? serial,
+            acquirer: 'STONE',
+            mode: 'TEF_POS_WIRELESS',
+            online: draft.active,
+            battery_level: existing?.battery_level ?? null,
+          };
           const changed = existing ? pointEditFields(existing, row) : [];
           if (existing && changed.length === 0) return { ok: true, data: existing };
           set((s) => ({
