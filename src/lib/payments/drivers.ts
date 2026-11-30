@@ -349,8 +349,10 @@ const stoneStarting = new Set<string>();
  */
 export interface StoneStartGate {
   needed: (idempotencyKey: string) => boolean;
-  report: (idempotencyKey: string, requestId: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** `stillValid`: a autorização tem validade; conferida de novo no instante de abrir a maquininha. */
+  report: (idempotencyKey: string, requestId: string) => Promise<{ ok: true; stillValid?: () => boolean } | { ok: false; error: string }>;
 }
+export const STONE_START_GATE_EXPIRED = 'A confirmação do servidor para esta cobrança da Stone perdeu a validade antes de a maquininha abrir. Nada foi enviado; tente de novo.';
 let stoneStartGate: StoneStartGate | null = null;
 export function setStoneStartGate(gate: StoneStartGate | null): void {
   stoneStartGate = gate;
@@ -841,7 +843,7 @@ export class StonePosDriver implements IPaymentTerminalDriver {
         const gate = stoneStartGate;
         if (gate && gate.needed(req.idempotency_key)) {
           stoneStarting.add(req.request_id);
-          let started: { ok: true } | { ok: false; error: string };
+          let started: { ok: true; stillValid?: () => boolean } | { ok: false; error: string };
           try {
             started = await gate.report(req.idempotency_key, req.request_id);
           } catch {
@@ -850,6 +852,15 @@ export class StonePosDriver implements IPaymentTerminalDriver {
             stoneStarting.delete(req.request_id);
           }
           if (!started.ok) return { status: 'DECLINED', acquirer: 'STONE', reason: started.error, terminal_serial: serial, terminal_id: terminalId };
+          // Daqui até bridge.pay o código é síncrono: a validade é conferida no instante do despacho (o aparelho pode
+          // ter ficado suspenso entre a resposta e este ponto). Vencida: nada é enviado à Stone.
+          let valid = false;
+          try {
+            valid = started.stillValid ? started.stillValid() : true;
+          } catch {
+            valid = false;
+          }
+          if (!valid) return { status: 'DECLINED', acquirer: 'STONE', reason: STONE_START_GATE_EXPIRED, terminal_serial: serial, terminal_id: terminalId };
         }
         installStoneCallback();
         if (req.idempotency_key !== '' && !stoneKeys.has(req.idempotency_key)) stoneKeys.set(req.idempotency_key, req.request_id);

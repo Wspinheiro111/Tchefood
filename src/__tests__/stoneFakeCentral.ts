@@ -30,6 +30,15 @@ export class FakeStoneCentral {
   /** Tudo o que chegou, na ordem: "start r9", "report 4/4", "release", "release recusada TF014", "refund r9@4", "risk r9@4". */
   log: string[] = [];
   tokens: string[] = [];
+  /** Relógio do servidor (ms) e a hora da última autorização de início dada (rodada 16: start_authorized_at). */
+  nowMs = 0;
+  startedAt: number | null = null;
+  static readonly START_HOLD_MS = 60_000;
+
+  /** A autorização de início ainda pode abrir a maquininha: o valor não sai da retenção (TF007 start_in_transit). */
+  private startInTransit(): boolean {
+    return this.startedAt !== null && this.nowMs < this.startedAt + FakeStoneCentral.START_HOLD_MS;
+  }
 
   /** O saldo da conta está reservado por esta cobrança agora (o que o aparelho B encontra ao tentar cobrar). */
   reserved(): boolean {
@@ -66,6 +75,7 @@ export class FakeStoneCentral {
     if (this.status !== 'open') return { kind: 'refused', code: 'TF007', message: 'não está aberta', details: `claim_${this.status}` };
     if (this.row && this.row.native !== native) return { kind: 'refused', code: 'TF006', message: 'outra operação', details: 'native_id_mismatch' };
     this.row ??= { native, seen: 0, settled: 0, after: false, covered: false };
+    this.startedAt = this.nowMs;
     const out = { idempotency_key: body.p_key, claim_status: 'open', native_id: native, started: true };
     return { kind: 'ok', body: out, text: JSON.stringify(out) };
   }
@@ -116,6 +126,7 @@ export class FakeStoneCentral {
     if (body.p_manager_pin !== this.pin) return { kind: 'ok', body: null, text: 'null' };
     if (this.row && this.row.native !== native) return { kind: 'refused', code: 'TF006', message: 'outra operação', details: 'native_id_mismatch' };
     if (this.row && rev < this.row.seen) return { kind: 'refused', code: 'TF007', message: 'versão antiga', details: `stale_revision seen_rev=${this.row.seen}` };
+    if (this.row && this.retained && this.row.seen <= this.row.settled && this.startInTransit()) return { kind: 'refused', code: 'TF007', message: 'autorizada há menos de 1 minuto', details: 'start_in_transit' };
     const tag = `${native}@${rev}`;
     if (!this.attested.includes(tag)) this.attested.push(tag);
     if (this.row && this.retained && this.row.seen <= this.row.settled) this.retained = false;
@@ -134,6 +145,10 @@ export class FakeStoneCentral {
     if (this.status !== 'released') return { kind: 'refused', code: 'TF007', message: 'não liberada', details: this.status === 'open' ? 'claim_open' : 'claim_consumed' };
     if (this.row.seen > this.row.settled) return { kind: 'refused', code: 'TF014', message: 'retorno pendente', details: 'stone_return_pending' };
     if (rev !== this.row.seen) return { kind: 'refused', code: 'TF007', message: 'versão', details: `stale_revision seen_rev=${this.row.seen}` };
+    if (this.retained && this.startInTransit()) {
+      this.log.push('risk recusada start_in_transit');
+      return { kind: 'refused', code: 'TF007', message: 'autorizada há menos de 1 minuto', details: 'start_in_transit' };
+    }
     if (body.p_manager_pin !== this.pin) return { kind: 'ok', body: null, text: 'null' };
     const tag = `${native}@${rev}`;
     if (!this.retained && !this.risked.includes(tag)) return { kind: 'refused', code: 'TF007', message: 'nada retido', details: 'not_retained' };

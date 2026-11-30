@@ -83,6 +83,8 @@ ALTER TABLE stone_claim_native ADD COLUMN IF NOT EXISTS retained_at TIMESTAMPTZ;
 ALTER TABLE stone_claim_native ADD COLUMN IF NOT EXISTS freed_by VARCHAR(10) CHECK (freed_by IS NULL OR freed_by IN ('refund', 'manual'));
 ALTER TABLE stone_claim_native ADD COLUMN IF NOT EXISTS freed_rev INT;
 ALTER TABLE stone_claim_native ADD COLUMN IF NOT EXISTS freed_audit_id UUID REFERENCES audit_logs(id);
+-- Rodada 16: hora (do servidor) da última autorização de início dada a esta operação. Ver a seção 4b.
+ALTER TABLE stone_claim_native ADD COLUMN IF NOT EXISTS start_authorized_at TIMESTAMPTZ;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'stone_claim_native' AND column_name = 'protect_until') THEN
@@ -337,6 +339,19 @@ $$;
 -- a liberação que disputa com ela ou vem antes (e a autorização é recusada) ou vem depois (e encontra a linha: o
 -- valor fica retido). Idempotente para a mesma operação; nunca baixa versões já relatadas.
 -- Devolve {idempotency_key, claim_status: 'open', native_id, started: true}.
+--
+-- Validade da autorização (rodada 16, P0-75-38 residual). A resposta positiva pode demorar para chegar ao aparelho.
+-- O aparelho só abre a maquininha até 20 s depois de ENVIAR o pedido (relógio dele, só duração; depois disso a
+-- autorização venceu e nada é enviado à Stone). O servidor grava a hora de cada autorização dada
+-- (start_authorized_at) e, por tchefood_stone_start_hold() = 60 s a partir dela, NÃO tira a retenção do valor: nem a
+-- liberação manual de risco nem o estorno atestado (TF007, DETAIL start_in_transit). Como o pedido sai do aparelho
+-- antes de o servidor autorizar, o prazo do aparelho termina antes do prazo do servidor: quando o gerente consegue
+-- liberar o valor, aquela autorização já não abre a maquininha. Não é prazo da retenção: o valor continua retido sem
+-- prazo, e o gerente libera normalmente passado 1 minuto. Cobrança já enviada que retorna depois é o retorno tardio
+-- de sempre (seções 4 e 6), não muda.
+CREATE OR REPLACE FUNCTION tchefood_stone_start_hold()
+RETURNS INTERVAL LANGUAGE sql IMMUTABLE AS $$ SELECT INTERVAL '60 seconds' $$;
+
 CREATE OR REPLACE FUNCTION tchefood_authorize_stone_start(p_key VARCHAR, p_staff UUID, p_release_token TEXT, p_native_id VARCHAR)
 RETURNS JSONB
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
@@ -378,10 +393,12 @@ BEGIN
         IF v_native.native_id <> p_native_id THEN
             RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: a reserva % já tem outra operação da Stone relatada.', p_key USING ERRCODE = 'TF006', DETAIL = 'native_id_mismatch';
         END IF;
+        -- Cada autorização dada renova a hora: o aparelho conta o prazo dele a partir do pedido que foi respondido.
+        UPDATE stone_claim_native SET start_authorized_at = clock_timestamp() WHERE claim_id = v_claim.id;
     ELSE
         INSERT INTO stone_claim_native (claim_id, tenant_id, order_id, idempotency_key, native_id, seen_rev, settled_rev, retained,
-                                        after_release, covered, reported_by, created_at, updated_at)
-        VALUES (v_claim.id, v_tenant, v_claim.order_id, v_claim.idempotency_key, p_native_id, 0, 0, FALSE, FALSE, FALSE, p_staff, v_now, v_now);
+                                        after_release, covered, reported_by, created_at, updated_at, start_authorized_at)
+        VALUES (v_claim.id, v_tenant, v_claim.order_id, v_claim.idempotency_key, p_native_id, 0, 0, FALSE, FALSE, FALSE, p_staff, v_now, v_now, clock_timestamp());
     END IF;
     RETURN jsonb_build_object('idempotency_key', v_claim.idempotency_key, 'claim_status', v_claim.status, 'native_id', p_native_id, 'started', TRUE);
 END;
@@ -429,6 +446,12 @@ BEGIN
         IF p_rev < v_native.seen_rev THEN
             RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: a maquininha Stone enviou um retorno mais novo desta cobrança (chave %): confira a versão atual antes de confirmar o estorno.', p_key
                 USING ERRCODE = 'TF007', DETAIL = 'stale_revision seen_rev=' || v_native.seen_rev;
+        END IF;
+        -- Autorização de início ainda válida no aparelho: o estorno atestado não tira a retenção agora (seção 4b).
+        IF v_native.retained AND v_native.seen_rev <= v_native.settled_rev AND v_native.start_authorized_at IS NOT NULL
+           AND clock_timestamp() < v_native.start_authorized_at + tchefood_stone_start_hold() THEN
+            RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: a cobrança da Stone desta reserva (%) foi autorizada há menos de 1 minuto e a maquininha ainda pode abrir. Aguarde 1 minuto e confira de novo.', p_key
+                USING ERRCODE = 'TF007', DETAIL = 'start_in_transit';
         END IF;
     END IF;
     SELECT a.id INTO v_id FROM audit_logs a
@@ -517,6 +540,13 @@ BEGIN
         RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: a versão conferida (%) não é a que o servidor conhece desta cobrança (%). Atualize a lista e confira de novo.', p_rev, v_native.seen_rev
             USING ERRCODE = 'TF007', DETAIL = 'stale_revision seen_rev=' || v_native.seen_rev;
     END IF;
+    -- Autorização de início ainda válida no aparelho: a maquininha ainda pode abrir com ela, então o valor não sai da
+    -- retenção agora (seção 4b). Antes do PIN: a recusa não conta tentativa nem grava registro.
+    IF v_native.retained AND v_native.start_authorized_at IS NOT NULL
+       AND clock_timestamp() < v_native.start_authorized_at + tchefood_stone_start_hold() THEN
+        RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: a cobrança da Stone desta reserva (%) foi autorizada há menos de 1 minuto e a maquininha ainda pode abrir. Aguarde 1 minuto, confira o extrato de novo e libere.', p_key
+            USING ERRCODE = 'TF007', DETAIL = 'start_in_transit';
+    END IF;
     v_checked_at := clock_timestamp();
     SELECT count(*) INTO v_failures FROM audit_logs a
      WHERE a.tenant_id = v_tenant AND a.action_type = 'MANAGER_PIN_FAILED'
@@ -590,6 +620,7 @@ DECLARE
 BEGIN
     FOREACH v_fn IN ARRAY v_device || ARRAY[
         'tchefood_stone_native_alert()',
+        'tchefood_stone_start_hold()',
         'tchefood_payment_claims_reserved_cents(UUID, UUID, VARCHAR)',
         'tchefood_payment_claim_stone_native()',
         'tchefood_guard_stone_native_audit()',

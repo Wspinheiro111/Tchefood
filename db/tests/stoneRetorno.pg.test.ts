@@ -779,6 +779,91 @@ describe.skipIf(!target)('PR #75 r13/r14: o retorno da Stone nativa conhecido pe
     expect(native(k3)).toBe('');
   });
 
+  // Rodada 16 (P0-75-38 residual): a resposta positiva da autorização pode chegar atrasada ao aparelho A.
+  const startAge = (k: string, interval: string) => sql(`UPDATE stone_claim_native SET start_authorized_at = clock_timestamp() - INTERVAL '${interval}' WHERE idempotency_key = '${k}'`);
+  const startAt = (k: string) => sql(`SELECT start_authorized_at IS NOT NULL AND start_authorized_at > clock_timestamp() - INTERVAL '5 seconds' FROM stone_claim_native WHERE idempotency_key = '${k}'`);
+
+  it('r16 P0-75-38: com a autorização de início ainda válida no aparelho, a liberação manual de risco NÃO tira a retenção (start_in_transit); passado o prazo libera, e a autorização antiga não vale mais', () => {
+    expect(sql(`SELECT tchefood_stone_start_hold() = INTERVAL '60 seconds'`)).toBe('t');
+    const order = account(150);
+    const k = key('transito');
+    expect(claimA(k, order).ok).toBe(true);
+    // O servidor autoriza; a resposta fica presa no caminho.
+    expect(json(asDevice(startQ(k)))).toMatchObject({ claim_status: 'open', started: true });
+    expect(startAt(k)).toBe('t');
+    // A reserva é liberada (gerente, outro aparelho): o valor fica retido.
+    idle(k);
+    expect(asDevice(managerReleaseQ(k)).ok).toBe(true);
+    expect(native(k)).toBe('0|0|true|false|false');
+    // O gerente conferiu o extrato (sem cobrança) e tenta liberar: recusado, sem gastar tentativa de PIN e sem registro.
+    expect(detailOf(riskQ(k, 0))).toBe('TF007|start_in_transit');
+    expect(detailOf(riskQ(k, 0, { pin: '0000' }))).toBe('TF007|start_in_transit');
+    expect(audits(k, 'STONE_RISK_RELEASED')).toBe(0);
+    expect(audits(k, 'MANAGER_PIN_FAILED')).toBe(0);
+    expect(native(k)).toBe('0|0|true|false|false');
+    expect(claimB(order)).toMatchObject({ ok: false, sqlstate: 'TF003' });
+    // Um segundo antes do fim do prazo: ainda recusado. No fim: libera, e o aparelho B tem o saldo.
+    startAge(k, '59 seconds');
+    expect(detailOf(riskQ(k, 0))).toBe('TF007|start_in_transit');
+    startAge(k, '60 seconds');
+    expect(risk(k, 0)).toMatch(/^[0-9a-f-]{36}$/);
+    expect(native(k)).toBe('0|0|false|false|false');
+    expect(claimB(order).ok).toBe(true);
+    // O aparelho A pede de novo (ou a resposta antiga é reenviada): a reserva não está aberta, nada autoriza.
+    expect(detailOf(startQ(k))).toBe('TF007|claim_released');
+  });
+
+  it('r16 P0-75-38: o estorno atestado também não tira a retenção com a autorização em trânsito; cada autorização dada renova a hora; operação sem autorização (relato antigo) não tem espera', () => {
+    const order = account(150);
+    const k = key('transito-estorno');
+    expect(claimA(k, order).ok).toBe(true);
+    expect(json(asDevice(startQ(k)))).toMatchObject({ started: true });
+    startAge(k, '10 minutes');
+    // Nova autorização (nova tentativa do aparelho): a hora é renovada.
+    expect(json(asDevice(startQ(k)))).toMatchObject({ started: true });
+    expect(startAt(k)).toBe('t');
+    expect(release(k).ok).toBe(true);
+    expect(detailOf(stoneRefundQ(k, 0))).toBe('TF007|start_in_transit');
+    expect(audits(k, 'STONE_REFUND_ATTESTED')).toBe(0);
+    expect(native(k)).toBe('0|0|true|false|false');
+    expect(claimB(order)).toMatchObject({ ok: false, sqlstate: 'TF003' });
+    startAge(k, '61 seconds');
+    expect(stoneRefund(k, 0)).toMatch(/^[0-9a-f-]{36}$/);
+    expect(native(k)).toBe('0|0|false|false|false');
+    // Linha criada pelo relato de recuperação (sem autorização de início): sem espera.
+    const order2 = account(150);
+    const k2 = key('sem-autorizacao');
+    expect(claimA(k2, order2).ok).toBe(true);
+    started(k2);
+    expect(sql(`SELECT start_authorized_at IS NULL FROM stone_claim_native WHERE idempotency_key = '${k2}'`)).toBe('t');
+    expect(release(k2).ok).toBe(true);
+    expect(risk(k2, 0)).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('r16 P0-75-38: disputa em sessões reais entre a autorização de início e a liberação do gerente, e a liberação de risco logo depois: ou não há operação (início recusado), ou o valor fica retido e o risco não sai', async () => {
+    for (const first of ['start', 'release'] as const) {
+      const order = account(150);
+      const k = key(`transito-${first}`);
+      expect(claimA(k, order).ok).toBe(true);
+      idle(k);
+      const runs = [deviceQ(startQ(k)), deviceQ(managerReleaseQ(k))];
+      await contend(`SELECT 1 FROM orders WHERE id = '${order}' FOR UPDATE`, first === 'start' ? runs : [runs[1]!, runs[0]!]);
+      expect(status(k)).toBe('released');
+      const row = sql(`SELECT count(*) FROM stone_claim_native WHERE idempotency_key = '${k}'`);
+      if (row === '1') {
+        // A autorização foi dada: a maquininha pode abrir, o valor está retido e o gerente não o libera agora.
+        expect(native(k)).toBe('0|0|true|false|false');
+        expect(detailOf(riskQ(k, 0))).toBe('TF007|start_in_transit');
+        expect(claimB(order)).toMatchObject({ ok: false, sqlstate: 'TF003' });
+      } else {
+        // A liberação veio antes: não houve autorização, não há o que reter, e o aparelho B cobra.
+        expect(detailOf(startQ(k))).toBe('TF007|claim_released');
+        expect(detailOf(riskQ(k, 0))).toBe('TF007|not_stone_native');
+        expect(claimB(order).ok).toBe(true);
+      }
+    }
+  });
+
   it('reserva paga: o pagamento registrado com a chave consome a reserva e o relato não segura nada', () => {
     const order = account(150);
     const k = key('paga');

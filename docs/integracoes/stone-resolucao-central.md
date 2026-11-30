@@ -1,4 +1,4 @@
-# Stone nativa: resolução central da cobrança incerta (PR #75, rodadas 13 a 15)
+# Stone nativa: resolução central da cobrança incerta (PR #75, rodadas 13 a 16)
 
 Escrito ANTES da implementação, a pedido da auditoria (P0-75-38); os nomes foram acertados depois dela. Banco:
 `db/schema_stone_retorno.sql` (cópia em `supabase/migrations/20261130090000_stone_retorno_central.sql`). App:
@@ -160,6 +160,23 @@ O dono escolheu a alternativa A em 30/11/2026 (cartão de decisão da rodada 14)
 - Entre a autorização de início e a abertura da maquininha a reserva pode ser liberada (pelo gerente em outro
   aparelho, com o prazo vencido): a maquininha abre, e o valor já está retido no servidor, sem prazo. É o caso
   "liberada com operação conhecida" das transições, não uma cobrança sem proteção.
+- Validade da autorização de início (rodada 16, P0-75-38 residual). A resposta positiva pode chegar atrasada ao
+  aparelho. Três peças, sem mexer na retenção sem prazo:
+  1. Aparelho: a autorização vale 20 s, contados do ENVIO do pedido respondido (vale o maior tempo entre o relógio de
+     parede e o monotônico, então suspensão, relógio atrasado ou quebrado só encurtam), e é conferida de novo no
+     instante de chamar `bridge.pay`. Vencida: recusa sem cobrança, nada vai à Stone.
+  2. Servidor: cada autorização dada grava `start_authorized_at`; por 60 s a partir dela nem a liberação manual de
+     risco nem o estorno atestado tiram a retenção (TF007, `start_in_transit`, antes do PIN: não gasta tentativa
+     nem grava registro). O pedido sai do aparelho antes de o servidor autorizar, então o prazo do aparelho termina
+     antes do prazo do servidor: quando o gerente consegue liberar, aquela autorização já não abre a maquininha.
+  3. Passado 1 minuto o gerente libera como antes; a nova tentativa do aparelho A encontra a reserva liberada
+     (`claim_released`) e é recusada. O valor continua retido sem prazo; 60 s é só a janela em que a autorização
+     ainda pode ser usada, não um prazo da retenção.
+  Cobrança já enviada que retorna depois da liberação de risco segue sendo o retorno tardio da decisão do dono.
+  Relógio dos dois lados é de duração: o servidor usa o próprio relógio; o aparelho não depende da hora do servidor.
+  Limite: um aparelho com a chamada a `bridge.pay` já feita e o app de pagamento da Stone aberto não é interrompido
+  (a validade vale até o despacho); se o app for suspenso entre a conferência e o despacho (código síncrono), não há
+  janela, porque nada é aguardado ali.
 - Aparelho que não tem o segredo da reserva (armazenamento apagado, ou reserva feita em outro aparelho) não consegue
   relatar versões novas. O valor retido continua retido e a liberação de risco não depende do segredo.
 - O segredo de uma reserva terminada fica guardado no aparelho para relatar um retorno contraditório (os 500 mais

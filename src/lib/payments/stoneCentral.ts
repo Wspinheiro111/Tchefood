@@ -143,7 +143,22 @@ export function stoneStartNeeded(_key: string): boolean {
   return requirePaymentClaim(useTcheStore.getState());
 }
 
-export async function authorizeStoneStart(key: string, requestId: string, deps: ClaimDeps = defaultClaimDeps()): Promise<{ ok: true } | { ok: false; error: string }> {
+/**
+ * Validade da autorização de início (rodada 16). Contada do ENVIO do pedido que foi respondido, no relógio deste
+ * aparelho (só duração). O servidor segura a retenção do valor por 60 s a partir da hora em que autorizou
+ * (tchefood_stone_start_hold), que é sempre depois do envio: quando o gerente consegue liberar o valor, esta
+ * autorização já venceu aqui e não abre a maquininha. Tem de ficar bem abaixo do prazo do servidor.
+ */
+export const STONE_START_VALID_MS = 20_000;
+export const STONE_START_EXPIRED = 'A confirmação do servidor para esta cobrança da Stone demorou demais e perdeu a validade. Nada foi enviado à maquininha; tente de novo.';
+/** Dois relógios: o de parede anda com o aparelho suspenso, o monotônico não volta. Vale o MAIOR tempo decorrido. */
+export interface StoneStartClock { wall: () => number; mono: () => number }
+const systemStartClock: StoneStartClock = { wall: () => Date.now(), mono: () => performance.now() };
+export type StoneStartResult = { ok: true; stillValid?: () => boolean } | { ok: false; error: string };
+
+export async function authorizeStoneStart(
+  key: string, requestId: string, deps: ClaimDeps = defaultClaimDeps(), clock: StoneStartClock = systemStartClock,
+): Promise<StoneStartResult> {
   if (!requirePaymentClaim(useTcheStore.getState())) return { ok: true };
   const refuse = { ok: false as const, error: STONE_START_UNAVAILABLE };
   const token = key ? localClaim(key)?.release_token : undefined;
@@ -153,13 +168,24 @@ export async function authorizeStoneStart(key: string, requestId: string, deps: 
     const staff = cfg ? await deps.staff().catch(() => null) : null;
     if (!cfg || !staff) return refuse;
     const body = { p_key: key, p_staff: staff, p_release_token: token, p_native_id: requestId };
+    // O prazo conta do envio do pedido cuja resposta for usada (o servidor só autoriza depois disso).
+    let sent = { wall: clock.wall(), mono: clock.mono() };
     let out = await callRpc(cfg, 'tchefood_authorize_stone_start', body, deps);
     // Sem resposta: uma nova tentativa (a função é idempotente). Recusa do servidor não é repetida.
-    if (out.kind === 'offline') out = await callRpc(cfg, 'tchefood_authorize_stone_start', body, deps);
+    if (out.kind === 'offline') {
+      sent = { wall: clock.wall(), mono: clock.mono() };
+      out = await callRpc(cfg, 'tchefood_authorize_stone_start', body, deps);
+    }
     if (out.kind !== 'ok') return refuse;
     const b = JSON.parse(out.text) as Record<string, unknown> | null;
     const proven = b !== null && typeof b === 'object' && b.idempotency_key === key && b.claim_status === 'open' && b.native_id === requestId && b.started === true;
-    return proven ? { ok: true } : refuse;
+    if (!proven) return refuse;
+    const stillValid = (): boolean => {
+      const waited = Math.max(clock.wall() - sent.wall, clock.mono() - sent.mono);
+      return Number.isFinite(waited) && waited < STONE_START_VALID_MS;
+    };
+    // Resposta positiva atrasada: a reserva pode ter sido liberada e o gerente pode ter tirado a retenção do valor.
+    return stillValid() ? { ok: true, stillValid } : { ok: false, error: STONE_START_EXPIRED };
   } catch {
     return refuse;
   }
@@ -217,6 +243,7 @@ export async function listStoneRetained(orderId: string | null = null, deps: Cla
 export type StoneRiskResult = { ok: true; auditId: string } | { ok: false; pin?: true; error: string };
 
 export const STONE_RISK_PENDING = 'A maquininha Stone enviou um retorno desta cobrança que ainda não foi resolvido: o caminho é o estorno no aparelho que cobrou, não a liberação.';
+export const STONE_RISK_IN_TRANSIT = 'Esta cobrança da Stone foi autorizada há menos de 1 minuto e a maquininha ainda pode abrir. Aguarde 1 minuto, confira o extrato de novo e libere.';
 export const STONE_RISK_STALE = 'A situação desta cobrança mudou no servidor. Atualize a lista e confira de novo antes de liberar.';
 
 /**
@@ -240,6 +267,7 @@ export async function releaseStoneRisk(
     if (out.kind === 'refused') {
       if (out.code === 'TF014') return { ok: false, error: STONE_RISK_PENDING };
       if (out.code === 'TF007' && (out.details ?? '').startsWith('stale_revision')) return { ok: false, error: STONE_RISK_STALE };
+      if (out.code === 'TF007' && out.details === 'start_in_transit') return { ok: false, error: STONE_RISK_IN_TRANSIT };
       if (out.code === 'TF007' && out.details === 'not_retained') return { ok: false, error: 'Este valor não está mais retido no servidor. Atualize a lista.' };
       return { ok: false, error: `O servidor não liberou o valor retido: ${out.message}` };
     }

@@ -13,10 +13,11 @@ import type { ClaimDeps } from '../lib/payments/paymentClaim';
 const { useTcheStore } = await import('../store/useTcheStore');
 const holds = await import('../lib/payments/reviewHolds');
 const ledger = await import('../lib/payments/claimLedger');
-const { stoneEvidence, StonePosDriver } = await import('../lib/payments/drivers');
+const { stoneEvidence, StonePosDriver, STONE_START_GATE_EXPIRED } = await import('../lib/payments/drivers');
 const {
   listStoneRetained, releaseStoneRisk, reportStoneNative, reportStoneSettled, authorizeStoneStart, stoneCentralTarget, stoneStartNeeded, syncStoneCentral,
   STONE_CENTRAL_PENDING, STONE_CENTRAL_REFUND_REQUIRED, STONE_RETURN_COVERED, STONE_RETURN_NOT_COVERED, STONE_RISK_PENDING, STONE_RISK_STALE, STONE_START_UNAVAILABLE,
+  STONE_RISK_IN_TRANSIT, STONE_START_EXPIRED, STONE_START_VALID_MS,
 } = await import('../lib/payments/stoneCentral');
 
 const ORDER = 'o-central';
@@ -232,7 +233,7 @@ describe('retorno depois de a trava já ter saído (Codex em f121fe0)', () => {
   it('recusa comum (reserva liberada sem trava) e aprovação contraditória depois: o valor já estava retido pelo registro do início, e o segredo da reserva terminada ainda serve (Codex em 23868da)', async () => {
     // Rodada 14: antes de abrir a maquininha o servidor soube da operação. A recusa comum libera a reserva e o registro
     // local é apagado; nunca houve trava. O valor fica retido.
-    expect(await authorizeStoneStart(KEY, ID, deps())).toEqual({ ok: true });
+    expect(await authorizeStoneStart(KEY, ID, deps())).toMatchObject({ ok: true });
     expect(central.release()).toEqual({ ok: true });
     ledger.endLocalClaim(KEY);
     expect(ledger.localClaim(KEY)).toBeNull();
@@ -463,6 +464,153 @@ describe('rodadas 14 e 15: a maquininha só abre com a reserva ABERTA provada pe
     const { first } = await charge();
     expect(first).toMatchObject({ status: 'DECLINED', reason: STONE_START_UNAVAILABLE });
     expect(paid).toEqual([]);
+  });
+});
+
+describe('rodada 16: autorização de início atrasada não abre a maquininha depois da liberação manual de risco (P0-75-38 residual)', () => {
+  const REQ = { request_id: ID, idempotency_key: KEY, order_id: ORDER, amount: 150, method: 'CREDIT' as const, item_ids: [] };
+  const REASON = 'extrato da Stone conferido, sem cobrança';
+  let paid: string[];
+  /** O relógio do aparelho A (parede e monotônico) e o do servidor andam juntos nos testes, salvo quando o teste separa. */
+  let wall = 1_000_000;
+  let mono = 5_000;
+  let n = 0;
+  const clock = { wall: () => wall, mono: () => mono };
+  const pass = (ms: number) => { wall += ms; mono += ms; central.nowMs += ms; };
+  beforeEach(() => {
+    paid = [];
+    wall = 1_000_000;
+    mono = 5_000;
+    (window as unknown as { StoneBridge?: unknown }).StoneBridge = { pay: (json: string) => void paid.push(json), known: () => false };
+  });
+  afterEach(async () => {
+    delete (window as unknown as { StoneBridge?: unknown }).StoneBridge;
+    const { setStoneStartGate } = await import('../lib/payments/drivers');
+    setStoneStartGate({ needed: stoneStartNeeded, report: (key, requestId) => authorizeStoneStart(key, requestId) });
+  });
+  /**
+   * A cobrança de verdade no aparelho A, com a autorização de verdade; a RESPOSTA do servidor fica presa até `deliver()`.
+   * O servidor (simulado) já processou o pedido: a operação está gravada e autorizada.
+   */
+  async function delayedCharge() {
+    const { setStoneStartGate } = await import('../lib/payments/drivers');
+    const base = deps();
+    let deliver: () => void = () => undefined;
+    const held = new Promise<void>((r) => { deliver = r; });
+    const slow = { ...base, fetch: async (url: string, init: never) => { const out = await base.fetch(url, init); await held; return out; } } as ClaimDeps;
+    setStoneStartGate({ needed: stoneStartNeeded, report: (k, requestId) => authorizeStoneStart(k, requestId, slow, clock) });
+    n += 1;
+    const id = `late-${n}`;
+    const pending = new StonePosDriver('SMARTPOS_EMBEDDED', null).charge({ ...REQ, request_id: id } as never);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(central.log).toEqual([`start ${id}`]);
+    const settle = async () => {
+      deliver();
+      const first = await Promise.race([pending, new Promise<'aberta'>((r) => setTimeout(() => r('aberta'), 30))]);
+      if (first === 'aberta') {
+        (window as unknown as { onStoneResult: (r: unknown) => boolean }).onStoneResult({ request_id: id, success: 'false', code: '-6', reason: '1016', message: 'Não autorizada' });
+        await pending;
+      }
+      return first;
+    };
+    return { id, settle };
+  }
+
+  it('o cenário do auditor: resposta positiva presa, reserva liberada, gerente libera o risco, o aparelho B cobra, a resposta antiga chega ao A: bridge.pay NÃO é chamado', async () => {
+    const { id, settle } = await delayedCharge();
+    // A reserva é liberada com a resposta ainda em trânsito: o valor fica retido (a operação já está gravada).
+    expect(central.release()).toEqual({ ok: true });
+    expect(central.reserved()).toBe(true);
+    // O gerente confere o extrato (sem cobrança) e tenta liberar na hora: o servidor segura, a maquininha ainda pode abrir.
+    expect(await releaseStoneRisk(KEY, id, 0, '8642', REASON, deps())).toEqual({ ok: false, error: STONE_RISK_IN_TRANSIT });
+    expect(central.reserved()).toBe(true);
+    pass(FakeStoneCentral.START_HOLD_MS - 1);
+    expect(await releaseStoneRisk(KEY, id, 0, '8642', REASON, deps())).toEqual({ ok: false, error: STONE_RISK_IN_TRANSIT });
+    // Passado o prazo do servidor, a liberação vale e o aparelho B tem o saldo.
+    pass(1);
+    expect(await releaseStoneRisk(KEY, id, 0, '8642', REASON, deps())).toMatchObject({ ok: true });
+    expect(central.reserved()).toBe(false);
+    // A resposta antiga chega ao aparelho A: venceu. Nada é enviado à Stone.
+    const first = await settle();
+    expect(first).toMatchObject({ status: 'DECLINED', acquirer: 'STONE', reason: STONE_START_EXPIRED });
+    expect(paid).toEqual([]);
+  });
+
+  it('o prazo do aparelho termina ANTES do prazo do servidor: enquanto a autorização ainda abre a maquininha, o gerente não tira a retenção', async () => {
+    expect(STONE_START_VALID_MS).toBeLessThan(FakeStoneCentral.START_HOLD_MS / 2);
+    const { id, settle } = await delayedCharge();
+    expect(central.release()).toEqual({ ok: true });
+    pass(STONE_START_VALID_MS - 1);
+    expect(await releaseStoneRisk(KEY, id, 0, '8642', REASON, deps())).toEqual({ ok: false, error: STONE_RISK_IN_TRANSIT });
+    // A resposta chega dentro da validade: a maquininha abre, com o valor AINDA retido no servidor (o aparelho B não cobra).
+    expect(await settle()).toBe('aberta');
+    expect(paid).toHaveLength(1);
+    expect(central.reserved()).toBe(true);
+  });
+
+  it('no limite da validade (20 s) a autorização já não vale; um instante antes, vale', async () => {
+    const a = await delayedCharge();
+    pass(STONE_START_VALID_MS);
+    expect(await a.settle()).toMatchObject({ status: 'DECLINED', reason: STONE_START_EXPIRED });
+    expect(paid).toEqual([]);
+    central = new FakeStoneCentral();
+    const b = await delayedCharge();
+    pass(STONE_START_VALID_MS - 1);
+    expect(await b.settle()).toBe('aberta');
+    expect(paid).toHaveLength(1);
+  });
+
+  it('vale o MAIOR tempo decorrido: aparelho suspenso (o monotônico parou), relógio de parede atrasado, relógio quebrado', async () => {
+    const a = await delayedCharge();
+    wall += 60_000; // suspenso: só o relógio de parede andou
+    expect(await a.settle()).toMatchObject({ status: 'DECLINED', reason: STONE_START_EXPIRED });
+    central = new FakeStoneCentral();
+    const b = await delayedCharge();
+    wall -= 3_600_000; // a hora do aparelho foi acertada para trás
+    mono += 60_000;
+    expect(await b.settle()).toMatchObject({ status: 'DECLINED', reason: STONE_START_EXPIRED });
+    central = new FakeStoneCentral();
+    const c = await delayedCharge();
+    wall = Number.NaN;
+    expect(await c.settle()).toMatchObject({ status: 'DECLINED', reason: STONE_START_EXPIRED });
+    expect(paid).toEqual([]);
+  });
+
+  it('nova tentativa depois de falta de resposta: a validade conta do pedido que foi respondido', async () => {
+    let calls = 0;
+    const base = deps();
+    const flaky = { ...base, fetch: async (url: string, init: never) => {
+      calls += 1;
+      if (calls === 1) { pass(STONE_START_VALID_MS + 5_000); return { ok: false, status: 503, text: async () => '' }; }
+      return base.fetch(url, init);
+    } } as ClaimDeps;
+    const r = await authorizeStoneStart(KEY, ID, flaky, clock);
+    expect(r).toMatchObject({ ok: true });
+    expect((r as { stillValid: () => boolean }).stillValid()).toBe(true);
+    pass(STONE_START_VALID_MS);
+    expect((r as { stillValid: () => boolean }).stillValid()).toBe(false);
+  });
+
+  it('a porta confere a validade de novo no instante de abrir: autorização que venceu entre a resposta e o despacho não abre', async () => {
+    const { setStoneStartGate } = await import('../lib/payments/drivers');
+    for (const stillValid of [() => false, () => { throw new Error('relógio'); }]) {
+      setStoneStartGate({ needed: () => true, report: async () => ({ ok: true, stillValid }) });
+      n += 1;
+      const r = await new StonePosDriver('SMARTPOS_EMBEDDED', null).charge({ ...REQ, request_id: `gate-exp-${n}` } as never);
+      expect(r).toMatchObject({ status: 'DECLINED', acquirer: 'STONE', reason: STONE_START_GATE_EXPIRED });
+    }
+    expect(paid).toEqual([]);
+  });
+
+  it('cobrança JÁ despachada que retorna depois da liberação de risco continua sendo o retorno tardio de sempre (decisão do dono, sem mudança)', async () => {
+    const { id, settle } = await delayedCharge();
+    expect(await settle()).toBe('aberta');
+    expect(central.release()).toEqual({ ok: true });
+    pass(FakeStoneCentral.START_HOLD_MS);
+    expect(await releaseStoneRisk(KEY, id, 0, '8642', REASON, deps())).toMatchObject({ ok: true });
+    expect(central.reserved()).toBe(false);
+    // O retorno tardio volta a reter o valor enquanto o saldo estiver livre.
+    expect(await reportStoneNative(KEY, TOKEN, id, 2, 0, deps())).toMatchObject({ ok: true, pending: true, retained: true, covered: true });
   });
 });
 
