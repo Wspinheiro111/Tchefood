@@ -235,7 +235,7 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
         <Field label="Unidade"><TextInput value={f.unit} maxLength={6} onChange={(e) => up('unit', e.target.value)} /></Field>
       </div>
       <Field label="Descrição (aparece no cardápio QR)">
-        <textarea value={f.description} maxLength={500} rows={2} onChange={(e) => up('description', e.target.value)} className="w-full rounded-xl border border-slate-300 bg-base p-3 text-[0.8rem] text-slate-900 outline-none focus:border-ouro" />
+        <textarea value={f.description} maxLength={500} rows={2} onChange={(e) => up('description', e.target.value)} className="w-full rounded-xl border border-slate-300 bg-base p-3 text-[1rem] text-slate-900 outline-none focus:border-ouro" />
       </Field>
       <div className="grid gap-x-3 sm:grid-cols-2">
         <Toggle label="Disponível (desligado = esgotado)" checked={f.available} onChange={(v) => up('available', v)} />

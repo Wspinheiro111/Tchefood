@@ -17,7 +17,7 @@ function KegCylinder({ st }: { st: KegStatus }) {
       <div className={`absolute inset-x-0 bottom-0 ${color} transition-all duration-700`} style={{ height: `${st.levelPct}%` }}>
         <div className="h-2 bg-white/70" />
       </div>
-      <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center text-2xl font-black text-white">{st.levelPct}%</div>
+      <div className="absolute inset-x-0 top-1/2 flex -translate-y-1/2 justify-center"><span className="bg-slate-900 px-2 py-0.5 text-2xl font-black tabular-nums text-white">{st.levelPct}%</span></div>
     </div>
   );
 }

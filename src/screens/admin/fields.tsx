@@ -11,7 +11,7 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
   );
 }
 
-const INPUT = 'min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 text-[0.8rem] text-slate-900 outline-none focus:border-ouro disabled:opacity-50';
+const INPUT = 'min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 text-[1rem] text-slate-900 outline-none focus:border-ouro disabled:opacity-50';
 
 export function TextInput(props: InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} className={`${INPUT} ${props.className ?? ''}`} />;

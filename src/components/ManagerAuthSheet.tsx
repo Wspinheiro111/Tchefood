@@ -162,7 +162,7 @@ export function ManagerAuthSheet<T>({ open, onClose, title, summary, confirmLabe
         onChange={(e) => setReason(e.target.value.slice(0, MAX_REASON_LENGTH))}
         rows={2}
         placeholder="Descreva o motivo…"
-        className="mb-4 w-full rounded-xl border border-slate-300 bg-base p-3 text-[0.8rem] text-slate-900 outline-none focus:border-ouro"
+        className="mb-4 w-full rounded-xl border border-slate-300 bg-base p-3 text-[1rem] text-slate-900 outline-none focus:border-ouro"
       />
 
       <p className="mb-2 text-center text-sm font-semibold text-slate-700">PIN do Gerente</p>
