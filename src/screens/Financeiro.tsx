@@ -184,6 +184,8 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
     if (!next || loading) return;
     const gen = loadGen.current;
     setLoading(true);
+    setLoadError(null);
+    setNotice(null); // nem o aviso nem o erro de uma leitura anterior ficam ao lado do resultado desta
     const cfg = await freshCloudConfig();
     if (!cfg) {
       setLoading(false);

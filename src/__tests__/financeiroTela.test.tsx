@@ -12,6 +12,7 @@ import type { StaffUser } from '../types';
 
 const calls: Array<{ url: string; body: Record<string, unknown> | null }> = [];
 let titles: Array<Record<string, unknown>> = [];
+let freshNull = false;
 let freshGate: Promise<void> | null = null;
 let nextReply: (url: string, body: Record<string, unknown> | null) => { status: number; body: unknown } | null = () => null;
 
@@ -20,6 +21,7 @@ vi.mock('../lib/sync/useCloudSync', async (orig) => ({
   freshCloudConfig: async () => {
     const g = freshGate;
     if (g) { freshGate = null; await g; }
+    if (freshNull) return null;
     return { url: 'https://x.supabase.co', anonKey: 'anon', accessToken: 'jwt' };
   },
 }));
@@ -494,6 +496,42 @@ describe('Financeiro (tela)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
     expect(screen.queryByText(/a lista foi atualizada/)).toBeNull();
+  });
+
+  it('depois de uma atualização concorrente ok: falha direta da próxima página e falta de sessão limpam o aviso; nova paginação ok limpa o erro', async () => {
+    titles = manyOpen();
+    setup('own');
+    render(<Financeiro />);
+    await pinKeys(OWNER_PIN);
+    await waitFor(() => expect(screen.getByText('Conta 000')).toBeTruthy());
+    const more = () => fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
+    settledElsewhere(T(100), 'PAID');
+    more();
+    await waitFor(() => expect(screen.getByText(/a lista foi atualizada/)).toBeTruthy());
+    // 503 direto na página adicional (p_after presente): o aviso de sucesso some.
+    nextReply = (url, body) => (url.includes('tchefood_fin_list') && body!.p_after ? { status: 503, body: 'x' } : null);
+    more();
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.queryByText(/a lista foi atualizada/)).toBeNull();
+    // Nova paginação com sucesso: o erro anterior some.
+    nextReply = () => null;
+    more();
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    // De novo: atualização concorrente ok, depois a sessão indisponível.
+    settledElsewhere(T(101), 'PAID');
+    fireEvent.click(screen.getByRole('button', { name: 'Atualizar' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Carregar mais/ })).toBeTruthy());
+    settledElsewhere(T(102), 'PAID');
+    more();
+    await waitFor(() => expect(screen.getByText(/a lista foi atualizada/)).toBeTruthy());
+    freshNull = true;
+    try {
+      more();
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/Sem sessão da nuvem/));
+      expect(screen.queryByText(/a lista foi atualizada/)).toBeNull();
+    } finally {
+      freshNull = false;
+    }
   });
 
   it('formulário de repetição aberto para A não assume B quando A é resolvida em outra aba', async () => {
