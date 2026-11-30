@@ -32,6 +32,8 @@ const SITUATION: Record<FinSituation, { label: string; cls: string }> = {
   CANCELED: { label: 'Cancelada', cls: 'bg-slate-200 text-slate-500' },
 };
 
+type ReloadResult = 'ok' | 'failed' | 'stale';
+
 type Filter = FinFilter;
 const FILTERS: Array<{ key: Filter; label: string }> = [
   { key: 'OPEN', label: 'Em aberto' },
@@ -135,35 +137,36 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
     };
   }, []);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (): Promise<ReloadResult> => {
     const gen = ++loadGen.current;
     setLoading(true);
     setLoadError(null);
     const cfg = await freshCloudConfig();
-    if (gen !== loadGen.current) return;
+    if (gen !== loadGen.current) return 'stale';
     if (!cfg) {
       setLoading(false);
       setLoadError('Sem sessão da nuvem. Entre de novo em Retaguarda › Nuvem.');
-      return;
+      return 'failed';
     }
     // Resumo e lista são duas leituras: só valem juntas se trouxerem a mesma marca (a mesma versão do banco). Senão, lê de novo.
     let sum = await fetchSummary(cfg, { ...reader, kind }, browserFetch);
     let page = await listPage(cfg, { ...reader, kind, filter, after: null }, browserFetch);
     for (let tries = 0; tries < 3 && sum.ok && page.ok && sum.value.rev !== page.value.rev; tries++) {
-      if (gen !== loadGen.current) return;
+      if (gen !== loadGen.current) return 'stale';
       [sum, page] = await Promise.all([fetchSummary(cfg, { ...reader, kind }, browserFetch), listPage(cfg, { ...reader, kind, filter, after: null }, browserFetch)]);
     }
-    if (gen !== loadGen.current || useTcheStore.getState().tenant.id !== tenantId) return;
+    if (gen !== loadGen.current || useTcheStore.getState().tenant.id !== tenantId) return 'stale';
     setLoading(false);
-    if ((!sum.ok && sum.refused) || (!page.ok && page.refused && page.code === 'TCHEFOOD_PIN_RECUSADO')) return lockRef.current();
-    if (!sum.ok) return setLoadError(sum.message);
-    if (!page.ok) return setLoadError(page.message);
-    if (sum.value.rev !== page.value.rev) return setLoadError('As contas estão mudando em outro aparelho neste momento. Toque em Atualizar.');
+    if ((!sum.ok && sum.refused) || (!page.ok && page.refused && page.code === 'TCHEFOOD_PIN_RECUSADO')) { lockRef.current(); return 'failed'; }
+    if (!sum.ok) { setLoadError(sum.message); return 'failed'; }
+    if (!page.ok) { setLoadError(page.message); return 'failed'; }
+    if (sum.value.rev !== page.value.rev) { setLoadError('As contas estão mudando em outro aparelho neste momento. Toque em Atualizar.'); return 'failed'; }
     listRev.current = page.value.rev;
     setSummary(sum.value);
     setTitles(page.value.titles);
     setNext(page.value.next);
     setNotice(page.value.skipped > 0 ? `${page.value.skipped} lançamento(s) não puderam ser lidos neste aparelho. Atualize o aplicativo.` : null);
+    return 'ok';
   }, [reader.staff_id, reader.manager_pin, kind, filter, tenantId, today]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -199,7 +202,15 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
     if (listRev.current === null || page.value.rev !== listRev.current || sum.value.rev !== listRev.current) {
       // Outro aparelho lançou, baixou ou cancelou desde que a lista foi lida (ou a marca se perdeu): as contas já carregadas podem estar velhas,
       // inclusive as que saíram do filtro. Refaz a lista em vez de juntar.
-      return void reload().then(() => setNotice('As contas mudaram em outro aparelho; a lista foi atualizada.'));
+      return void reload().then((r) => {
+        if (r === 'ok') return setNotice('As contas mudaram em outro aparelho; a lista foi atualizada.');
+        if (r === 'failed') {
+          // A lista antiga continua na tela, mas não é mais confiável: sem aviso de sucesso e sem total velho como atual.
+          listRev.current = null;
+          setSummary(null);
+          setLoadError((e) => e ?? 'As contas mudaram em outro aparelho e não deu para atualizar a lista. Toque em Atualizar.');
+        }
+      });
     }
     setSummary(sum.value);
     // Parcela já carregada que reaparece (mudou de estado em outro aparelho): vale a versão nova, uma vez só.
@@ -234,7 +245,7 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
         </div>
       </div>
 
-      {pending && <PendingBanner pending={pending} reader={reader} onResolved={() => { refreshPending(); void reload(); }} onRetry={() => setNewOpen(true)} />}
+      {pending && <PendingBanner key={`${pending.tenant_id}:${pending.group_id}`} pending={pending} reader={reader} onResolved={() => { refreshPending(); void reload(); }} onRetry={() => setNewOpen(true)} />}
       {loadError && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{loadError}</p>}
       {notice && <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">{notice}</p>}
 

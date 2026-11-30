@@ -480,6 +480,18 @@ BEGIN
 END;
 $$;
 
+-- Marca da lista de um tipo de conta: dia de Brasília + quantidade de títulos + quantidade de pagos + de cancelados.
+-- Título só vai de aberto para pago ou cancelado, nunca volta, e cada retrato do banco só enxerga transações já confirmadas:
+-- entre dois retratos, o conjunto de títulos só cresce. Então contagens iguais (no mesmo dia) significam o mesmo conjunto,
+-- qualquer que seja a ordem em que as transações confirmaram (não depende de horário de gravação).
+-- STABLE: usa o retrato da consulta que a chama, o mesmo das linhas.
+CREATE OR REPLACE FUNCTION tchefood_fin_rev(p_tenant UUID, p_kind VARCHAR, p_today DATE) RETURNS TEXT
+LANGUAGE sql STABLE SET search_path = public AS $$
+    SELECT md5(p_today::text || '|' || count(*)::text || '|' || (count(*) FILTER (WHERE t.status = 'PAID'))::text
+               || '|' || (count(*) FILTER (WHERE t.status = 'CANCELED'))::text)
+      FROM fin_titles t WHERE t.tenant_id = p_tenant AND t.kind = p_kind
+$$;
+
 CREATE OR REPLACE FUNCTION tchefood_fin_overview(p_performed_by UUID, p_manager_pin VARCHAR, p_kind VARCHAR) RETURNS JSONB
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE
@@ -500,8 +512,8 @@ BEGIN
         'overdue_count', count(*) FILTER (WHERE t.status = 'OPEN' AND t.due_date < v_today),
         'today_cents', COALESCE(sum(round(t.amount * 100)) FILTER (WHERE t.status = 'OPEN' AND t.due_date = v_today), 0)::bigint,
         'next_seven_cents', COALESCE(sum(round(t.amount * 100)) FILTER (WHERE t.status = 'OPEN' AND t.due_date > v_today AND t.due_date <= v_today + 7), 0)::bigint,
-        -- Marca da lista: muda quando um título entra, é baixado ou cancelado (em qualquer aparelho).
-        'rev', md5(count(*)::text || '|' || COALESCE(max(t.created_at)::text, '') || '|' || COALESCE(max(t.settled_at)::text, '')),
+        -- Marca da lista: muda quando um título entra, é baixado ou cancelado (em qualquer aparelho) ou o dia de Brasília vira.
+        'rev', tchefood_fin_rev(v_tenant, p_kind, v_today),
         'settled_month_cents', COALESCE(sum(round(t.amount * 100)) FILTER (WHERE t.status = 'PAID' AND t.paid_on >= date_trunc('month', v_today)::date
                                                                            AND t.paid_on < (date_trunc('month', v_today) + INTERVAL '1 month')::date), 0)::bigint
     ) INTO v_out
@@ -577,8 +589,7 @@ BEGIN
            count(*) > v_limit,
            (array_agg(jsonb_build_object('rank', n.rk, 'due', n.due, 'id', n.tid) ORDER BY n.n) FILTER (WHERE n.n = v_limit))[1],
            -- A marca sai na mesma consulta das linhas (mesmo retrato do banco): quem a compara com a do resumo sabe se a lista é da mesma versão.
-           (SELECT md5(count(*)::text || '|' || COALESCE(max(r.created_at)::text, '') || '|' || COALESCE(max(r.settled_at)::text, ''))
-              FROM fin_titles r WHERE r.tenant_id = v_tenant AND r.kind = p_kind)
+           tchefood_fin_rev(v_tenant, p_kind, v_today)
       INTO v_rows, v_more, v_cursor, v_rev
       FROM numbered n;
     IF v_more THEN
@@ -671,6 +682,7 @@ BEGIN
         REVOKE ALL ON FUNCTION tchefood_fin_cancel(UUID, TEXT, UUID, VARCHAR) FROM PUBLIC, anon;
         GRANT EXECUTE ON FUNCTION tchefood_fin_cancel(UUID, TEXT, UUID, VARCHAR) TO authenticated;
         REVOKE ALL ON FUNCTION tchefood_fin_read_ok(UUID, UUID, VARCHAR, VARCHAR) FROM PUBLIC, anon, authenticated;
+        REVOKE ALL ON FUNCTION tchefood_fin_rev(UUID, VARCHAR, DATE) FROM PUBLIC, anon, authenticated;
         REVOKE ALL ON FUNCTION tchefood_fin_overview(UUID, VARCHAR, VARCHAR) FROM PUBLIC, anon;
         GRANT EXECUTE ON FUNCTION tchefood_fin_overview(UUID, VARCHAR, VARCHAR) TO authenticated;
         REVOKE ALL ON FUNCTION tchefood_fin_list(UUID, VARCHAR, VARCHAR, VARCHAR, JSONB, INT) FROM PUBLIC, anon;

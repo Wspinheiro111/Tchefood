@@ -53,7 +53,8 @@ function server(url: string, body: Record<string, unknown> | null): { status: nu
   const rank = (t: Record<string, unknown>) => (t.status === 'OPEN' ? 0 : t.status === 'PAID' ? 1 : 2);
   if (url.includes('tchefood_fin_group')) return { status: 200, body: titles.filter((t) => t.group_id === body.p_group_id) };
   const ofKind = titles.filter((t) => t.kind === body.p_kind);
-  const rev = () => ofKind.map((t) => `${t.id}:${t.status}`).join('|');
+  // Mesma semântica do banco (tchefood_fin_rev): dia + quantidade de títulos + pagos + cancelados.
+  const rev = () => `${serverToday}|${ofKind.length}|${ofKind.filter((t) => t.status === 'PAID').length}|${ofKind.filter((t) => t.status === 'CANCELED').length}`;
   if (url.includes('tchefood_fin_overview')) {
     const c = (rows: Array<Record<string, unknown>>) => rows.reduce((n, t) => n + Math.round(Number(t.amount) * 100), 0);
     const open = ofKind.filter((t) => t.status === 'OPEN');
@@ -416,6 +417,67 @@ describe('Financeiro (tela)', () => {
     await pinKeys(OWNER_PIN);
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/mudando em outro aparelho/));
     expect(screen.queryByText('Conta 000')).toBeNull();
+  });
+
+  it('mudança em outro aparelho e o recarregamento falha (503): sem aviso de atualizado e sem resumo velho como atual', async () => {
+    titles = manyOpen();
+    setup('own');
+    render(<Financeiro />);
+    await pinKeys(OWNER_PIN);
+    await waitFor(() => expect(screen.getByText('Conta 000')).toBeTruthy());
+    expect(screen.getByLabelText('Resumo').textContent).toMatch(/1\.200,00/);
+    settledElsewhere(T(100), 'PAID');
+    // Só a próxima página responde; o recarregamento completo (primeira página) falha com 503.
+    nextReply = (url, body) => (url.includes('tchefood_fin_list') && !body!.p_after ? { status: 503, body: 'x' } : null);
+    fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.queryByText(/a lista foi atualizada/)).toBeNull();
+    expect(screen.getByLabelText('Resumo').textContent).not.toMatch(/1\.200,00/);
+    expect(screen.getByLabelText('Resumo').textContent).not.toMatch(/1\.190,00/);
+    // Com a nuvem de volta, Atualizar refaz tudo e aí sim mostra o total certo.
+    nextReply = () => null;
+    fireEvent.click(screen.getByRole('button', { name: 'Atualizar' }));
+    await waitFor(() => expect(screen.getByLabelText('Resumo').textContent).toMatch(/1\.190,00/));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('virada do dia entre o resumo e a lista: as marcas não batem e a tela lê de novo', async () => {
+    titles = manyOpen();
+    setup('own');
+    // O resumo vê o dia 30 e a lista já vê o dia 01 (marca com outro dia); na releitura os dois veem o mesmo dia.
+    let listCalls = 0;
+    nextReply = (url) => {
+      if (url.includes('tchefood_fin_list')) { listCalls += 1; if (listCalls === 1) return { status: 200, body: { today: '2026-12-01', rev: '2026-12-01|120|0|0', rows: [], next: null } }; }
+      return null;
+    };
+    render(<Financeiro />);
+    await pinKeys(OWNER_PIN);
+    await waitFor(() => expect(screen.getByText('Conta 000')).toBeTruthy());
+    expect(listCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it('duas pendências: a conferência de A não vale para B quando A é resolvida em outra aba', async () => {
+    await openFinanceiro();
+    const tenant = useTcheStore.getState().tenant.id;
+    const mk = (n: number, description: string, savedAt: string) => ({ v: 1, tenant_id: tenant, staff_id: 'own', group_id: T(n), kind: 'PAYABLE', description, category: 'RENT', party_name: null, supplier_id: null, installments: [{ due_date: '2026-12-10', amount: 50 }], saved_at: savedAt });
+    const A = mk(951, 'Pendência A', '2026-11-30T12:00:00Z');
+    const B = mk(952, 'Pendência B', '2026-11-30T12:00:01Z');
+    const kA = `tchefood.fin.pending.${tenant}.${A.group_id}`;
+    const kB = `tchefood.fin.pending.${tenant}.${B.group_id}`;
+    localStorage.setItem(kA, JSON.stringify(A));
+    localStorage.setItem(kB, JSON.stringify(B));
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: kA })); });
+    await waitFor(() => expect(screen.getByText(/Pendência A/)).toBeTruthy());
+    // Confere A: a nuvem não tem; aparecem Repetir e Descartar.
+    fireEvent.click(screen.getByRole('button', { name: 'Conferir na nuvem' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Descartar' })).toBeTruthy());
+    // Outra aba resolve A: a tela passa a B, que ainda não foi conferida.
+    localStorage.removeItem(kA);
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: kA })); });
+    await waitFor(() => expect(screen.getByText(/Pendência B/)).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Descartar' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Repetir o lançamento' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Conferir na nuvem' })).toBeTruthy();
   });
 
   it('duas abas: a pendência de uma aparece na outra e sai só quando é resolvida', async () => {

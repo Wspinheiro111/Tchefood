@@ -6,6 +6,7 @@
  *
  * Só roda com TCHEFOOD_PG=host:porta:usuario (ex.: /var/tmp/tfpg:5499:postgres).
  */
+import { spawn } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -529,6 +530,33 @@ describe.skipIf(!target)('financeiro: contas a pagar e a receber com o banco rea
     expect(r2).not.toBe(r1);
     expect((await cancelTitle(CFG, { title_id: u!.id, reason: 'cancelada para a marca', staff_id: MANAGER, manager_pin: PIN }, mine)).ok).toBe(true);
     expect(await rev()).not.toBe(r2);
+  });
+
+  it('a marca (rev) não depende da ordem dos commits: o que confirma depois também muda a marca', async () => {
+    const rev = async () => {
+      const r = await fetchSummary(CFG, { ...READER, kind: 'PAYABLE' }, mine);
+      if (!r.ok) throw new Error(r.message);
+      return r.value.rev;
+    };
+    const [a, b] = await create({ kind: 'PAYABLE', category: 'RENT', description: 'Commits fora de ordem', installments: splitInstallments(300, 2, '2026-12-05') });
+    const r0 = await rev();
+    // A transação 1 baixa A e demora para confirmar; a transação 2 baixa B e confirma primeiro.
+    const slow = spawn('psql', ['-h', target!.host, '-p', String(target!.port), '-U', target!.user, '-d', DB, '-v', 'ON_ERROR_STOP=1', '-c',
+      `BEGIN; SELECT set_config('tchefood.fin_rpc','on',true); UPDATE fin_titles SET status='PAID', paid_on='2026-11-30', paid_method='PIX', settled_at=now(), settled_by_user_id='${MANAGER}', authorized_by_manager_id='${MANAGER}' WHERE id='${a!.id}'; SELECT pg_sleep(2); COMMIT;`], { stdio: 'ignore' });
+    await new Promise((r) => setTimeout(r, 500));
+    sql(`BEGIN; SELECT set_config('tchefood.fin_rpc','on',true); UPDATE fin_titles SET status='PAID', paid_on='2026-11-30', paid_method='PIX', settled_at=now(), settled_by_user_id='${MANAGER}', authorized_by_manager_id='${MANAGER}' WHERE id='${b!.id}'; COMMIT;`);
+    const r1 = await rev(); // só B confirmou: a marca já mudou
+    expect(r1).not.toBe(r0);
+    await new Promise<void>((resolve) => slow.on('exit', () => resolve()));
+    const r2 = await rev(); // A confirmou depois (mas com data de criação/alteração anterior): a marca muda de novo
+    expect(r2).not.toBe(r1);
+    expect(r2).not.toBe(r0);
+  });
+
+  it('a marca (rev) muda quando o dia de Brasília vira entre o resumo e a lista', () => {
+    const at = (d: string) => sql(`SELECT tchefood_fin_rev('${TENANT}', 'PAYABLE', '${d}'::date);`);
+    expect(at('2026-11-30')).not.toBe(at('2026-12-01'));
+    expect(at('2026-11-30')).toBe(at('2026-11-30'));
   });
 
   it('a tabela de descartes não é lida nem escrita direto pelo aparelho', () => {
