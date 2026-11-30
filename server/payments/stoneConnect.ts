@@ -8,7 +8,8 @@ import {
   type PaymentTerminalPaymentMethodType,
   type PaymentTerminalProvider,
   type PaymentTerminalTransactionStatus,
-} from "../shared/paymentTerminal";
+} from "../shared/paymentTerminal.ts";
+import { Buffer } from "node:buffer";
 
 // Connect Stone 2.0 (docs/integracoes/stone): o servidor cria um pedido na API v5 do Pagar.me dirigido ao número
 // de série da maquininha ("pedido direto") e o App de Pagamento da Stone abre a cobrança sozinho. Cada pagamento
