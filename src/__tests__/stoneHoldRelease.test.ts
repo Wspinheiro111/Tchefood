@@ -852,6 +852,14 @@ describe('registro pelo comprovante (confirmReviewedCharge) com pendência nativ
     expect(f.get(ID)).toMatchObject({ rev: 4, resolvedRev: 0 });
     expect(approvedPayments()).toHaveLength(0);
     expect(getReviewHoldByKey(KEY)).not.toBeNull();
+    // Codex em 9a359ff: a trava vira de estorno (a tela mostra "Estornei / devolvi"), com a evidência do livro preservada,
+    // e o gerente confirma o estorno aqui: o livro encerra a versão conferida e a trava sai. Nenhum pagamento é criado.
+    expect(getReviewHoldByKey(KEY)).toMatchObject({ code: 'CLAIM_RELEASED', evidence: { ledger_id: ID, ledger_rev: '4' } });
+    const done = st().resolveRefundedClaimHold(orderId, { managerPin: MANAGER.managerPin, reason: 'Estornado na maquininha Stone' }, KEY, undefined, ex(4));
+    expect(done.ok, done.ok ? '' : done.error).toBe(true);
+    expect(settled(f)).toEqual([`${ID}|${KEY}@4:gerente`]);
+    expect(getReviewHoldByKey(KEY)).toBeNull();
+    expect(approvedPayments()).toHaveLength(0);
   });
 
   it('pendência comum: o registro pelo comprovante também encerra a versão conferida no livro antes de registrar', () => {

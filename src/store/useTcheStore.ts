@@ -89,7 +89,7 @@ import { MAX_REVIEW_COMMENT } from '../lib/reviews';
 import { getStorageStatus, idbPersistStorage, storedOnlyInMemory } from '../lib/idbStorage';
 import { createSeedData, DEMO_TENANT_ID, isQrSelfService, KIOSK_TABLE_ID, QR_SELF_SERVICE_PIN, SEED_STAFF, SEED_TENANT } from '../data/seed';
 import { nextPickupNumber, sanitizePickupName } from '../lib/kiosk';
-import { clearReviewHold, getReviewHold, getReviewHoldByKey, reviewHoldKey } from '../lib/payments/reviewHolds';
+import { clearReviewHold, getReviewHold, getReviewHoldByKey, reviewHoldKey, setReviewHold } from '../lib/payments/reviewHolds';
 import type { ServerOrderSnapshot } from '../lib/payments/pointPaymentsServer';
 import { checkReceiptProof } from '../lib/payments/terminalGuard';
 import { isTf012Rejection, reservationExceeds, TOTAL_BELOW_PAID } from '../lib/payments/pointReservation';
@@ -2935,7 +2935,14 @@ export const useTcheStore = create<TcheState>()(
           // A chave desta cobrança já tem pagamento neste aparelho (ex.: a recusa foi registrada e a Stone mandou uma
           // aprovação depois): o registro seria recusado como duplicado. Dito ANTES do PIN e de encerrar o livro nativo.
           const registerKey = input.registerKey ?? hold.idempotency_key;
-          if (registerKey && get().payments.some((p) => p.idempotency_key === registerKey)) return fail(REVIEWED_CHARGE_KEY_USED);
+          if (registerKey && get().payments.some((p) => p.idempotency_key === registerKey)) {
+            // Stone nativa (Codex em 9a359ff): o caminho que a mensagem manda seguir precisa existir na tela. A trava passa
+            // a ser de estorno ("Estornei / devolvi" com PIN do gerente); a evidência do livro e o relato ficam nela.
+            if (hold.acquirer === 'STONE' && hold.evidence?.ledger_id && hold.code !== 'CLAIM_RELEASED' && hold.code !== 'PAYMENT_REJECTED') {
+              setReviewHold({ ...hold, code: 'CLAIM_RELEASED', reason: REVIEWED_CHARGE_KEY_USED });
+            }
+            return fail(REVIEWED_CHARGE_KEY_USED);
+          }
 
           const authRes = authorizeManager(auth, { orderId: order.id, action: 'CHARGE_CONFIRMED_MANUALLY' });
           if (!authRes.ok) return authRes;
