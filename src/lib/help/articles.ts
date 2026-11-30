@@ -12,6 +12,7 @@ export const HELP_ARTICLES: ReadonlyArray<HelpArticle> = [...ARTICLES_EQUIPE, ..
 export const BACKOFFICE_HELP: ReadonlyArray<{ label: string; about: string; roles: ReadonlyArray<'OWNER' | 'MANAGER' | 'CASHIER'> }> = [
   { label: 'Painel do dono', about: 'Vendas, metas, mais vendidos, avisos', roles: ['OWNER', 'MANAGER', 'CASHIER'] },
   { label: 'Taxas e recebíveis', about: 'Taxas da maquininha e agenda (só consulta para o caixa)', roles: ['OWNER', 'MANAGER', 'CASHIER'] },
+  { label: 'Financeiro', about: 'Contas a pagar e a receber, parcelas e baixa com PIN', roles: ['OWNER', 'MANAGER'] },
   { label: 'Fechamento anual', about: 'Relatórios para a contabilidade', roles: ['OWNER', 'MANAGER'] },
   { label: 'Entrega própria', about: 'Bairros e entregadores (só consulta para o caixa)', roles: ['OWNER', 'MANAGER', 'CASHIER'] },
   { label: 'Turno', about: 'Faturamento do turno', roles: ['OWNER', 'MANAGER', 'CASHIER'] },
