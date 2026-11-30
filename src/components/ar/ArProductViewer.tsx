@@ -54,7 +54,7 @@ export function ArProductViewer({ product, model, price, tableId, onBack, onOrde
           <ol className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
             {model.components.map((c, i) => (
               <li key={c.id} className="flex gap-1">
-                <span className="inline-grid h-4 w-4 shrink-0 place-items-center rounded-full bg-rose-600 text-[10px] font-bold text-white">{i + 1}</span>
+                <span className="inline-grid h-4 w-4 shrink-0 place-items-center rounded-full bg-rose-600 text-[9px] font-bold text-white">{i + 1}</span>
                 <span><span className="font-semibold">{c.label}</span>{c.detail && <span className="block text-slate-500">{c.detail}</span>}</span>
               </li>
             ))}

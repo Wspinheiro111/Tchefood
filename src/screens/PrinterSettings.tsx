@@ -20,7 +20,7 @@ export const BRAND_PRESETS: Record<PrinterBrand, { label: string; models: string
   SMARTPOS_PAGBANK: { label: 'Bobina Interna PagBank', models: ['Moderninha Smart 2'], width: '58MM', connection: 'SMARTPOS_INTERNAL', cut: false },
 };
 
-const SECTOR_LABEL: Record<PrinterSector, string> = { GRILL: '🔥 Parrilla', KITCHEN: '🍳 Cozinha', BAR: '🍺 Bar / Copa', DESSERT: '🍮 Sobremesas', CASHIER: '🧾 Caixa / Conferência / NFC-e' };
+const SECTOR_LABEL: Record<PrinterSector, string> = { GRILL: 'Parrilla', KITCHEN: 'Cozinha', BAR: 'Bar / Copa', DESSERT: 'Sobremesas', CASHIER: 'Caixa / Conferência / NFC-e' };
 const CONN_LABEL: Record<PrinterConnection, string> = { NETWORK_TCP: 'Rede TCP/IP (porta 9100)', BLUETOOTH: 'Bluetooth (MAC)', SMARTPOS_INTERNAL: 'Bobina interna da maquininha (58mm)' };
 const CONN_ICON = { NETWORK_TCP: Network, BLUETOOTH: Bluetooth, SMARTPOS_INTERNAL: Smartphone } as const;
 

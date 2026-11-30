@@ -246,7 +246,7 @@ export function CashRegisterScreen() {
             <input value={supplyReason} onChange={(e) => setSupplyReason(e.target.value)} className="mt-1 min-h-touch w-full rounded-xl border border-slate-300 px-3" />
           </label>
           <div className="flex flex-wrap gap-2">
-            {SUPPLY_REASONS.map((r) => <button key={r} onClick={() => setSupplyReason(r)} className="rounded-full bg-surface px-3 py-2 text-sm font-semibold">{r}</button>)}
+            {SUPPLY_REASONS.map((r) => <button key={r} onClick={() => setSupplyReason(r)} className="rounded bg-surface px-3 py-2 text-sm font-semibold">{r}</button>)}
           </div>
         </div>
       </Sheet>

@@ -102,7 +102,7 @@ export function TableMap({ onOpenOrder }: { onOpenOrder: (orderId: string) => vo
           <button
             key={f.key}
             onClick={() => setArea(f.key)}
-            className={`min-h-touch shrink-0 rounded-full px-5 text-base font-semibold ${area === f.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}
+            className={`min-h-touch shrink-0 rounded px-5 text-base font-semibold ${area === f.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}
           >
             {f.label}
           </button>
@@ -133,7 +133,7 @@ export function TableMap({ onOpenOrder }: { onOpenOrder: (orderId: string) => vo
                   <div className="text-2xl font-black leading-none">{t.number}</div>
                   <div className="text-xs text-slate-500">{t.area === 'Salão Principal' ? 'Salão' : t.area}</div>
                 </div>
-                <span className="inline-flex items-center gap-1 rounded-md bg-black/10 px-1.5 py-0.5 text-[11px] font-bold">
+                <span className="inline-flex items-center gap-1 rounded-md bg-black/10 px-1.5 py-0.5 text-[9px] font-bold">
                   <span className={`h-2 w-2 rounded-full ${style.dot}`} />
                   {style.label}
                 </span>
@@ -281,7 +281,7 @@ function CardPanel({ onOpenOrder }: { onOpenOrder: (orderId: string) => void }) 
               >
                 <div className="flex items-start justify-between">
                   <div className="inline-flex items-center gap-1 text-2xl font-black leading-none"><CreditCard className="h-5 w-5" />{t.number}</div>
-                  <span className="inline-flex items-center gap-1 rounded-md bg-black/10 px-1.5 py-0.5 text-[11px] font-bold">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-black/10 px-1.5 py-0.5 text-[9px] font-bold">
                     <span className={`h-2 w-2 rounded-full ${style.dot}`} />
                     {style.label}
                   </span>

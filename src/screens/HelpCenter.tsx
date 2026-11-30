@@ -207,7 +207,7 @@ export function HelpCenter({ user, onClose }: { user?: Pick<StaffUser, 'role'> |
                 type="button"
                 aria-pressed={audience === a}
                 onClick={() => setAudience(a)}
-                className={`min-h-[40px] rounded-full border px-3 text-sm font-semibold ${audience === a ? 'border-brasa bg-brasa text-white' : 'border-slate-300 bg-white text-slate-700'}`}
+                className={`min-h-[40px] rounded border px-3 text-sm font-semibold ${audience === a ? 'border-brasa bg-brasa text-white' : 'border-slate-300 bg-white text-slate-700'}`}
               >
                 {a === 'ALL' ? 'Todos' : AUDIENCE_LABEL[a]}
               </button>

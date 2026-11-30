@@ -46,7 +46,7 @@ export function printTickets(tickets: readonly EventTicket[], chassis: Chassis) 
 }
 
 /**
- * ⚡ Ficha Rápida — Balcão & Eventos: vende sem abrir mesa, cobra na SmartPOS
+ * Ficha Rápida — Balcão & Eventos: vende sem abrir mesa, cobra na SmartPOS
  * (Stone/PagBank) e imprime uma ficha por unidade. A retirada valida a ficha
  * (uso único) e só então o item conta como entregue.
  */
@@ -138,7 +138,7 @@ function SellPanel() {
       <div className="min-w-0">
         <div className="scroll-thin -mx-3 mb-3 flex gap-2 overflow-x-auto px-3 pb-1">
           {cats.map((c) => (
-            <button key={c.id} onClick={() => setCat(c.id)} className={`flex min-h-touch shrink-0 items-center gap-2 rounded-full px-4 font-semibold ${activeCat === c.id ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
+            <button key={c.id} onClick={() => setCat(c.id)} className={`flex min-h-touch shrink-0 items-center gap-2 rounded px-4 font-semibold ${activeCat === c.id ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
               <CategoryIcon name={c.icon_name} className="h-4 w-4" /> {c.name}
             </button>
           ))}
@@ -179,7 +179,7 @@ function SellPanel() {
         )}
         <div className="mb-3 flex items-end justify-between"><span className="text-slate-500">Total</span><span className="text-3xl font-black tabular-nums text-brasa">{formatBRL(total)}</span></div>
         <Btn block size="lg" variant="success" disabled={cart.length === 0} onClick={goPay}>Cobrar {formatBRL(total)}</Btn>
-        <p className="mt-2 text-center text-[11px] text-slate-500">Sem os 10% do garçom. As fichas só são impressas com o pagamento aprovado.</p>
+        <p className="mt-2 text-center text-[9px] text-slate-500">Sem os 10% do garçom. As fichas só são impressas com o pagamento aprovado.</p>
       </aside>
 
       <ProductSheet product={selected} onClose={() => setSelected(null)} onConfirm={fromSheet} confirmLabel="Adicionar à venda" />
@@ -222,7 +222,7 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
       printed.current = true;
       printTickets(t.data, chassis);
     }
-    toast.success(`🎟️ ${t.data.length} ficha(s) impressas.`);
+    toast.success(`${t.data.length} ficha(s) impressas.`);
   };
 
   const charge = async () => {
@@ -276,7 +276,7 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
           order_id: orderId, amount, reason: check.reason, code: check.code, method: req.method,
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial, idempotency_key,
         }));
-        toast.alert(`⚠️ ${check.reason}`);
+        toast.alert(`${check.reason}`);
         return;
       }
       if (result.status !== 'DECLINED') claim.settle();
@@ -285,13 +285,13 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
           order_id: orderId, amount, reason: result.reason, code: result.failure_code, method: req.method,
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial, idempotency_key,
         }));
-        toast.alert(`⚠️ ${result.reason}`);
+        toast.alert(`${result.reason}`);
         return;
       }
       if (result.status === 'DECLINED') {
         s.registerPayment({ orderId, amount, method, status: 'DECLINED', terminal_id: result.terminal_id, acquirer: result.acquirer, acquirer_cnpj: null, card_brand: null, nsu: null, authorization_code: null, terminal_serial: result.terminal_serial, idempotency_key, item_ids: [], charge_request_id: req.request_id });
         claim.noCharge(`Maquininha recusou: ${result.reason}`);
-        toast.error(`❌ ${declineMessage(result.reason).text}`);
+        toast.error(`${declineMessage(result.reason).text}`);
         return;
       }
       const r = s.registerPayment({
@@ -305,7 +305,7 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
           order_id: orderId, amount, reason: `Aprovado na maquininha, mas não registrado: ${r.error}`, code: 'REGISTER_FAILED', method: req.method,
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial, idempotency_key,
         }));
-        toast.alert(`⚠️ Aprovado na maquininha, mas não registrado: ${r.error}`);
+        toast.alert(`Aprovado na maquininha, mas não registrado: ${r.error}`);
         return;
       }
       finish(result.masked_pan, r.data.payment.id);
@@ -372,7 +372,7 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
 
       {hold ? (
         <div className="mb-3 rounded-2xl border-2 border-ouro bg-ouro/10 p-3 text-sm">
-          <p className="mb-2 font-bold text-brasa">⚠️ {hold.reason}</p>
+          <p className="mb-2 font-bold text-brasa">{hold.reason}</p>
           <p className="mb-2">Confira no extrato da maquininha se {formatBRL(hold.amount)} foi cobrado antes de tentar de novo.</p>
           {isRefundHold(hold) ? (
             <RefundedAtTerminalButton hold={hold} label="Balcão" size="md" onCleared={() => setHold(getReviewHold(orderId))} />

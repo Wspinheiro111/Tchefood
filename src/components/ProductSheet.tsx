@@ -137,7 +137,7 @@ export function ProductSheet({ product, onClose, onConfirm, confirmLabel = 'Adic
       {needsDoneness && (
         <section className="mb-4">
           <h3 className="mb-2 flex items-center gap-2 font-bold">
-            Ponto da Carne <span className="rounded bg-brasa px-1.5 text-[10px] font-black uppercase">Obrigatório</span>
+            Ponto da Carne <span className="rounded bg-brasa px-1.5 text-[9px] font-black uppercase">Obrigatório</span>
           </h3>
           <div className="grid grid-cols-2 gap-2">
             {MEAT_DONENESS_OPTIONS.map((d) => (
@@ -178,7 +178,7 @@ export function ProductSheet({ product, onClose, onConfirm, confirmLabel = 'Adic
             <h3 className="mb-2 flex items-center gap-2 font-bold">
               {g.name}
               {g.required ? (
-                <span className="rounded bg-brasa px-1.5 text-[10px] font-black uppercase">Obrigatório</span>
+                <span className="rounded bg-brasa px-1.5 text-[9px] font-black uppercase">Obrigatório</span>
               ) : (
                 <span className="text-xs font-normal text-slate-500">até {g.max_selection}</span>
               )}
@@ -214,7 +214,7 @@ export function ProductSheet({ product, onClose, onConfirm, confirmLabel = 'Adic
               <button
                 key={t}
                 onClick={() => setTags((cur) => (on ? cur.filter((x) => x !== t) : [...cur, t]))}
-                className={`min-h-touch rounded-full px-4 text-sm font-semibold ${on ? 'bg-sky-500 text-white' : 'bg-slate-200 text-slate-800'}`}
+                className={`min-h-touch rounded px-4 text-sm font-semibold ${on ? 'bg-sky-500 text-white' : 'bg-slate-200 text-slate-800'}`}
               >
                 {t}
               </button>

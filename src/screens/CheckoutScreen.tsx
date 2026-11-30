@@ -213,7 +213,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
       const lines = cardReceiptLines({ tenant: s.tenant, payment, tableLabel: table.label, maskedPan: pan });
       driver.print(lines).catch(() => toast.error('Comprovante não impresso. Reimprima pela maquininha.'));
     }
-    toast.success(`✅ ${formatBRL(payment.amount)} aprovado${payment.authorization_code ? ` · cAut ${payment.authorization_code}` : ''}`);
+    toast.success(`${formatBRL(payment.amount)} aprovado${payment.authorization_code ? ` · cAut ${payment.authorization_code}` : ''}`);
     if (mode === 'EQUAL') setPeopleLeft((n) => Math.max(1, n - 1));
     setSelected([]);
     setFreeRaw('');
@@ -281,7 +281,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
     const claimed = needsClaim && !viaPoint;
     try {
       if (claimed && !(await claim(method, driver.acquirer === 'PAGBANK' ? 'PAGBANK' : 'STONE'))) return;
-      if (opMode === 'TEF_POS_WIRELESS') toast.info(`📡 Cobrança de ${formatBRL(amount)} enviada para ${terminal?.name} (${terminal?.serial_number}).`);
+      if (opMode === 'TEF_POS_WIRELESS') toast.info(`Cobrança de ${formatBRL(amount)} enviada para ${terminal?.name} (${terminal?.serial_number}).`);
       if (viaPoint) {
         rememberPointChargeHere(idempotency_key, orderId);
         setPointCharge({ driver, requestId: req.request_id, idempotencyKey: idempotency_key });
@@ -297,7 +297,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         acknowledgeStoneCharge(req.request_id, { afterHold: true }); // a trava de conferência já foi gravada
         // Resultado incerto: a reserva fica (a trava de conferência resolve).
         settleClaim();
-        toast.alert(`⚠️ ${result.reason}`);
+        toast.alert(`${result.reason}`);
         return;
       }
       if (result.status === 'DECLINED') {
@@ -318,12 +318,12 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
             idempotency_key, item_ids: itemIds, evidence: { ...(declinedAck.evidence ?? {}) },
           }));
           settleClaim();
-          toast.alert(`⚠️ ${STONE_RESULT_CHANGED_MESSAGE}`);
+          toast.alert(`${STONE_RESULT_CHANGED_MESSAGE}`);
           return;
         }
         // Nada cobrado: a reserva sai.
         noCharge(`Maquininha recusou: ${result.reason}`);
-        toast.error(`❌ ${declineMessage(result.reason).text}`);
+        toast.error(`${declineMessage(result.reason).text}`);
         return;
       }
       const check = handle ? await (handle as ClaimHandle).beforeRegister(result.acquirer) : null;
@@ -337,7 +337,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         }));
         acknowledgeStoneCharge(req.request_id, { afterHold: true });
         settleClaim();
-        toast.alert(`⚠️ ${check.reason}`);
+        toast.alert(`${check.reason}`);
         return;
       }
       settleClaim();
@@ -354,7 +354,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
           idempotency_key, item_ids: itemIds, ...(result.evidence ? { evidence: result.evidence } : {}),
         }));
         acknowledgeStoneCharge(req.request_id, { afterHold: true }); // a trava de conferência já foi gravada
-        toast.alert(`⚠️ Aprovado na maquininha, mas não registrado: ${r.error}`);
+        toast.alert(`Aprovado na maquininha, mas não registrado: ${r.error}`);
         return;
       }
       const approvedAck = await acknowledgeStoneChargeChecked(req.request_id, awaitPersisted); // o pagamento já está gravado no aparelho (senão a recuperação confere e confirma)
@@ -365,13 +365,13 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
           idempotency_key, item_ids: itemIds, evidence: { ...(result.evidence ?? {}), ...(approvedAck.evidence ?? {}) },
         }));
-        toast.alert(`⚠️ ${STONE_RESULT_CHANGED_MESSAGE}`);
+        toast.alert(`${STONE_RESULT_CHANGED_MESSAGE}`);
         return;
       }
       afterApproved(r.data.payment, r.data.closed, result.masked_pan, driver);
     } catch (e) {
       // Fim desconhecido: a reserva (se houver) fica no servidor e aparece na lista de reservas presas.
-      toast.alert(`⚠️ Falha inesperada na cobrança: ${(e as Error).message}. Confira a maquininha antes de cobrar de novo.`);
+      toast.alert(`Falha inesperada na cobrança: ${(e as Error).message}. Confira a maquininha antes de cobrar de novo.`);
     } finally {
       leaveClaim();
       useTcheStore.getState().endTerminalCharge(req.request_id);

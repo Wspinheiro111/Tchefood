@@ -15,12 +15,12 @@ export function EscPosPaper({ width, events }: { width: PaperWidth; events: Prev
     <div className={`relative shadow-xl ${width === '80MM' ? 'bg-[#fff8dc]' : 'bg-[#fdfcf7]'}`} style={{ width: `calc(${cols}ch + 16px)`, fontFamily: "'Courier New', ui-monospace, monospace", fontSize: 11 }}>
       <div className="px-2 py-3 leading-[14px] text-slate-900">
         {events.map((e, idx) => {
-          if (e.kind === 'beep') return <div key={idx} className="mb-1 flex items-center gap-1 text-[10px] font-bold text-rose-700"><BellRing className="h-3 w-3" /> ESC B · sirene</div>;
+          if (e.kind === 'beep') return <div key={idx} className="mb-1 flex items-center gap-1 text-[9px] font-bold text-rose-700"><BellRing className="h-3 w-3" /> ESC B · sirene</div>;
           if (e.kind === 'logo') return <div key={idx} className="my-2 flex justify-center"><img src={printLogoUrl} alt="Tchê Food" className="h-auto" style={{ width: width === '80MM' ? '62%' : '93%', imageRendering: 'pixelated' }} /></div>;
           if (e.kind === 'qr') return <div key={idx} className="my-2 flex justify-center"><QrCode value={e.data} size={120} /></div>;
           if (e.kind === 'cut')
             return (
-              <div key={idx} className="mt-3 flex items-center gap-1 border-t-2 border-dashed border-slate-300 pt-1 text-[10px] text-slate-600">
+              <div key={idx} className="mt-3 flex items-center gap-1 border-t-2 border-dashed border-slate-300 pt-1 text-[9px] text-slate-600">
                 <Scissors className="h-3 w-3" /> {e.guillotine ? 'GS V 66 0 · guilhotina' : 'serrilha manual'}
               </div>
             );
@@ -86,7 +86,7 @@ function TicketBlock({ t, index }: { t: RenderedTicket; index: number }) {
       </div>
       <details className="mt-1 text-xs text-slate-500">
         <summary className="cursor-pointer">Base64 ESC/POS enviado à ponte nativa</summary>
-        <code className="block max-h-24 overflow-auto break-all text-[10px] text-emerald-600">{t.base64}</code>
+        <code className="block max-h-24 overflow-auto break-all text-[9px] text-emerald-600">{t.base64}</code>
       </details>
     </section>
   );
