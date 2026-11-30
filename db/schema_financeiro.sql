@@ -187,7 +187,10 @@ BEGIN
     IF v_existing IS NOT NULL THEN
         -- Reenvio: só vale com os mesmos termos; o mesmo id com outros termos não é reenvio.
         IF (v_existing[1]).tenant_id <> v_tenant OR (v_existing[1]).kind <> p_kind OR (v_existing[1]).description <> v_desc
-           OR (v_existing[1]).category <> p_category OR array_length(v_existing, 1) <> v_count THEN
+           OR (v_existing[1]).category <> p_category OR array_length(v_existing, 1) <> v_count
+           OR (v_existing[1]).party_name IS DISTINCT FROM v_party
+           OR (v_existing[1]).supplier_id IS DISTINCT FROM p_supplier_id
+           OR (v_existing[1]).purchase_invoice_id IS DISTINCT FROM p_purchase_invoice_id THEN
             RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: já existe outro lançamento com este identificador.';
         END IF;
         FOR i IN 1..v_count LOOP

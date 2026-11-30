@@ -155,6 +155,7 @@ describe.skipIf(!target)('financeiro: contas a pagar e a receber com o banco rea
     expect(first.ok && again.ok && again.value.map((r) => r.id)).toEqual(first.ok ? first.value.map((r) => r.id) : []);
     for (const other of [
       { ...input, description: 'Outra descrição' },
+      { ...input, party_name: 'Outro nome' },
       { ...input, installments: splitInstallments(700, 2, '2026-12-05') },
       { ...input, installments: splitInstallments(600, 3, '2026-12-05') },
     ]) {
