@@ -188,7 +188,11 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
       setSummary(null);
       return setLoadError(`Não deu para conferir se as contas mudaram em outro aparelho (${sum.message}). Toque em Atualizar.`);
     }
-    if (summary && sum.value.rev !== summary.rev) {
+    if (!summary) {
+      // Perdeu a marca da lista (o resumo falhou antes): não dá para saber o que mudou, então refaz a lista em vez de juntar.
+      return void reload();
+    }
+    if (sum.value.rev !== summary.rev) {
       // Outro aparelho lançou, baixou ou cancelou: as contas já carregadas podem estar velhas (inclusive as que saíram do filtro). Refaz tudo.
       return void reload().then(() => setNotice('As contas mudaram em outro aparelho; a lista foi atualizada.'));
     }

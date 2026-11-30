@@ -375,10 +375,16 @@ describe('Financeiro (tela)', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/conferir se as contas mudaram/));
     expect(screen.queryByText('Conta 050')).toBeNull();
     expect(screen.getByLabelText('Resumo').textContent).not.toMatch(/1\.200,00/);
-    // Atualizar refaz tudo quando a nuvem volta.
+    // Outro aparelho baixa uma conta já carregada; ao tentar de novo sem a marca anterior, a lista é refeita (não junta página velha).
+    settledElsewhere(T(100), 'PAID');
     nextReply = () => null;
+    fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
+    await waitFor(() => expect(screen.getByLabelText('Resumo').textContent).toMatch(/1\.190,00/));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancelar Conta 000' })).toBeNull());
+    expect(screen.queryByText('Conta 051')).toBeNull(); // voltou à primeira página
+    // Atualizar também refaz tudo.
     fireEvent.click(screen.getByRole('button', { name: 'Atualizar' }));
-    await waitFor(() => expect(screen.getByLabelText('Resumo').textContent).toMatch(/1\.200,00/));
+    await waitFor(() => expect(screen.getByLabelText('Resumo').textContent).toMatch(/1\.190,00/));
   });
 
   it('duas abas: a pendência de uma aparece na outra e sai só quando é resolvida', async () => {
