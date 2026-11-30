@@ -7,7 +7,7 @@ import { FULFILLMENT_LABEL, formatPickupNumber, kioskStage, kioskTableIds, brasi
 import { chargePickupOrder, finishPaidPickup, printPickupKitchen, printPickupReceipt } from '../lib/pickupCharge';
 import { useTerminalBus, type Chassis } from '../lib/payments/drivers';
 import { getReviewHold, subscribeReviewHolds } from '../lib/payments/reviewHolds';
-import { HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StuckClaimsPanel, useOrderClaims } from '../components/StuckClaims';
+import { HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StoneRetainedPanel, StuckClaimsPanel, useOrderClaims } from '../components/StuckClaims';
 import { ProductSheet } from '../components/ProductSheet';
 import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
 import { ConfirmReviewedChargeSheet } from '../components/ConfirmReviewedChargeSheet';
@@ -214,7 +214,7 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
         </div>
         <div className="scroll-thin -mx-3 mb-3 flex gap-2 overflow-x-auto px-3 pb-1">
           {cats.map((c) => (
-            <button key={c.id} onClick={() => setCatId(c.id)} className={`flex min-h-touch shrink-0 items-center gap-2 rounded-full px-4 font-semibold ${activeCat === c.id ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
+            <button key={c.id} onClick={() => setCatId(c.id)} className={`flex min-h-touch shrink-0 items-center gap-2 rounded px-4 font-semibold ${activeCat === c.id ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
               <CategoryIcon name={c.icon_name} className="h-4 w-4" /> {c.name}
             </button>
           ))}
@@ -288,7 +288,7 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
         <Btn block size="lg" variant="success" disabled={cart.count === 0} onClick={goPay}>
           {isDelivery && addr.payOnDelivery ? 'Enviar para a cozinha' : 'Cobrar e gerar senha'} <kbd className="hidden rounded bg-white/20 px-1.5 text-xs lg:inline">F2</kbd>
         </Btn>
-        <p className="mt-2 text-center text-[11px] text-slate-500">Sem os 10% do garçom. O pedido vai para a cozinha assim que o pagamento for aprovado.</p>
+        <p className="mt-2 text-center text-[9px] text-slate-500">Sem os 10% do garçom. O pedido vai para a cozinha assim que o pagamento for aprovado.</p>
       </aside>
 
       <ProductSheet product={selected} initialQty={selectedQty} onClose={() => { setSelected(null); searchRef.current?.focus(); }} onConfirm={(d) => { cart.addDraft(d); setSelected(null); searchRef.current?.focus(); }} confirmLabel="Adicionar ao pedido" />
@@ -413,12 +413,12 @@ function PickupCheckout({ orderId, onDone }: { orderId: string; onDone: () => vo
     try {
       const r = await chargePickupOrder({ orderId, method, chassis, cashGiven: method === 'CASH' ? round2(Number(cashGiven.replace(',', '.')) || 0) : undefined });
       if (r.status === 'APPROVED') {
-        toast.success(`✅ Senha ${number} paga e enviada para a cozinha.`);
+        toast.success(`Senha ${number} paga e enviada para a cozinha.`);
         if (r.change > 0) toast.info(`Troco: ${formatBRL(r.change)}`);
-      } else if (r.status === 'DECLINED') toast.error(`❌ ${declineMessage(r.reason).text}`);
+      } else if (r.status === 'DECLINED') toast.error(`${declineMessage(r.reason).text}`);
       else if (r.status === 'MANUAL_REVIEW') {
         setHold(getReviewHold(orderId));
-        toast.alert(`⚠️ ${r.reason}`);
+        toast.alert(`${r.reason}`);
       } else toast.error(r.reason);
     } finally {
       setBusy(false);
@@ -479,11 +479,12 @@ function PickupCheckout({ orderId, onDone }: { orderId: string; onDone: () => vo
       </div>
 
       <StuckClaimsPanel claims={claims} excludeKeys={[hold?.idempotency_key]} label={`Senha ${number}`} onReleased={refreshClaims} />
+      <StoneRetainedPanel orderId={orderId} label={`Senha ${number}`} onReleased={refreshClaims} />
       <div className="mb-3 grid grid-cols-4 gap-2">
         {METHODS.map((m) => (
           <button key={m.key} onClick={() => setMethod(m.key)} className={`flex min-h-touch-lg flex-col items-center justify-center gap-1 rounded-xl text-sm font-bold ${method === m.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
             <m.icon className="h-5 w-5" /> {m.label}
-            <kbd className="hidden text-[10px] font-mono text-slate-500 lg:block">{METHOD_KEY[m.key]}</kbd>
+            <kbd className="hidden text-[9px] font-mono text-slate-500 lg:block">{METHOD_KEY[m.key]}</kbd>
           </button>
         ))}
       </div>
@@ -498,7 +499,7 @@ function PickupCheckout({ orderId, onDone }: { orderId: string; onDone: () => vo
 
       {hold ? (
         <div className="mb-3 rounded-2xl border-2 border-ouro bg-ouro/10 p-3 text-sm">
-          <p className="mb-2 font-bold text-brasa">⚠️ {hold.reason}</p>
+          <p className="mb-2 font-bold text-brasa">{hold.reason}</p>
           <p className="mb-2">Confira no extrato da maquininha se {formatBRL(hold.amount)} foi cobrado antes de receber de novo, em qualquer forma de pagamento. Se a maquininha mostra a transação aprovada, não cobre de novo: guarde o comprovante e chame o gerente.</p>
           {isRefundHold(hold) ? (
             <RefundedAtTerminalButton hold={hold} label={`Senha ${number}`} size="md" onCleared={() => setHold(getReviewHold(orderId))} />

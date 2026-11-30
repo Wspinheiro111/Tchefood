@@ -32,7 +32,7 @@ export function MenuAdmin() {
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
         {subs.map((s) => (
-          <button key={s.key} onClick={() => setSub(s.key)} className={`min-h-touch rounded-full px-4 text-sm font-bold ${sub === s.key ? 'bg-slate-200 text-slate-950' : 'bg-surface text-slate-700'}`}>
+          <button key={s.key} onClick={() => setSub(s.key)} className={`min-h-touch rounded px-4 text-sm font-bold ${sub === s.key ? 'bg-slate-200 text-slate-950' : 'bg-surface text-slate-700'}`}>
             {s.label}
           </button>
         ))}
@@ -263,7 +263,7 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
         {groups.map((g) => {
           const pos = f.groupIds.indexOf(g.id);
           return (
-            <button key={g.id} onClick={() => toggleGroup(g.id)} className={`min-h-touch rounded-full px-3 text-sm font-semibold ${pos >= 0 ? 'bg-ouro text-slate-950' : 'bg-slate-200 text-slate-800'}`}>
+            <button key={g.id} onClick={() => toggleGroup(g.id)} className={`min-h-touch rounded px-3 text-sm font-semibold ${pos >= 0 ? 'bg-ouro text-slate-950' : 'bg-slate-200 text-slate-800'}`}>
               {pos >= 0 && `${pos + 1}. `}{g.name}{g.required && ' *'}
             </button>
           );
@@ -362,7 +362,7 @@ function ModifiersPanel() {
                     <span className="flex-1">
                       {o.name}
                       {o.component_product_id && (
-                        <span className="ml-2 rounded bg-slate-200 px-1.5 text-[11px] text-slate-700">
+                        <span className="ml-2 rounded bg-slate-200 px-1.5 text-[9px] text-slate-700">
                           combo: {o.component_quantity}× {products.find((p) => p.id === o.component_product_id)?.name ?? 'produto removido'}
                         </span>
                       )}

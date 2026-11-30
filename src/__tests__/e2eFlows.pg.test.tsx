@@ -40,7 +40,10 @@ const { startPaymentClaim } = await import('../lib/payments/claimFlow');
 const { claimPayment, retryPendingClaimReleases } = await import('../lib/payments/paymentClaim');
 const { superviseSettledClaims, resetClaimSupervisor } = await import('../lib/payments/claimSupervisor');
 const ledger = await import('../lib/payments/claimLedger');
-const { clearReviewHold, getReviewHold } = await import('../lib/payments/reviewHolds');
+const { clearReviewHold, getReviewHold, getReviewHoldByKey, setReviewHold, purgeReviewHolds } = await import('../lib/payments/reviewHolds');
+const { HoldNotChargedButton } = await import('../components/StuckClaims');
+const { stoneEvidence } = await import('../lib/payments/drivers');
+const { FakeStoneLedger } = await import('./stoneFakeLedger');
 const { useToast } = await import('../components/ui');
 const { submitRefundedWriteOff, isRefundReopenedOrder, syncOrderFromServer, RefundReopenedOrders } = await import('../components/PointRefund');
 const { listPointPayments } = await import('../lib/payments/pointPaymentsServer');
@@ -87,6 +90,8 @@ const net = {
   /** RPCs/tabelas cujo próximo pedido não chega ao servidor. */
   block: [] as string[],
   calls: [] as string[],
+  /** Roda DEPOIS de o servidor gravar e ANTES de a resposta chegar ao aparelho (uma vez por nome). */
+  after: {} as Record<string, (() => Promise<void>) | undefined>,
 };
 
 function installFetch() {
@@ -103,6 +108,11 @@ function installFetch() {
     }
     const l = net.lose.indexOf(name);
     const res = await base(url, { ...init, headers: init.headers ?? {} } as never);
+    const hook = net.after[name];
+    if (hook) {
+      delete net.after[name];
+      await hook();
+    }
     if (l >= 0) {
       net.lose.splice(l, 1);
       throw new TypeError('network connection lost');
@@ -727,6 +737,278 @@ function freeValue(v: string) {
     await clickCharge();
     await waitFor(() => expect(st().orders.find((o) => o.id === id)!.status, toasts().join(' | ')).toBe('CLOSED'));
     await expectSynced('depois da liberação');
+    await settleLoops();
+    expectInvariants(id);
+  }, 60_000);
+
+  // Auditoria #75, rodada 12 (P0-75-38 / P2-75-09): a pendência nativa da Stone é encerrada e confirmada no livro da
+  // maquininha ANTES de a reserva ser liberada no servidor. Enquanto não é, a reserva continua lá e nenhum outro aparelho
+  // consegue cobrar a conta. O servidor é o banco de verdade; o livro nativo é o simulado (stoneFakeLedger.ts).
+  it('Stone nativa: retorno tardio durante a liberação => a reserva NÃO sai do servidor e o outro aparelho recebe TF003; encerrada e confirmada, libera', async () => {
+    const id = openTableWith(9);
+    const total = st().orders.find((o) => o.id === id)!.remaining_balance;
+    createDriver.mockImplementation(() => fakeDriver('STONE', () => new Promise<TerminalResult>(() => undefined)));
+    await renderCheckout(id);
+    fireEvent.click(screen.getByRole('button', { name: /SmartPOS Embarcado/ }));
+    freeValue(total.toFixed(2).replace('.', ','));
+    chooseMethod(/Crédito/);
+    await clickCharge();
+    await waitFor(() => expect(serverClaims(id).map((c) => c.status)).toEqual(['open']));
+    const lc = ledger.inFlightClaims().find((c) => c.order_id === id)!;
+    // "App fechou" no meio da cobrança; na volta, a recuperação deixou a trava de conferência com a pendência do livro
+    // (cobrança sem retorno, versão 4).
+    cleanup();
+    ledger.detachLocalClaim(lc.key);
+    useTcheStore.setState({ pendingCharges: [] } as never);
+    const book = new FakeStoneLedger();
+    book.put({ id: 'r-e2e', key: lc.key, state: 'lost', rev: 4 });
+    (window as unknown as Record<string, unknown>).StoneBridge = book.bridge();
+    const otherDevice = (amount = total) => claimPayment({ orderId: id, key: crypto.randomUUID(), method: 'CASH', acquirer: 'CASH_DESK', amount, releaseToken: ledger.generateReleaseToken() });
+    try {
+      purgeReviewHolds(id);
+      const hold = setReviewHold({
+        order_id: id, amount: total, reason: 'Sem resposta da maquininha', code: 'TIMEOUT', method: 'CREDIT', acquirer: 'STONE', idempotency_key: lc.key, item_ids: [],
+        evidence: stoneEvidence({ id: 'r-e2e', request_id: 'r-e2e', state: 'lost', rev: 4, idempotency_key: lc.key } as never),
+      });
+      // 1) A Stone devolve a aprovação tardia no instante em que o operador libera.
+      book.beforeSettle = () => book.lateReturn('r-e2e');
+      net.calls.length = 0;
+      const onCleared = vi.fn();
+      render(<HoldNotChargedButton hold={hold} label="Mesa 9" onCleared={onCleared} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Conferi no extrato: não foi cobrado' }));
+      await waitFor(() => expect(getReviewHoldByKey(lc.key)?.evidence?.ledger_rev).toBe('5'));
+      await settleLoops();
+      expect(net.calls.filter((c) => c.includes('release_payment_claim'))).toEqual([]);
+      expect(serverClaims(id).map((c) => c.status)).toEqual(['open']);
+      expect(onCleared).not.toHaveBeenCalled();
+      // Outro aparelho tenta cobrar a mesma conta enquanto a pendência nativa não está encerrada: o servidor recusa.
+      expect(await otherDevice()).toMatchObject({ ok: false, code: 'TF003' });
+      expect(await otherDevice(0.01)).toMatchObject({ ok: false, code: 'TF003' });
+      // 2) O livro não consegue gravar o encerramento: a reserva também não sai.
+      cleanup();
+      book.beforeSettle = null;
+      book.saveFails = true;
+      render(<HoldNotChargedButton hold={getReviewHoldByKey(lc.key)!} label="Mesa 9" onCleared={onCleared} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Conferi no extrato: não foi cobrado' }));
+      await waitFor(() => expect(book.settleCalls).toHaveLength(2));
+      expect(net.calls.filter((c) => c.includes('release_payment_claim'))).toEqual([]);
+      expect(serverClaims(id).map((c) => c.status)).toEqual(['open']);
+      expect(await otherDevice()).toMatchObject({ ok: false, code: 'TF003' });
+      // 3) Conferido de novo na versão atual (estornado na maquininha, nada ficou cobrado): o livro encerra e confirma, e
+      //    só então a reserva é liberada no servidor.
+      cleanup();
+      book.saveFails = false;
+      book.afterSettle = () => expect(serverClaims(id).map((c) => c.status)).toEqual(['open']);
+      render(<HoldNotChargedButton hold={getReviewHoldByKey(lc.key)!} label="Mesa 9" onCleared={onCleared} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Conferi no extrato: não foi cobrado' }));
+      await waitFor(() => expect(onCleared).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      expect(book.get('r-e2e')).toMatchObject({ state: 'delivered', rev: 6, resolvedRev: 5 });
+      expect(serverClaims(id).map((c) => c.status)).toEqual(['released']);
+      expect(getReviewHoldByKey(lc.key)).toBeNull();
+      // Rodada 14 (P0-75-38): o servidor soube da versão encerrada antes de liberar. A reserva saiu, mas o valor continua
+      // RETIDO na conta, sem prazo: o encerramento local não prova que a Stone não cobrou. Outro aparelho não cobra o saldo.
+      expect(sql(`SELECT seen_rev || '|' || settled_rev || '|' || retained FROM stone_claim_native WHERE idempotency_key = '${lc.key}'`)).toBe('5|5|true');
+      expect(await otherDevice()).toMatchObject({ ok: false, code: 'TF003' });
+      sql(`UPDATE stone_claim_native SET retained_at = retained_at - interval '2 hours' WHERE idempotency_key = '${lc.key}'`);
+      expect(await otherDevice()).toMatchObject({ ok: false, code: 'TF003' });
+      // O gerente confere o extrato da Stone e libera o valor retido com o PIN (liberação manual de risco, registrada).
+      const { releaseStoneRisk } = await import('../lib/payments/stoneCentral');
+      // (PIN errado e bloqueio por tentativas: db/tests/stoneRetorno.pg.test.ts; aqui contaria para o bloqueio dos testes seguintes.)
+      const freed = await releaseStoneRisk(lc.key, 'r-e2e', 5, MANAGER_PIN, 'Conferido no extrato da Stone');
+      expect(freed, JSON.stringify(freed)).toMatchObject({ ok: true });
+      expect(Number(sql(`SELECT tchefood_point_reserved_cents('${TENANT}', '${id}', NULL)`))).toBe(0);
+      expect(Number(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'STONE_RISK_RELEASED' AND metadata->>'idempotency_key' = '${lc.key}'`))).toBe(1);
+    } finally {
+      delete (window as unknown as Record<string, unknown>).StoneBridge;
+    }
+    // Com a reserva liberada e o valor retido liberado pelo gerente, a conta volta a poder ser cobrada (aqui, no dinheiro) e fecha uma vez só.
+    cleanup();
+    await settleLoops();
+    await renderCheckout(id);
+    freeValue(total.toFixed(2).replace('.', ','));
+    chooseMethod(/Dinheiro/);
+    await clickCharge();
+    await waitFor(() => expect(st().orders.find((o) => o.id === id)!.status, toasts().join(' | ')).toBe('CLOSED'));
+    await expectSynced('depois da liberação com a Stone encerrada');
+    await settleLoops();
+    expectInvariants(id);
+  }, 60_000);
+
+  // Auditoria #75, rodada 13 (P0-75-38 residual / P2-75-09): dois aparelhos e o banco de verdade, com o retorno tardio da
+  // Stone DURANTE a liberação efetiva (o servidor já gravou a liberação e a resposta ainda não chegou ao aparelho A). No
+  // SHA da rodada 12 (a3b9d33) o aparelho B cobrava o mesmo saldo nesse instante; agora o servidor mantém o saldo protegido
+  // até o aparelho A reler o livro, e o retorno novo volta a reservá-lo até o estorno ser registrado e relatado.
+  it('Stone nativa, dois aparelhos: retorno tardio DURANTE a liberação efetiva => o aparelho B NÃO cobra o mesmo saldo; só o estorno registrado e relatado devolve o saldo', async () => {
+    const id = openTableWith(9);
+    const total = st().orders.find((o) => o.id === id)!.remaining_balance;
+    createDriver.mockImplementation(() => fakeDriver('STONE', () => new Promise<TerminalResult>(() => undefined)));
+    await renderCheckout(id);
+    fireEvent.click(screen.getByRole('button', { name: /SmartPOS Embarcado/ }));
+    freeValue(total.toFixed(2).replace('.', ','));
+    chooseMethod(/Crédito/);
+    await clickCharge();
+    await waitFor(() => expect(serverClaims(id).map((c) => c.status)).toEqual(['open']));
+    const lc = ledger.inFlightClaims().find((c) => c.order_id === id)!;
+    // Aparelho A: "o app fechou" no meio da cobrança; na volta, a trava de conferência com a pendência do livro (versão 4).
+    cleanup();
+    ledger.detachLocalClaim(lc.key);
+    useTcheStore.setState({ pendingCharges: [] } as never);
+    const book = new FakeStoneLedger();
+    book.put({ id: 'r-e2e2', key: lc.key, state: 'lost', rev: 4 });
+    (window as unknown as Record<string, unknown>).StoneBridge = book.bridge();
+    // Aparelho B: outra chave e outro segredo, tentando cobrar a MESMA conta.
+    const deviceB = (amount = total) => claimPayment({ orderId: id, key: crypto.randomUUID(), method: 'CASH', acquirer: 'CASH_DESK', amount, releaseToken: ledger.generateReleaseToken() });
+    const native = () => sql(`SELECT seen_rev || '|' || settled_rev || '|' || after_release || '|' || covered FROM stone_claim_native WHERE idempotency_key = '${lc.key}'`);
+    try {
+      purgeReviewHolds(id);
+      const hold = setReviewHold({
+        order_id: id, amount: total, reason: 'Sem resposta da maquininha', code: 'TIMEOUT', method: 'CREDIT', acquirer: 'STONE', idempotency_key: lc.key, item_ids: [],
+        evidence: stoneEvidence({ id: 'r-e2e2', request_id: 'r-e2e2', state: 'lost', rev: 4, idempotency_key: lc.key } as never),
+      });
+      // 1) A liberação é gravada no servidor; ANTES de a resposta chegar ao aparelho A, a Stone devolve a aprovação tardia e
+      //    o aparelho B tenta cobrar o saldo todo. É a janela residual da rodada 12.
+      let during: unknown = null;
+      net.after.tchefood_release_payment_claim = async () => {
+        expect(serverClaims(id).map((c) => c.status)).toEqual(['released']);
+        book.lateReturn('r-e2e2');
+        during = await deviceB();
+        // A resposta do relato do retorno novo vai se perder (o servidor grava; o aparelho A não fica sabendo).
+        net.lose.push('tchefood_report_stone_native');
+      };
+      const onCleared = vi.fn();
+      render(<HoldNotChargedButton hold={hold} label="Mesa 9" onCleared={onCleared} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Conferi no extrato: não foi cobrado' }));
+      await waitFor(() => expect(getReviewHoldByKey(lc.key)?.code).toBe('CLAIM_RELEASED'), { timeout: 10_000 });
+      expect(serverClaims(id).map((c) => c.status)).toEqual(['released']);
+      // O aparelho B foi recusado NO INSTANTE da liberação: a reserva saiu, mas o saldo continuou protegido no servidor.
+      expect(during).toMatchObject({ ok: false, code: 'TF003' });
+      expect(onCleared).not.toHaveBeenCalled();
+      const { syncStoneCentral, STONE_RETURN_COVERED } = await import('../lib/payments/stoneCentral');
+      // 2) O relato do retorno novo chegou ao servidor (a resposta se perdeu): o valor voltou a ficar reservado.
+      await waitFor(() => expect(native()).toBe('6|4|true|true'));
+      expect(await deviceB()).toMatchObject({ ok: false, code: 'TF003' });
+      expect(await deviceB(0.01)).toMatchObject({ ok: false, code: 'TF003' });
+      // O tempo passa (muito além de cinco minutos): o valor continua reservado; não depende do relógio. E com o retorno
+      // pendente nem o gerente libera o valor retido.
+      sql(`UPDATE stone_claim_native SET retained_at = retained_at - interval '2 hours' WHERE idempotency_key = '${lc.key}'`);
+      expect(await deviceB()).toMatchObject({ ok: false, code: 'TF003' });
+      const { releaseStoneRisk, STONE_RISK_PENDING } = await import('../lib/payments/stoneCentral');
+      expect(await releaseStoneRisk(lc.key, 'r-e2e2', 6, MANAGER_PIN, 'Conferido no extrato da Stone')).toEqual({ ok: false, error: STONE_RISK_PENDING });
+      expect(await deviceB()).toMatchObject({ ok: false, code: 'TF003' });
+      // 3) O aparelho A reinicia: a trava e o segredo estão gravados; o relato é reenviado (idempotente) e a trava passa
+      //    a dizer que o valor está reservado. O registro local da reserva já tinha sido apagado pela liberação.
+      cleanup();
+      expect(ledger.localClaim(lc.key)).toBeNull();
+      expect(getReviewHoldByKey(lc.key)?.central).toMatchObject({ seen: 4, settled: 4 });
+      expect(await syncStoneCentral()).toMatchObject({ reported: 1, uncovered: [] });
+      expect(getReviewHoldByKey(lc.key)).toMatchObject({ code: 'CLAIM_RELEASED', reason: STONE_RETURN_COVERED, central: { seen: 6, settled: 4, covered: true } });
+      expect(native()).toBe('6|4|true|true');
+      expect((await syncStoneCentral()).reported).toBe(0);
+      // Registrar como pagamento não é mais possível (a reserva saiu), e sem o estorno registrado o servidor não aceita "resolvido".
+      const { reportStoneNative } = await import('../lib/payments/stoneCentral');
+      const c = getReviewHoldByKey(lc.key)!.central!;
+      expect(await reportStoneNative(lc.key, c.token, c.native_id, 6, 6)).toMatchObject({ ok: false, refundRequired: true });
+      expect(await deviceB()).toMatchObject({ ok: false, code: 'TF003' });
+      // 4) Estornado na maquininha: o gerente confirma com o PIN. O servidor registra o estorno, o livro encerra a versão 6,
+      //    o servidor fica sabendo e SÓ ENTÃO a trava sai e o saldo volta a ficar livre.
+      const { confirmClaimRefunded } = await import('../lib/payments/claimFlow');
+      const wrong = await confirmClaimRefunded(getReviewHoldByKey(lc.key)!, { managerPin: '0000', reason: 'Estornado na maquininha Stone' });
+      expect(wrong.ok).toBe(false);
+      expect(await deviceB()).toMatchObject({ ok: false, code: 'TF003' });
+      expect(book.get('r-e2e2')).toMatchObject({ state: 'result', rev: 6 });
+      const done = await confirmClaimRefunded(getReviewHoldByKey(lc.key)!, { managerPin: MANAGER_PIN, reason: 'Estornado na maquininha Stone' });
+      expect(done.ok, done.ok ? '' : done.error).toBe(true);
+      expect(getReviewHoldByKey(lc.key)).toBeNull();
+      expect(book.get('r-e2e2')).toMatchObject({ state: 'delivered', rev: 7, resolvedRev: 6 });
+      expect(native()).toBe('6|6|true|true');
+      expect(Number(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'CLAIM_RELEASED_REFUNDED' AND metadata->>'idempotency_key' = '${lc.key}'`))).toBe(1);
+      // P0-75-40: o estorno ficou atestado para a operação nativa e a VERSÃO conferida (6).
+      expect(sql(`SELECT string_agg((metadata->>'native_id') || '@' || (metadata->>'rev'), ',') FROM audit_logs WHERE action_type = 'STONE_REFUND_ATTESTED' AND metadata->>'idempotency_key' = '${lc.key}'`)).toBe('r-e2e2@6');
+      expect(Number(sql(`SELECT tchefood_point_reserved_cents('${TENANT}', '${id}', NULL)`))).toBe(0);
+    } finally {
+      delete (window as unknown as Record<string, unknown>).StoneBridge;
+      delete net.after.tchefood_release_payment_claim;
+      net.lose.length = 0;
+    }
+    // Com o estorno registrado, a conta volta a poder ser cobrada (aqui, no dinheiro) e fecha uma vez só.
+    cleanup();
+    await settleLoops();
+    await renderCheckout(id);
+    freeValue(total.toFixed(2).replace('.', ','));
+    chooseMethod(/Dinheiro/);
+    await clickCharge();
+    await waitFor(() => expect(st().orders.find((o) => o.id === id)!.status, toasts().join(' | ')).toBe('CLOSED'));
+    await expectSynced('depois do estorno do retorno tardio');
+    await settleLoops();
+    expectInvariants(id);
+    expect(serverPayments(id).filter((p) => p.status === 'APPROVED').map((p) => p.method)).toEqual(['CASH']);
+  }, 60_000);
+
+  it('Stone nativa, dois aparelhos: com o retorno pendente relatado pelo aparelho A, o gerente em outro aparelho NÃO libera a reserva (TF014); resolvida no A, o valor fica retido e o saldo só volta com a liberação de risco do gerente', async () => {
+    const id = openTableWith(9);
+    const total = st().orders.find((o) => o.id === id)!.remaining_balance;
+    createDriver.mockImplementation(() => fakeDriver('STONE', () => new Promise<TerminalResult>(() => undefined)));
+    await renderCheckout(id);
+    fireEvent.click(screen.getByRole('button', { name: /SmartPOS Embarcado/ }));
+    freeValue(total.toFixed(2).replace('.', ','));
+    chooseMethod(/Crédito/);
+    await clickCharge();
+    await waitFor(() => expect(serverClaims(id).map((c) => c.status)).toEqual(['open']));
+    const lc = ledger.inFlightClaims().find((c) => c.order_id === id)!;
+    cleanup();
+    ledger.detachLocalClaim(lc.key);
+    useTcheStore.setState({ pendingCharges: [] } as never);
+    const book = new FakeStoneLedger();
+    book.put({ id: 'r-e2e3', key: lc.key, state: 'lost', rev: 4 });
+    (window as unknown as Record<string, unknown>).StoneBridge = book.bridge();
+    const deviceB = (amount = total) => claimPayment({ orderId: id, key: crypto.randomUUID(), method: 'CASH', acquirer: 'CASH_DESK', amount, releaseToken: ledger.generateReleaseToken() });
+    const { syncStoneCentral } = await import('../lib/payments/stoneCentral');
+    const { releasePaymentClaimManager } = await import('../lib/payments/paymentClaim');
+    try {
+      purgeReviewHolds(id);
+      const hold = setReviewHold({
+        order_id: id, amount: total, reason: 'Sem resposta da maquininha', code: 'TIMEOUT', method: 'CREDIT', acquirer: 'STONE', idempotency_key: lc.key, item_ids: [],
+        evidence: stoneEvidence({ id: 'r-e2e3', request_id: 'r-e2e3', state: 'lost', rev: 4, idempotency_key: lc.key } as never),
+      });
+      // O aparelho A (recuperação do livro) relata a pendência ao servidor.
+      expect((await syncStoneCentral()).reported).toBe(1);
+      // O prazo da reserva vence. Em outro aparelho, o gerente tenta liberar a "reserva presa": recusado.
+      sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE payment_claims SET active_until = now() - interval '10 minutes', created_at = created_at - interval '10 minutes' WHERE idempotency_key = '${lc.key}'; COMMIT;`);
+      login(MANAGER_PIN);
+      expect(await releasePaymentClaimManager(lc.key, MANAGER_PIN, 'Maquininha sem resposta, conferi o extrato')).toMatchObject({ ok: false, stoneReturn: true });
+      login(CASHIER_PIN);
+      expect(serverClaims(id).map((c) => c.status)).toEqual(['open']);
+      expect(await deviceB()).toMatchObject({ ok: false, code: 'TF003' });
+      // No aparelho A: conferido no extrato, não foi cobrado. A reserva sai; o valor fica retido (o aparelho B é recusado no
+      // instante da liberação e depois dela, sem prazo). Só a liberação de risco do gerente, em qualquer aparelho, devolve o saldo.
+      let during: unknown = null;
+      net.after.tchefood_release_payment_claim = async () => { during = await deviceB(); };
+      const onCleared = vi.fn();
+      render(<HoldNotChargedButton hold={hold} label="Mesa 9" onCleared={onCleared} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Conferi no extrato: não foi cobrado' }));
+      await waitFor(() => expect(onCleared).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+      expect(during).toMatchObject({ ok: false, code: 'TF003' });
+      expect(serverClaims(id).map((c) => c.status)).toEqual(['released']);
+      expect(sql(`SELECT seen_rev || '|' || settled_rev || '|' || retained FROM stone_claim_native WHERE idempotency_key = '${lc.key}'`)).toBe('4|4|true');
+      await settleLoops();
+      expect(await deviceB()).toMatchObject({ ok: false, code: 'TF003' });
+      const { releaseStoneRisk, listStoneRetained } = await import('../lib/payments/stoneCentral');
+      expect(await listStoneRetained(id)).toMatchObject([{ key: lc.key, nativeId: 'r-e2e3', rev: 4, pending: false, retained: true }]);
+      expect(await releaseStoneRisk(lc.key, 'r-e2e3', 4, MANAGER_PIN, 'Conferido no extrato da Stone')).toMatchObject({ ok: true });
+      expect(Number(sql(`SELECT tchefood_point_reserved_cents('${TENANT}', '${id}', NULL)`))).toBe(0);
+      expect(await listStoneRetained(id)).toEqual([]);
+    } finally {
+      delete (window as unknown as Record<string, unknown>).StoneBridge;
+      delete net.after.tchefood_release_payment_claim;
+    }
+    cleanup();
+    await settleLoops();
+    await renderCheckout(id);
+    freeValue(total.toFixed(2).replace('.', ','));
+    chooseMethod(/Dinheiro/);
+    await clickCharge();
+    await waitFor(() => expect(st().orders.find((o) => o.id === id)!.status, toasts().join(' | ')).toBe('CLOSED'));
+    await expectSynced('depois da liberação confirmada');
     await settleLoops();
     expectInvariants(id);
   }, 60_000);

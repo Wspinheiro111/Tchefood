@@ -137,6 +137,7 @@ export function NfceViewer({ orderId, onClose }: { orderId: string; onClose: () 
     try {
       const via = printDocument({ title: `DANFE NFC-e ${doc.payload.numero}`, lines: danfe.top, qr: doc.qr_url, footer: danfe.bottom, chassis: first ? 'PAGBANK' : 'STONE' });
       if (via === 'NATIVE') toast.success('DANFE enviado para a bobina.');
+      if (via === 'REQUESTED') toast.alert('DANFE enviado ao app de impressão da Stone, sem confirmação de papel. Confira se saiu; se não saiu, toque em imprimir de novo.');
     } catch (e) {
       toast.error(`DANFE não impresso: ${e instanceof Error ? e.message : 'falha na impressora'}`);
     }
@@ -194,7 +195,7 @@ export function NfceViewer({ orderId, onClose }: { orderId: string; onClose: () 
           <ThermalPaper job={{ title: 'DANFE', lines: danfe.top }} qr={doc.qr_url} footer={danfe.bottom} />
         </div>
       ) : (
-        <pre className="scroll-thin max-h-[55vh] overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] leading-4 text-emerald-800">{json}</pre>
+        <pre className="scroll-thin max-h-[55vh] overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-3 text-[9px] leading-4 text-emerald-800">{json}</pre>
       )}
     </Sheet>
   );

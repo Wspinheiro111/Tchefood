@@ -89,12 +89,14 @@ import { MAX_REVIEW_COMMENT } from '../lib/reviews';
 import { getStorageStatus, idbPersistStorage, storedOnlyInMemory } from '../lib/idbStorage';
 import { createSeedData, DEMO_TENANT_ID, isQrSelfService, KIOSK_TABLE_ID, QR_SELF_SERVICE_PIN, SEED_STAFF, SEED_TENANT } from '../data/seed';
 import { nextPickupNumber, sanitizePickupName } from '../lib/kiosk';
-import { clearReviewHold, getReviewHold, getReviewHoldByKey, reviewHoldKey } from '../lib/payments/reviewHolds';
+import { clearReviewHold, getReviewHold, getReviewHoldByKey, reviewHoldKey, setReviewHold } from '../lib/payments/reviewHolds';
 import type { ServerOrderSnapshot } from '../lib/payments/pointPaymentsServer';
 import { checkReceiptProof } from '../lib/payments/terminalGuard';
 import { isTf012Rejection, reservationExceeds, TOTAL_BELOW_PAID } from '../lib/payments/pointReservation';
 import { localClaim } from '../lib/payments/claimLedger';
-import { ACQUIRER_CNPJ } from '../lib/payments/drivers';
+import { ACQUIRER_CNPJ, stoneRefusalMessage, type StoneExamined } from '../lib/payments/drivers';
+import { normalizeStoneSerial, STONE_ACTIVATION_BLOCKED, STONE_CLOUD_DRIVER_READY, STONE_SERIAL } from '../lib/payments/stoneTerminals';
+import { stoneVersionOf } from '../lib/payments/stoneHoldRelease';
 import { MP_TERMINAL_ID, PAIRING_TEXT, pairingState, type PointListing } from '../lib/payments/pointTerminals';
 import { buildAccessKey } from '../lib/nfce';
 import { NFCE_ORDER_STATUS, missingPrintData, nextNfceRecord, nfceEligible, ordersWithPendingEvents, type NfceEmitOutcome } from '../lib/sync/nfceEmission';
@@ -229,6 +231,14 @@ export interface PaymentOutcome {
   payment: Payment;
   order: Order;
   closed: boolean;
+  /** Só em confirmReviewedCharge: o pagamento foi registrado, mas a trava de conferência NÃO saiu (a tela avisa). */
+  reviewHoldKept?: boolean;
+  /**
+   * Só em confirmReviewedCharge, com pendência nativa da Stone já encerrada na maquininha: a trava só sai depois de o
+   * pagamento estar gravado neste aparelho (o livro nativo não devolve mais a cobrança; se o app fechasse antes da
+   * gravação, não sobraria nem o pagamento nem a trava). Resolve com o que aconteceu com a trava.
+   */
+  reviewHoldSettled?: Promise<'cleared' | 'not_saved' | 'refused'>;
 }
 
 /**
@@ -254,6 +264,8 @@ export interface ReviewedChargeInput {
   holdKey?: string;
   /** Chave do pagamento quando a reserva foi trocada para a adquirente real (tchefood_reclaim_payment). */
   registerKey?: string;
+  /** Stone nativa: a versão da pendência que o gerente conferiu, capturada quando a conferência começou. */
+  examined?: StoneExamined | null;
 }
 
 /** Linha da venda de balcão (Ficha Rápida): unidades inteiras, uma ficha por unidade. */
@@ -583,7 +595,7 @@ interface Actions {
    * com o id do audit_log que o servidor gravou (tchefood_authorize_claim_refunded, via claimFlow.confirmClaimRefunded);
    * o registro daqui fica só neste aparelho (não sobe pela fila) e aponta para esse id.
    */
-  resolveRefundedClaimHold: (orderId: UUID, auth: ManagerAuthInput, holdKey?: string, server?: RefundedServerProof) => ActionResult<AuditLog>;
+  resolveRefundedClaimHold: (orderId: UUID, auth: ManagerAuthInput, holdKey?: string, server?: RefundedServerProof, examined?: StoneExamined | null) => ActionResult<AuditLog>;
   /**
    * Confere só o PIN de gerente e o motivo, sem registrar a ação (antes de um passo no servidor). PIN errado conta
    * para o bloqueio e fica no audit_log como as outras tentativas.
@@ -829,6 +841,8 @@ interface Actions {
    * maquininha na conta da loja e no modo PDV: sem isso ela não aparece no caixa. O servidor confere de novo a cada cobrança.
    */
   savePointTerminal: (draft: { id?: UUID; name: string; serial_number: string; active: boolean }, check?: PointListing | null) => ActionResult<PosTerminal>;
+  /** Cadastro da maquininha Stone pela nuvem (Stone Connect): nome, número de série (fixo) e ativa no caixa. Sem dinheiro. */
+  saveStoneTerminal: (draft: { id?: UUID; name: string; serial_number: string; active: boolean }) => ActionResult<PosTerminal>;
   /** Pronto (saiu da cozinha) ou entregue. */
   setOwnDeliveryStatus: (deliveryId: UUID, status: 'READY' | 'DELIVERED') => ActionResult<OwnDelivery>;
   /** Entregador sai com as entregas escolhidas (rota). */
@@ -1083,6 +1097,10 @@ export const CLAIM_TERMS_REGISTER_ERROR = 'O pagamento não bate com a reserva f
  * aqui: claimFlow grava chave e termos no registro local antes de pedir). Exceção conferida no servidor: o
  * dinheiro do entregador (chave entrega-<id>).
  */
+/** Registro pelo comprovante de uma cobrança cuja chave já tem pagamento (aprovado ou recusado) neste aparelho. */
+const REVIEWED_CHARGE_KEY_USED =
+  'Esta cobrança já tem um pagamento registrado neste aparelho (aprovado ou recusado), então não dá para registrá-la pelo comprovante. Se a maquininha cobrou, estorne na maquininha e confirme o estorno aqui.';
+
 function claimRequiredBlock(state: { cloud?: unknown }, input: Pick<PaymentInput, 'idempotency_key' | 'method' | 'acquirer'>, amount: number): string | null {
   if (!state.cloud || input.acquirer === 'MERCADO_PAGO' || input.idempotency_key.startsWith('entrega-')) return null;
   const c = localClaim(input.idempotency_key);
@@ -2917,10 +2935,27 @@ export const useTcheStore = create<TcheState>()(
           if (!(amount > 0) || toCents(amount) > toCents(order.remaining_balance)) return fail('Valor da cobrança incerta maior que o saldo restante.');
           const user = currentUser();
           if (!user) return fail('Sessão expirada.');
+          // A chave desta cobrança já tem pagamento neste aparelho (ex.: a recusa foi registrada e a Stone mandou uma
+          // aprovação depois): o registro seria recusado como duplicado. Dito ANTES do PIN e de encerrar o livro nativo.
+          const registerKey = input.registerKey ?? hold.idempotency_key;
+          if (registerKey && get().payments.some((p) => p.idempotency_key === registerKey)) {
+            // Stone nativa (Codex em 9a359ff): o caminho que a mensagem manda seguir precisa existir na tela. A trava passa
+            // a ser de estorno ("Estornei / devolvi" com PIN do gerente); a evidência do livro e o relato ficam nela.
+            if (hold.acquirer === 'STONE' && hold.evidence?.ledger_id && hold.code !== 'CLAIM_RELEASED' && hold.code !== 'PAYMENT_REJECTED') {
+              setReviewHold({ ...hold, code: 'CLAIM_RELEASED', reason: REVIEWED_CHARGE_KEY_USED });
+            }
+            return fail(REVIEWED_CHARGE_KEY_USED);
+          }
 
           const authRes = authorizeManager(auth, { orderId: order.id, action: 'CHARGE_CONFIRMED_MANUALLY' });
           if (!authRes.ok) return authRes;
           const manager = authRes.data;
+
+          // A trava tem de poder sair ANTES de o pagamento ser registrado. Na pendência excepcional da Stone a resolução
+          // nativa (o passo que pode falhar) acontece aqui, para a versão que o gerente conferiu; a trava continua até o
+          // pagamento estar gravado. Recusou: nada é registrado.
+          const release = { authorized: true, examined: input.examined ?? null };
+          if (!clearReviewHold(order.id, reviewHoldKey(hold), { ...release, prepareOnly: true })) return fail(stoneRefusalMessage());
 
           // A maquininha cobrou de verdade (o comprovante tem NSU e autorização): o pagamento é
           // registrado mesmo com a conta segurada por um recusado (chargeBlock), como a resposta da
@@ -2977,13 +3012,25 @@ export const useTcheStore = create<TcheState>()(
           // Sobe por tchefood_authorize_manager, depois do pagamento: o servidor confere o
           // PIN e que o pagamento com este NSU já está na conta.
           set((s) => ({ auditLogs: [log, ...s.auditLogs], outbox: [...s.outbox, managerAuthEvent(log, auth.managerPin)] }));
-          clearReviewHold(order.id, reviewHoldKey(hold));
-          return pay;
+          // Mesmas opções da preparação. Se ainda assim a trava não sair (o livro mudou neste instante), o pagamento já
+          // está registrado e a tela avisa: a trava fica para nova conferência.
+          const holdKey = reviewHoldKey(hold);
+          // Pendência nativa da Stone: a preparação acima já a encerrou no livro, que não a devolve mais. A trava é a
+          // única proteção da conta até o pagamento estar GRAVADO no aparelho: só então ela sai (Codex no PR #75).
+          if (hold.acquirer === 'STONE' && stoneVersionOf(getReviewHoldByKey(holdKey) ?? hold) !== null) {
+            const reviewHoldSettled = awaitPersisted().then(
+              (saved): 'cleared' | 'not_saved' | 'refused' => (!saved ? 'not_saved' : clearReviewHold(order.id, holdKey, release) ? 'cleared' : 'refused'),
+              (): 'not_saved' => 'not_saved',
+            );
+            return { ok: true, data: { ...pay.data, reviewHoldSettled } };
+          }
+          const released = clearReviewHold(order.id, holdKey, release);
+          return released ? pay : { ok: true, data: { ...pay.data, reviewHoldKept: true } };
         },
 
         verifyManagerPin: (auth, context) => authorizeManager(auth, context),
 
-        resolveRefundedClaimHold: (orderId, auth, holdKey, server) => {
+        resolveRefundedClaimHold: (orderId, auth, holdKey, server, examined) => {
           const serverAuditId = server && 'auditId' in server ? server.auditId : undefined;
           const claimMissing = Boolean(server && 'claimMissing' in server);
           const hold = holdKey ? getReviewHoldByKey(holdKey) : getReviewHold(orderId);
@@ -2997,6 +3044,10 @@ export const useTcheStore = create<TcheState>()(
           const authRes = authorizeManager(auth, { orderId, action: 'CLAIM_RELEASED_REFUNDED' });
           if (!authRes.ok) return authRes;
           const manager = authRes.data;
+          // Mesma regra de confirmReviewedCharge: a saída da trava é preparada (resolução nativa da Stone, se for o caso)
+          // antes de o registro do estorno ser gravado.
+          const release = { authorized: true, examined: examined ?? null };
+          if (!clearReviewHold(orderId, reviewHoldKey(hold), { ...release, prepareOnly: true })) return fail(stoneRefusalMessage());
           const log = buildAudit({
             order_id: orderId,
             performed_by_user_id: user.id,
@@ -3023,7 +3074,7 @@ export const useTcheStore = create<TcheState>()(
           });
           // Registro só deste aparelho: o do servidor é o de tchefood_authorize_claim_refunded (server_audit_id).
           set((s) => ({ auditLogs: [log, ...s.auditLogs] }));
-          clearReviewHold(orderId, reviewHoldKey(hold));
+          if (!clearReviewHold(orderId, reviewHoldKey(hold), release)) return fail(stoneRefusalMessage());
           return { ok: true, data: log };
         },
 
@@ -6363,6 +6414,50 @@ export const useTcheStore = create<TcheState>()(
             battery_level: existing?.battery_level ?? null,
           };
           // Nada mudou: não sobe evento (um PATCH sem campos voltaria vazio e o reenvio gravaria a linha inteira).
+          const changed = existing ? pointEditFields(existing, row) : [];
+          if (existing && changed.length === 0) return { ok: true, data: existing };
+          set((s) => ({
+            terminals: existing ? s.terminals.map((t) => (t.id === row.id ? row : t)) : [...s.terminals, row],
+            outbox: [
+              ...s.outbox,
+              existing
+                ? { ...syncEvent('pos_terminals', 'UPDATE', row), terminal_edit_fields: changed }
+                : syncEvent('pos_terminals', 'INSERT', row),
+            ],
+          }));
+          return { ok: true, data: row };
+        },
+
+        saveStoneTerminal: (draft) => {
+          const perm = requirePermission('STORE_SETTINGS');
+          if (!perm.ok) return perm;
+          if (!get().cloud) return fail('A Stone pela nuvem cobra pelo servidor: conecte este aparelho à nuvem (aba Nuvem) antes de cadastrar a maquininha.');
+          const name = draft.name.trim();
+          if (!name) return fail('Informe o nome da maquininha (ex.: Stone Caixa).');
+          if (name.length > 50) return fail('Nome da maquininha com no máximo 50 caracteres.');
+          const serial = normalizeStoneSerial(draft.serial_number);
+          const existing = draft.id ? get().terminals.find((t) => t.id === draft.id) : undefined;
+          if (draft.id && !existing) return fail('Maquininha não encontrada.');
+          if (existing && existing.acquirer !== 'STONE') return fail('Só a maquininha Stone é cadastrada aqui.');
+          if (existing && existing.serial_number.toUpperCase() !== serial) {
+            return fail('O número de série não muda depois do cadastro. Para trocar de aparelho, desative esta e cadastre a nova.');
+          }
+          if (!STONE_SERIAL.test(serial)) return fail('Número de série inválido: use o número impresso na etiqueta da maquininha (letras e números, 4 a 60).');
+          const dup = get().terminals.find((t) => t.id !== existing?.id && t.serial_number.toUpperCase() === serial);
+          if (dup) return fail(`Este número de série já está cadastrado em "${dup.name}".`);
+          // Ligar no caixa (cadastrar ativa ou religar) só com o driver da nuvem pronto; desativar sempre pode.
+          if (draft.active && !existing?.online && !STONE_CLOUD_DRIVER_READY) return fail(STONE_ACTIVATION_BLOCKED);
+          const row: PosTerminal = {
+            id: existing?.id ?? uuid(),
+            tenant_id: get().tenant.id,
+            name,
+            // O cadastro existente mantém o texto original (a nuvem compara sem diferenciar maiúsculas).
+            serial_number: existing?.serial_number ?? serial,
+            acquirer: 'STONE',
+            mode: 'TEF_POS_WIRELESS',
+            online: draft.active,
+            battery_level: existing?.battery_level ?? null,
+          };
           const changed = existing ? pointEditFields(existing, row) : [];
           if (existing && changed.length === 0) return { ok: true, data: existing };
           set((s) => ({

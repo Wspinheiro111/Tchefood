@@ -228,7 +228,7 @@ export function PointReviewSheet({ open, onClose, label, charge, onSuccess, onRe
     });
     if (!r.ok) return fail(`O Mercado Pago confirmou a aprovação, mas o registro falhou: ${r.error}`);
     clearHoldOf(charge.order_id, key);
-    toast.success(`✅ ${formatBRL(r.data.payment.amount)} confirmado pelo Mercado Pago · NSU ${reply.nsu}`);
+    toast.success(`${formatBRL(r.data.payment.amount)} confirmado pelo Mercado Pago · NSU ${reply.nsu}`);
     onSuccess(r.data);
     onClose();
   };

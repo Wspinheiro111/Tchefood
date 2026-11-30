@@ -23,9 +23,10 @@ import { OwnerDashboard, type DashboardNavTarget } from './OwnerDashboard';
 import { CardsAdmin, StaffAdmin, TablesAdmin } from './admin/TablesStaffAdmin';
 import { CloudAdmin, StoreAdmin } from './admin/StoreCloudAdmin';
 import { PointAdmin } from './admin/PointAdmin';
+import { StoneAdmin } from './admin/StoneAdmin';
 import type { Payment, Permission } from '../types';
 
-type Tab = 'owner' | 'annual' | 'fees' | 'entrega' | 'dash' | 'recon' | 'waiters' | 'audit' | 'chopp' | 'crm' | 'nfce' | 'purchases' | 'menu' | 'tables' | 'staff' | 'store' | 'point' | 'cloud' | 'printers' | 'config';
+type Tab = 'owner' | 'annual' | 'fees' | 'entrega' | 'dash' | 'recon' | 'waiters' | 'audit' | 'chopp' | 'crm' | 'nfce' | 'purchases' | 'menu' | 'tables' | 'staff' | 'store' | 'point' | 'stone' | 'cloud' | 'printers' | 'config';
 
 /**
  * Abas da retaguarda. As de relatório seguem o perfil (gerente, proprietário, caixa);
@@ -49,6 +50,7 @@ const TABS: Array<{ key: Tab; label: string; icon: typeof BarChart3; needs: 'rep
   { key: 'staff', label: 'Equipe', icon: UserCog, needs: 'STAFF_MANAGE' },
   { key: 'store', label: 'Loja', icon: Store, needs: 'STORE_SETTINGS' },
   { key: 'point', label: 'Point Smart', icon: Smartphone, needs: 'STORE_SETTINGS' },
+  { key: 'stone', label: 'Stone nuvem', icon: CreditCard, needs: 'STORE_SETTINGS' },
   { key: 'cloud', label: 'Nuvem', icon: Cloud, needs: 'SYNC_MANAGE' },
   { key: 'printers', label: 'Impressoras', icon: Printer, needs: 'reports' },
   { key: 'config', label: 'Ajustes', icon: Settings, needs: 'reports' },
@@ -101,8 +103,8 @@ export function BackOffice({ onExit, onOpenCheckout }: { onExit?: (view: BackOff
         {tabs.map((t) => (
           <button key={t.key} onClick={() => setTab(t.key)} className={`flex min-h-touch shrink-0 items-center gap-2 rounded-xl px-4 font-bold ${tab === t.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
             <t.icon className="h-4 w-4" /> {t.label}
-            {t.key === 'audit' && alerts > 0 && <span className="rounded-full bg-brasa px-2 text-xs text-white">{alerts}</span>}
-            {t.key === 'chopp' && kegAlerts > 0 && <span className="rounded-full bg-rose-600 px-2 text-xs text-white">{kegAlerts}</span>}
+            {t.key === 'audit' && alerts > 0 && <span className="rounded bg-brasa px-2 text-xs text-white">{alerts}</span>}
+            {t.key === 'chopp' && kegAlerts > 0 && <span className="rounded bg-rose-600 px-2 text-xs text-white">{kegAlerts}</span>}
           </button>
         ))}
       </div>
@@ -128,6 +130,7 @@ export function BackOffice({ onExit, onOpenCheckout }: { onExit?: (view: BackOff
       {tab === 'staff' && <StaffAdmin />}
       {tab === 'store' && <StoreAdmin />}
       {tab === 'point' && <PointAdmin />}
+      {tab === 'stone' && <StoneAdmin />}
       {tab === 'cloud' && <CloudAdmin />}
       {tab === 'printers' && <PrinterSettings />}
       {tab === 'config' && <Config />}

@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { BarChart3, Beer, Bike, ChefHat, CloudOff, HelpCircle, LayoutGrid, LogOut, MonitorPlay, QrCode as QrIcon, RefreshCw, ShoppingBag, Smartphone, Ticket, Wallet } from 'lucide-react';
 import { BrandLogo, BrandMark } from './components/Brand';
-import { selectCurrentUser, useTcheStore } from './store/useTcheStore';
+import { awaitPersisted, selectCurrentUser, useTcheStore } from './store/useTcheStore';
 import { useOnline } from './lib/useOnline';
 import { OfflineCloudBanner } from './components/OfflineCloudBanner';
-import { useTerminalBus } from './lib/payments/drivers';
+import { recoverStoneUnresolved, useTerminalBus } from './lib/payments/drivers';
+import { STONE_RETURN_NOT_COVERED, syncStoneCentral } from './lib/payments/stoneCentral';
+import { getReviewHoldByKey, setReviewHold } from './lib/payments/reviewHolds';
 import { LoginScreen } from './screens/LoginScreen';
 import { HelpCenter } from './screens/HelpCenter';
 import { TableMap } from './screens/TableMap';
@@ -97,9 +99,50 @@ function AppBody() {
   const topRef = useStickyTopHeight();
   // Reserva liberada pelo gerente antes do pagamento chegar ao servidor (laço de sincronização): alerta na tela.
   useEffect(() => {
-    setClaimAlertHandler((text) => toast.alert(`⚠️ ${text}`));
+    setClaimAlertHandler((text) => toast.alert(`${text}`));
     return () => setClaimAlertHandler(null);
   }, []);
+
+  // Maquininha Stone nativa: o que a ponte guardou sem desfecho gravado (reinício no meio da cobrança, retorno tardio)
+  // vira trava de conferência da comanda; sem comanda, avisa o operador. Nada é apagado antes de gravar a trava.
+  useEffect(() => {
+    if (!hydrated) return;
+    let lastOrphans = 0;
+    let lastUnreadable = false;
+    let running = false;
+    const check = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const { recovered, orphans, unreadable } = await recoverStoneUnresolved({
+          hold: (h) => { setReviewHold(h); },
+          // O pagamento inteiro (não só a chave): a recuperação só confirma o que bate em tudo com o retorno da Stone.
+          findPayment: (k) => {
+            const p = useTcheStore.getState().payments.find((x) => x.idempotency_key === k);
+            return p ? { status: p.status, amount: p.amount, method: p.method, nsu: p.nsu, authorization_code: p.authorization_code, order_id: p.order_id, acquirer: p.acquirer, terminal_serial: p.terminal_serial } : null;
+          },
+          existingHold: (k) => getReviewHoldByKey(k),
+          durable: awaitPersisted,
+        });
+        if (unreadable && !lastUnreadable) toast.alert('Não consegui ler as cobranças pendentes da Stone. Confira o extrato da maquininha antes de cobrar.');
+        lastUnreadable = unreadable;
+        if (recovered > 0) toast.alert(`${recovered} cobrança(s) da Stone sem desfecho gravado. Confira o comprovante e resolva na conta marcada.`);
+        if (orphans.length > 0 && orphans.length !== lastOrphans) toast.alert(`${orphans.length} retorno(s) da Stone sem comanda guardados. Confira o extrato da maquininha.`);
+        lastOrphans = orphans.length;
+        // Rodada 13: o servidor fica sabendo da versão pendente de cada trava da Stone (ninguém libera a reserva em outro
+        // aparelho; retorno tardio depois da liberação volta a reservar o valor).
+        const { uncovered } = await syncStoneCentral();
+        if (uncovered.length > 0) toast.alert(`${STONE_RETURN_NOT_COVERED}`);
+      } catch {
+        // Falha inesperada nesta rodada: as pendências continuam na ponte e a próxima rodada tenta de novo.
+      } finally {
+        running = false;
+      }
+    };
+    void check();
+    const t = setInterval(() => void check(), 30_000);
+    return () => clearInterval(t);
+  }, [hydrated]);
 
   // Perfil Cozinha entra direto no KDS.
   useEffect(() => {
@@ -145,14 +188,14 @@ function AppBody() {
           8 do PR #54). A altura vai para --equipe-topo, que a barra fixa da comanda usa para não
           ficar por baixo da faixa. */}
       <div ref={topRef} className="sticky top-0 z-30">
-        <header className="relative flex h-14 items-center gap-2 border-b border-slate-200 bg-base/95 px-3 shadow-sm backdrop-blur">
+        <header className="relative flex h-14 items-center gap-2 border-b border-slate-200 bg-base/95 px-3 shadow-sm">
           {/* Faixa com as três cores da marca no topo de todas as telas da equipe */}
           <div aria-hidden className="absolute inset-x-0 top-0 flex h-1"><span className="flex-1 bg-brasa" /><span className="flex-1 bg-amarelo" /><span className="flex-1 bg-verde" /></div>
           <BrandMark className="h-9 w-9 2xl:hidden" />
           <BrandLogo className="hidden h-11 w-auto 2xl:block" />
           <div className="mr-auto leading-tight">
             <div className="font-black 2xl:hidden">Tchê<span className="text-brasa">Food</span></div>
-            <div className="text-[11px] text-slate-500">{user.name} · {user.role === 'WAITER' ? 'Garçom' : user.role === 'MANAGER' ? 'Gerente' : user.role === 'OWNER' ? 'Proprietário' : user.role === 'KITCHEN' ? 'Cozinha' : 'Caixa'}</div>
+            <div className="text-[9px] text-slate-500">{user.name} · {user.role === 'WAITER' ? 'Garçom' : user.role === 'MANAGER' ? 'Gerente' : user.role === 'OWNER' ? 'Proprietário' : user.role === 'KITCHEN' ? 'Cozinha' : 'Caixa'}</div>
           </div>
           <nav className="hidden gap-1 sm:flex">
             {nav.map((n) => (
@@ -167,7 +210,7 @@ function AppBody() {
           <button aria-label="Abrir maquininha" onClick={() => useTerminalBus.getState().openSimulator()} className="grid h-11 w-11 place-items-center rounded-xl bg-surface text-verde" title="Maquininha / bobina">
             <Smartphone className="h-5 w-5" />
           </button>
-          <span title={online ? `${outbox} evento(s) na fila de sincronização` : 'Offline: operando pela fila local'} className={`hidden items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold md:inline-flex ${online ? 'bg-stone/15 text-verde' : 'bg-ouro/20 text-brasa'}`}>
+          <span title={online ? `${outbox} evento(s) na fila de sincronização` : 'Offline: operando pela fila local'} className={`hidden items-center gap-1 rounded-lg px-2 py-1 text-[9px] font-bold md:inline-flex ${online ? 'bg-stone/15 text-verde' : 'bg-ouro/20 text-brasa'}`}>
             {online ? '●' : <CloudOff className="h-3 w-3" />} {online ? 'Online' : 'Offline'} · fila {outbox}
           </span>
           <button aria-label="Sair" onClick={() => { const r = logout(); if (!r.ok) toast.error(r.error); }}className="grid h-11 w-11 place-items-center rounded-xl bg-surface"><LogOut className="h-5 w-5" /></button>

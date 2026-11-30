@@ -37,7 +37,7 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Build APKs (pagbank e tablet, debug)
+      - name: Build APKs (pagbank, stone e tablet, debug)
         run: gradle -p android assembleDebug --no-daemon
 
       - uses: actions/upload-artifact@v4
