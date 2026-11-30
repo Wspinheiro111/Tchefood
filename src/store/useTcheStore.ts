@@ -95,7 +95,7 @@ import { checkReceiptProof } from '../lib/payments/terminalGuard';
 import { isTf012Rejection, reservationExceeds, TOTAL_BELOW_PAID } from '../lib/payments/pointReservation';
 import { localClaim } from '../lib/payments/claimLedger';
 import { ACQUIRER_CNPJ } from '../lib/payments/drivers';
-import { normalizeStoneSerial, STONE_SERIAL } from '../lib/payments/stoneTerminals';
+import { normalizeStoneSerial, STONE_ACTIVATION_BLOCKED, STONE_CLOUD_DRIVER_READY, STONE_SERIAL } from '../lib/payments/stoneTerminals';
 import { MP_TERMINAL_ID, PAIRING_TEXT, pairingState, type PointListing } from '../lib/payments/pointTerminals';
 import { buildAccessKey } from '../lib/nfce';
 import { NFCE_ORDER_STATUS, missingPrintData, nextNfceRecord, nfceEligible, ordersWithPendingEvents, type NfceEmitOutcome } from '../lib/sync/nfceEmission';
@@ -6397,6 +6397,8 @@ export const useTcheStore = create<TcheState>()(
           if (!STONE_SERIAL.test(serial)) return fail('Número de série inválido: use o número impresso na etiqueta da maquininha (letras e números, 4 a 60).');
           const dup = get().terminals.find((t) => t.id !== existing?.id && t.serial_number.toUpperCase() === serial);
           if (dup) return fail(`Este número de série já está cadastrado em "${dup.name}".`);
+          // Ligar no caixa (cadastrar ativa ou religar) só com o driver da nuvem pronto; desativar sempre pode.
+          if (draft.active && !existing?.online && !STONE_CLOUD_DRIVER_READY) return fail(STONE_ACTIVATION_BLOCKED);
           const row: PosTerminal = {
             id: existing?.id ?? uuid(),
             tenant_id: get().tenant.id,

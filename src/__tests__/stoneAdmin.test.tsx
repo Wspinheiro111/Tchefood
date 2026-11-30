@@ -23,12 +23,12 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('saveStoneTerminal', () => {
-  it('cadastra com a série em maiúsculas e sobe INSERT para a nuvem', () => {
+  it('cadastra (desativada) com a série em maiúsculas e sobe INSERT para a nuvem', () => {
     withCloud();
     expect(st().login('8888').ok).toBe(true);
-    const r = st().saveStoneTerminal({ name: ' Stone Caixa ', serial_number: ' abc12345 ', active: true });
+    const r = st().saveStoneTerminal({ name: ' Stone Caixa ', serial_number: ' abc12345 ', active: false });
     expect(r.ok).toBe(true);
-    expect(stones()).toEqual([expect.objectContaining({ name: 'Stone Caixa', serial_number: 'ABC12345', acquirer: 'STONE', mode: 'TEF_POS_WIRELESS', online: true, tenant_id: st().tenant.id })]);
+    expect(stones()).toEqual([expect.objectContaining({ name: 'Stone Caixa', serial_number: 'ABC12345', acquirer: 'STONE', mode: 'TEF_POS_WIRELESS', online: false, tenant_id: st().tenant.id })]);
     expect(events().map((e) => e.op)).toEqual(['INSERT']);
   });
 
@@ -53,7 +53,26 @@ describe('saveStoneTerminal', () => {
     expect(st().saveStoneTerminal({ id: created.data.id, name: 'Stone', serial_number: 'OUTRA999', active: false }).ok).toBe(false);
     expect(st().saveStoneTerminal({ id: created.data.id, name: 'Stone', serial_number: 'abc12345', active: false }).ok).toBe(true);
     expect(events()).toHaveLength(0);
-    expect(st().saveStoneTerminal({ id: created.data.id, name: 'Stone', serial_number: 'ABC12345', active: true }).ok).toBe(true);
+    expect(st().saveStoneTerminal({ id: created.data.id, name: 'Stone 2', serial_number: 'ABC12345', active: false }).ok).toBe(true);
+    expect(events().map((e) => (e as { terminal_edit_fields?: string[] }).terminal_edit_fields)).toEqual([['name']]);
+  });
+
+  it('Codex P1: enquanto o driver da nuvem não existe, NENHUMA Stone pode ser ativada (cairia no simulador); desativar sempre pode', () => {
+    withCloud();
+    expect(st().login('8888').ok).toBe(true);
+    // Cadastrar já ativa: recusado e nada é criado.
+    const r = st().saveStoneTerminal({ name: 'Stone', serial_number: 'ABC12345', active: true });
+    expect(r.ok).toBe(false);
+    expect(stones()).toHaveLength(0);
+    // Religar uma desativada: recusado.
+    const created = st().saveStoneTerminal({ name: 'Stone', serial_number: 'ABC12345', active: false });
+    if (!created.ok) throw new Error('falhou');
+    expect(st().saveStoneTerminal({ id: created.data.id, name: 'Stone', serial_number: 'ABC12345', active: true }).ok).toBe(false);
+    expect(stones()[0]!.online).toBe(false);
+    // Desativar uma ativa (a demonstração traz STONE-01 ligada) continua permitido e sobe só `online`.
+    const demo = st().terminals.find((t) => t.serial_number === 'STONE-01')!;
+    useTcheStore.setState({ outbox: [] } as never);
+    expect(st().saveStoneTerminal({ id: demo.id, name: demo.name, serial_number: demo.serial_number, active: false }).ok).toBe(true);
     expect(events().map((e) => (e as { terminal_edit_fields?: string[] }).terminal_edit_fields)).toEqual([['online']]);
   });
 
@@ -77,19 +96,19 @@ describe('tela Stone nuvem', () => {
     expect(screen.queryByRole('button', { name: 'Cadastrar maquininha' })).toBeNull();
   });
 
-  it('cadastra desativada, ativa e desativa pela lista', () => {
+  it('cadastra desativada e o botão de ativar fica travado com o aviso (driver da nuvem ainda não ligado)', () => {
     withCloud();
     expect(st().login('8888').ok).toBe(true);
     render(<StoneAdmin />);
+    expect(screen.getByRole('note').textContent).toMatch(/ainda não está ligada/);
     expect(screen.queryByTestId('stone-ABC12345')).toBeNull();
     fireEvent.change(screen.getByPlaceholderText(/1234567890/), { target: { value: 'abc12345' } });
     fireEvent.click(screen.getByRole('button', { name: 'Cadastrar maquininha' }));
-    const row = () => screen.getByTestId('stone-ABC12345');
-    expect(within(row()).getByText('Desativada')).toBeTruthy();
-    expect(stones()[0]!.online).toBe(false);
-    fireEvent.click(within(row()).getByRole('switch', { name: /Ativa no caixa/ }));
-    expect(stones()[0]!.online).toBe(true);
-    fireEvent.click(within(row()).getByRole('switch', { name: /Ativa no caixa/ }));
+    const row = screen.getByTestId('stone-ABC12345');
+    expect(within(row).getByText('Desativada')).toBeTruthy();
+    const toggle = within(row).getByRole('switch', { name: /Ativa no caixa/ }) as HTMLButtonElement;
+    expect(toggle.disabled).toBe(true);
+    fireEvent.click(toggle);
     expect(stones()[0]!.online).toBe(false);
   });
 

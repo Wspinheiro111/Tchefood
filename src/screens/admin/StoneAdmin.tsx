@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { CloudOff, CreditCard } from 'lucide-react';
 import { Btn, toast } from '../../components/ui';
 import { selectCan, useTcheStore } from '../../store/useTcheStore';
+import { STONE_ACTIVATION_BLOCKED, STONE_CLOUD_DRIVER_READY } from '../../lib/payments/stoneTerminals';
 import type { PosTerminal } from '../../types';
 import { Field, FormError, Panel, TextInput, Toggle } from './fields';
 
@@ -27,6 +28,7 @@ export function StoneAdmin() {
     <div className="space-y-3">
       <Panel title={<span className="flex items-center gap-2"><CreditCard className="h-4 w-4" /> Stone pela nuvem</span>}>
         <p className="mb-3 text-sm text-slate-600">Cadastre o número de série que vem na etiqueta da maquininha Stone. Maquininha desativada não aparece no caixa.</p>
+        {!STONE_CLOUD_DRIVER_READY && <p role="note" className="mb-3 rounded-xl border border-ouro bg-ouro/10 p-3 text-sm font-semibold text-brasa">{STONE_ACTIVATION_BLOCKED}</p>}
         {stones.length === 0 ? (
           <p className="text-sm text-slate-500">Nenhuma maquininha Stone cadastrada nesta loja.</p>
         ) : (
@@ -59,7 +61,7 @@ function StoneRow({ terminal, canEdit }: { terminal: PosTerminal; canEdit: boole
         <div className="mt-2 grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
           <Field label="Nome no caixa"><TextInput value={name} maxLength={50} onChange={(e) => setName(e.target.value)} /></Field>
           <Btn variant="secondary" disabled={name.trim() === terminal.name} onClick={() => apply({ name, active: terminal.online })}>Salvar nome</Btn>
-          <div className="sm:col-span-2"><Toggle checked={terminal.online} label="Ativa no caixa" onChange={(v) => apply({ name: terminal.name, active: v })} /></div>
+          <div className="sm:col-span-2"><Toggle checked={terminal.online} label="Ativa no caixa" disabled={!terminal.online && !STONE_CLOUD_DRIVER_READY} onChange={(v) => apply({ name: terminal.name, active: v })} /></div>
         </div>
       )}
       <FormError error={error} />
