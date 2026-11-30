@@ -19,7 +19,7 @@ import { declineMessage, pointCodeText } from '../lib/payments/pointTexts';
 import { forgetPointChargeHere, isPointChargeHere, rememberPointChargeHere } from '../lib/payments/pointChargesHere';
 import { requirePaymentClaim, type ClaimAcquirer, type ClaimMethod } from '../lib/payments/paymentClaim';
 import { startPaymentClaim, type ClaimHandle } from '../lib/payments/claimFlow';
-import { HOLD_BLOCKS_ALL, holdBlocksCash, HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StuckClaimsPanel } from '../components/StuckClaims';
+import { HOLD_BLOCKS_ALL, holdBlocksCash, HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StoneRetainedPanel, StuckClaimsPanel } from '../components/StuckClaims';
 import type { CloudPaymentClaim } from '../lib/sync/cloudPull';
 import { PointReviewSheet, type PointReviewTarget } from '../components/PointReviewSheet';
 import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
@@ -469,6 +469,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
       {needsClaim && cloudReservation?.claims && (
         <StuckClaimsPanel claims={cloudReservation.claims} excludeKeys={[reviewHold?.idempotency_key]} label={table.label} onReleased={() => setReadTick((t) => t + 1)} />
       )}
+      <StoneRetainedPanel orderId={orderId} label={table.label} onReleased={() => setReadTick((t) => t + 1)} />
       {needsClaim && reservationRead === 'failed' && (
         <div role="alert" className="mb-3 rounded-2xl border-2 border-brasa bg-brasa/10 p-4 text-sm">
           <div className="mb-1 font-black text-brasa">Sem leitura da nuvem</div>

@@ -17,24 +17,40 @@ const releasePaymentClaim = vi.fn();
 const releasePaymentClaimManager = vi.fn();
 /** O servidor simulado da resolução central (rodada 13): recebe os relatos do livro nativo (tchefood_report_stone_native). */
 const centralRef: { current: FakeStoneCentral | null } = { current: null };
+/** A lista de valores retidos (tchefood_list_stone_retained) como o servidor simulado a devolveria para a conta do teste. */
+const retainedState = { overdue: false };
+function retainedRows(c: FakeStoneCentral) {
+  if (!c.row || c.status !== 'released' || !(c.retained || c.row.seen > c.row.settled)) return [];
+  return [{ idempotency_key: 'k-btn', order_id: 'o-btn', amount_cents: 1200, method: 'CREDIT', native_id: c.row.native, seen_rev: c.row.seen, settled_rev: c.row.settled, pending: c.row.seen > c.row.settled, retained: c.retained, retained_at: 'x', after_release: c.row.after, covered: c.row.covered, overdue: retainedState.overdue }];
+}
 vi.mock('../lib/payments/paymentClaim', async (orig) => {
   const real = await orig<typeof import('../lib/payments/paymentClaim')>();
   return {
     ...real,
     releasePaymentClaim: (...a: unknown[]) => releasePaymentClaim(...a),
     releasePaymentClaimManager: (...a: unknown[]) => releasePaymentClaimManager(...a),
-    callRpc: (async (cfg, fn, body, deps) => (fn === 'tchefood_report_stone_native' && centralRef.current ? centralRef.current.rpc(body) : real.callRpc(cfg, fn, body, deps))) as typeof real.callRpc,
+    callRpc: (async (cfg, fn, body, deps) => {
+      const c = centralRef.current;
+      if (c && fn === 'tchefood_report_stone_native') return c.rpc(body);
+      if (c && fn === 'tchefood_release_stone_risk') return c.risk(body);
+      if (c && fn === 'tchefood_list_stone_retained') {
+        if (c.offline) return { kind: 'offline' };
+        const rows = retainedRows(c);
+        return { kind: 'ok', body: rows, text: JSON.stringify(rows) };
+      }
+      return real.callRpc(cfg, fn, body, deps);
+    }) as typeof real.callRpc,
     defaultClaimDeps: () => ({ ...real.defaultClaimDeps(), config: async () => ({ url: 'https://x.supabase.co/', anonKey: 'anon', accessToken: 'jwt' }), staff: async () => 'staff-1' }),
   };
 });
 
 const realClaim = await vi.importActual<typeof import('../lib/payments/paymentClaim')>('../lib/payments/paymentClaim');
 const { useTcheStore } = await import('../store/useTcheStore');
-const { HoldNotChargedButton, StuckClaimsPanel } = await import('../components/StuckClaims');
+const { HoldNotChargedButton, StuckClaimsPanel, StoneRetainedPanel, STONE_RETAINED_TITLE, STONE_RETAINED_PENDING } = await import('../components/StuckClaims');
 const holds = await import('../lib/payments/reviewHolds');
 const ledger = await import('../lib/payments/claimLedger');
 const { stoneEvidence, STONE_RETURN_AFTER_RELEASE } = await import('../lib/payments/drivers');
-const { STONE_RETURN_COVERED, STONE_RETURN_NOT_COVERED, STONE_CENTRAL_REFUND_REQUIRED } = await import('../lib/payments/stoneCentral');
+const { STONE_RETURN_COVERED, STONE_RETURN_NOT_COVERED, STONE_CENTRAL_REFUND_REQUIRED, STONE_VALUE_RETAINED } = await import('../lib/payments/stoneCentral');
 const { confirmClaimRefunded } = await import('../lib/payments/claimFlow');
 const { CLAIM_RELEASED_REGISTER_ERROR } = await import('../store/useTcheStore');
 const { useToast } = await import('../components/ui');
@@ -95,6 +111,7 @@ beforeEach(() => {
   useToast.setState({ toasts: [] });
   book();
   central = new FakeStoneCentral();
+  central.pin = '9999'; // o PIN do gerente da loja de demonstração
   centralRef.current = central;
 });
 afterEach(() => {
@@ -226,11 +243,12 @@ describe('loja na nuvem, reserva deste aparelho (liberação pelo segredo)', () 
     expect(nativeAtServerCall).toMatchObject({ state: 'delivered', rev: 5, resolvedRev: 4 });
     expect(settled()).toEqual([`${ID}|${KEY}@4:caixa`]);
     expect(holds.getReviewHoldByKey(KEY)).toBeNull();
-    // Rodada 13: o servidor soube da versão encerrada ANTES da liberação, e a proteção do saldo só saiu com a confirmação
-    // (livro relido, nada mudou), depois de a trava sair.
-    await waitFor(() => expect(central.log).toEqual(['report 4/4', 'release', 'confirm 4/4']));
-    expect(central.tokens).toEqual([TOKEN, TOKEN]);
-    expect(central.reserved()).toBe(false);
+    // Rodada 14 (P0-75-38): o servidor soube da versão encerrada ANTES da liberação. A trava sai, mas o valor continua
+    // RETIDO na conta: o encerramento local não prova que a Stone não cobrou. O caixa é avisado; só o gerente libera.
+    expect(central.log).toEqual(['report 4/4', 'release']);
+    expect(central.tokens).toEqual([TOKEN]);
+    expect(central.reserved()).toBe(true);
+    expect(toasts().some((t) => t.includes(STONE_VALUE_RETAINED))).toBe(true);
   });
 
   it('rodada 13: sem a confirmação do servidor para o relato, a liberação NÃO é pedida; a trava fica e a nova tentativa segue de onde parou', async () => {
@@ -252,7 +270,8 @@ describe('loja na nuvem, reserva deste aparelho (liberação pelo segredo)', () 
     clickButton();
     await waitFor(() => expect(onCleared).toHaveBeenCalledTimes(1));
     expect(f.settleCalls).toHaveLength(1);
-    await waitFor(() => expect(central.log).toEqual(['report 4/4', 'report 4/4', 'release', 'confirm 4/4']));
+    expect(central.log).toEqual(['report 4/4', 'report 4/4', 'release']);
+    expect(central.reserved()).toBe(true);
   });
 
   it('rodada 13: o servidor já sabe de um retorno pendente (relatado pela recuperação) e recusa a liberação (TF014): a trava fica', async () => {
@@ -347,7 +366,7 @@ describe('loja na nuvem, reserva deste aparelho (liberação pelo segredo)', () 
     expect(f.settleCalls).toHaveLength(1); // a versão nova não foi encerrada por ninguém
   });
 
-  it('rodada 13, limite documentado: retorno tardio quando a proteção já acabou e outro pagamento ocupou o saldo: fica NÃO coberto e a tela exige o estorno', async () => {
+  it('rodada 14, limite documentado: retorno tardio depois de o gerente LIBERAR o valor retido e outro pagamento ocupar o saldo: fica NÃO coberto e a tela exige o estorno', async () => {
     ownClaim();
     const server = deferred<{ ok: true }>();
     releasePaymentClaim.mockReturnValue(server.promise);
@@ -357,7 +376,7 @@ describe('loja na nuvem, reserva deste aparelho (liberação pelo segredo)', () 
     await waitFor(() => expect(releasePaymentClaim).toHaveBeenCalledTimes(1));
     f.lateReturn(ID);
     central.release();
-    central.protected = false; // o prazo acabou (o aparelho ficou fora do ar)
+    central.retained = false; // o gerente liberou o valor retido (em outro aparelho)
     central.free = false; // e o aparelho B já cobrou o saldo
     server.resolve({ ok: true });
     await waitFor(() => expect(holds.getReviewHoldByKey(KEY)?.reason).toBe(STONE_RETURN_NOT_COVERED));
@@ -482,9 +501,11 @@ describe('loja na nuvem, liberação pelo gerente (PIN na folha da reserva)', ()
     expect(nativeAtServerCall).toMatchObject({ state: 'delivered', rev: 5, resolvedRev: 4 });
     expect(settled()).toEqual([`${ID}|${KEY}@4:gerente`]);
     expect(holds.getReviewHoldByKey(KEY)).toBeNull();
-    // Rodada 13: relato da versão encerrada antes da liberação pelo gerente; confirmação depois de a trava sair.
-    await waitFor(() => expect(central.log).toEqual(['report 4/4', 'release', 'confirm 4/4']));
+    // Rodada 14: relato da versão encerrada antes da liberação pelo gerente; com o MESMO PIN e motivo, o gerente libera o
+    // valor retido (liberação manual de risco), e só então o saldo fica livre.
+    await waitFor(() => expect(central.log).toEqual(['report 4/4', 'release', `risk ${ID}@4`]));
     expect(central.reserved()).toBe(false);
+    expect(toasts().some((t) => t.includes(STONE_VALUE_RETAINED))).toBe(false);
   });
 
   it('pendência excepcional com PIN errado: nada é encerrado na maquininha e o servidor NÃO é chamado', async () => {
@@ -545,7 +566,9 @@ describe('loja na nuvem, liberação pelo gerente (PIN na folha da reserva)', ()
     await waitFor(() => expect(holds.getReviewHoldByKey(KEY)?.code).toBe('CLAIM_RELEASED'));
     // Rodada 13: o retorno novo foi relatado com o segredo guardado na trava, e o valor voltou a ficar reservado.
     await waitFor(() => expect(holds.getReviewHoldByKey(KEY)).toMatchObject({ reason: STONE_RETURN_COVERED, evidence: { ledger_rev: '6' } }));
+    // Rodada 14: com o retorno novo no livro, o PIN do gerente NÃO libera o valor retido (nenhum pedido de risco sai).
     expect(central.log).toEqual(['report 4/4', 'release', 'report 6/0']);
+    expect(central.risked).toEqual([]);
     expect(central.reserved()).toBe(true);
     expect(toasts().some((t) => t.includes(STONE_RETURN_AFTER_RELEASE))).toBe(true);
     expect(onCleared).not.toHaveBeenCalled();
@@ -584,13 +607,13 @@ describe('estorno de pagamento recusado pelo servidor (PAYMENT_REJECTED) com pen
       calls,
       d: {
         config: async () => cfg,
-        fetch: async (url: string) => {
+        fetch: async (url: string, init?: { body?: string }) => {
           const fn = url.split('/rpc/')[1] ?? url;
           calls.push(fn);
           const [status, body] = seq.shift() ?? [503, ''];
           // O servidor simulado acompanha o que o servidor "de verdade" (a sequência) respondeu.
           if (fn === 'tchefood_release_payment_claim' && status < 300) central.release();
-          if (fn === 'tchefood_authorize_claim_refunded' && status < 300) central.refunded = true;
+          if (fn === 'tchefood_authorize_stone_refund' && status < 300) central.refund(JSON.parse(init?.body ?? '{}'));
           return { ok: status < 300, status, text: async () => body };
         },
         prepareOrder: async () => ({ ok: true as const, balance_cents: 8000 }),
@@ -614,7 +637,7 @@ describe('estorno de pagamento recusado pelo servidor (PAYMENT_REJECTED) com pen
     const { d, calls } = deps([OPEN]);
     const r = await confirmClaimRefunded(hold, AUTH, d as never);
     expect(r.ok).toBe(false);
-    expect(calls).toEqual(['tchefood_authorize_claim_refunded']);
+    expect(calls).toEqual(['tchefood_authorize_stone_refund']);
     expect(holds.getReviewHoldByKey(KEY)?.evidence?.ledger_rev).toBe('5');
     expect(central.log).toEqual([]);
   });
@@ -628,10 +651,11 @@ describe('estorno de pagamento recusado pelo servidor (PAYMENT_REJECTED) com pen
     const r = await confirmClaimRefunded(hold, AUTH, d as never);
     expect(r.ok).toBe(true);
     expect(callsAtSettle).toBe(1); // só a primeira tentativa (recusada) tinha ido ao servidor
-    expect(calls).toEqual(['tchefood_authorize_claim_refunded', 'tchefood_release_payment_claim', 'tchefood_authorize_claim_refunded']);
+    expect(calls).toEqual(['tchefood_authorize_stone_refund', 'tchefood_release_payment_claim', 'tchefood_authorize_stone_refund']);
     expect(holds.getReviewHoldByKey(KEY)).toBeNull();
     // Rodada 13: relato antes da liberação; depois do estorno registrado, relato de novo (idempotente) e a confirmação.
-    await waitFor(() => expect(central.log).toEqual(['report 4/4', 'release', 'report 4/4', 'confirm 4/4']));
+    await waitFor(() => expect(central.log).toEqual(['report 4/4', 'release', `refund ${ID}@4`, 'report 4/4']));
+    expect(central.attested).toEqual([`${ID}@4`]);
     expect(central.reserved()).toBe(false);
   });
 
@@ -641,16 +665,16 @@ describe('estorno de pagamento recusado pelo servidor (PAYMENT_REJECTED) com pen
     const { d, calls } = deps([OPEN]);
     const r = await confirmClaimRefunded(hold, AUTH, d as never);
     expect(r.ok).toBe(false);
-    expect(calls).toEqual(['tchefood_authorize_claim_refunded']);
+    expect(calls).toEqual(['tchefood_authorize_stone_refund']);
     expect(central.status).toBe('open');
     expect(holds.getReviewHoldByKey(KEY)?.code).toBe('PAYMENT_REJECTED');
   });
 
-  it('rodada 13: retorno tardio coberto depois da liberação (CLAIM_RELEASED): o valor só deixa de ficar reservado com o estorno registrado no servidor e o encerramento relatado', async () => {
+  it('rodadas 13 e 14: retorno tardio coberto depois da liberação (CLAIM_RELEASED): o valor só deixa de ficar reservado com o estorno DESTA versão registrado no servidor e o encerramento relatado', async () => {
     // Estado depois de "a Stone devolve a aprovação ENQUANTO o servidor libera": reserva liberada, versão 6 pendente e coberta.
     f.put({ id: ID, key: KEY, state: 'conflict', rev: 6, ackRev: 4, resolvedRev: 4 });
     central.status = 'released';
-    central.protected = true;
+    central.retained = true;
     central.row = { native: ID, seen: 6, settled: 4, after: true, covered: true };
     const hold = holds.setReviewHold({ ...nativeHold(item(6), 'CLAIM_RELEASED'), central: { token: TOKEN, native_id: ID, seen: 6, settled: 4, covered: true } });
     ledger.endLocalClaim(KEY);
@@ -673,7 +697,9 @@ describe('estorno de pagamento recusado pelo servidor (PAYMENT_REJECTED) com pen
     expect(r.ok).toBe(true);
     expect(holds.getReviewHoldByKey(KEY)).toBeNull();
     expect(f.get(ID)).toMatchObject({ state: 'delivered', resolvedRev: 6 });
-    await waitFor(() => expect(central.log.slice(-2)).toEqual(['report 6/6', 'confirm 6/6']));
+    // P0-75-40: o estorno foi atestado para a operação e a VERSÃO conferida (6), e só então o encerramento foi aceito.
+    await waitFor(() => expect(central.log.slice(-2)).toEqual([`refund ${ID}@6`, 'report 6/6']));
+    expect(central.attested).toEqual([`${ID}@6`]);
     expect(central.row).toMatchObject({ seen: 6, settled: 6 });
     expect(central.reserved()).toBe(false);
   });
@@ -683,14 +709,71 @@ describe('estorno de pagamento recusado pelo servidor (PAYMENT_REJECTED) com pen
     central.status = 'released';
     central.row = { native: ID, seen: 6, settled: 4, after: true, covered: true };
     const hold = holds.setReviewHold({ ...nativeHold(item(6), 'CLAIM_RELEASED'), central: { token: TOKEN, native_id: ID, seen: 6, settled: 4, covered: true } });
-    // O registro do estorno "passou" numa resposta que o servidor simulado não viu (central.refunded continua false).
+    // O registro do estorno "passou" numa resposta que o servidor simulado não viu (nenhuma versão atestada).
     const { d } = deps([[200, JSON.stringify('11111111-2222-4333-8444-555555555555')]]);
-    central.refunded = false;
+    central.retained = true;
+    expect(central.attested).toEqual([]);
     const lie = { ...d, fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify('11111111-2222-4333-8444-555555555555') }) };
     const r = await confirmClaimRefunded(hold, AUTH, lie as never);
     expect(r).toEqual({ ok: false, error: STONE_CENTRAL_REFUND_REQUIRED });
     expect(holds.getReviewHoldByKey(KEY)?.code).toBe('CLAIM_RELEASED');
     expect(central.reserved()).toBe(true);
+  });
+});
+
+describe('rodada 14: painel do valor retido da Stone (StoneRetainedPanel)', () => {
+  const stoneStore = () => useTcheStore.setState({ cloud: { url: 'x' }, terminals: [...st().terminals.filter((t) => t.acquirer !== 'STONE'), { ...st().terminals[0]!, id: 't-stone', acquirer: 'STONE' }] } as never);
+  beforeEach(() => {
+    retainedState.overdue = false;
+    stoneStore();
+    central.status = 'released';
+    central.retained = true;
+    central.row = { native: ID, seen: 4, settled: 4, after: false, covered: false };
+  });
+
+  it('valor retido sem retorno pendente: qualquer aparelho mostra o aviso; o gerente libera com PIN e motivo e o aviso some', async () => {
+    retainedState.overdue = true;
+    const onReleased = vi.fn();
+    render(<StoneRetainedPanel orderId={ORDER} label="Mesa 1" onReleased={onReleased} />);
+    await waitFor(() => expect(screen.getByText(STONE_RETAINED_TITLE)).toBeTruthy());
+    expect(screen.getByText(/Retido há mais de 5 minutos/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Conferi no extrato da Stone: não foi cobrado' }));
+    await waitFor(() => expect(screen.getByText('Liberar valor retido da Stone')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Conferido no extrato da Stone: não foi cobrado' }));
+    // PIN errado: o servidor não libera e o valor continua retido.
+    typePin('1234');
+    await waitFor(() => expect(central.log).toEqual([`risk ${ID}@4`]));
+    expect(central.reserved()).toBe(true);
+    expect(onReleased).not.toHaveBeenCalled();
+    typePin('9999');
+    await waitFor(() => expect(onReleased).toHaveBeenCalledTimes(1));
+    expect(central.risked).toEqual([`${ID}@4`]);
+    expect(central.reserved()).toBe(false);
+    await waitFor(() => expect(screen.queryByText(STONE_RETAINED_TITLE)).toBeNull());
+  });
+
+  it('retorno pendente da Stone: sem botão de liberar; o caminho é o estorno no aparelho que cobrou', async () => {
+    central.row = { native: ID, seen: 6, settled: 4, after: true, covered: true };
+    render(<StoneRetainedPanel orderId={ORDER} label="Mesa 1" />);
+    await waitFor(() => expect(screen.getByText(STONE_RETAINED_PENDING)).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Conferi no extrato da Stone: não foi cobrado' })).toBeNull();
+  });
+
+  it('nada a mostrar: outra conta, nada retido, loja sem maquininha Stone ou sem nuvem (nem consulta o servidor)', async () => {
+    const { unmount } = render(<StoneRetainedPanel orderId="o-outra" label="Mesa 2" />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText(STONE_RETAINED_TITLE)).toBeNull();
+    unmount();
+    central.retained = false;
+    render(<StoneRetainedPanel orderId={ORDER} label="Mesa 1" />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText(STONE_RETAINED_TITLE)).toBeNull();
+    cleanup();
+    central.retained = true;
+    useTcheStore.setState({ terminals: st().terminals.filter((t) => t.acquirer !== 'STONE') } as never);
+    render(<StoneRetainedPanel orderId={ORDER} label="Mesa 1" />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText(STONE_RETAINED_TITLE)).toBeNull();
   });
 });
 

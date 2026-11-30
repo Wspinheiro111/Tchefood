@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 /**
- * Auditoria #75, rodada 13 (P0-75-38): o que o aparelho relata ao servidor do livro nativo da Stone (stoneCentral.ts).
+ * Auditoria #75, rodadas 13 e 14 (P0-75-38, P0-75-40): o que o aparelho relata ao servidor do livro nativo da Stone, o
+ * registro antes de abrir a maquininha e a liberação do valor retido pelo gerente (stoneCentral.ts).
  * O servidor é o simulado (stoneFakeCentral.ts) ou uma resposta crua; as regras de verdade estão no banco real
  * (db/tests/stoneRetorno.pg.test.ts e src/__tests__/e2eFlows.pg.test.tsx).
  */
@@ -12,10 +13,10 @@ import type { ClaimDeps } from '../lib/payments/paymentClaim';
 const { useTcheStore } = await import('../store/useTcheStore');
 const holds = await import('../lib/payments/reviewHolds');
 const ledger = await import('../lib/payments/claimLedger');
-const { stoneEvidence } = await import('../lib/payments/drivers');
+const { stoneEvidence, StonePosDriver } = await import('../lib/payments/drivers');
 const {
-  confirmStoneCentral, reportStoneNative, reportStoneSettled, stoneCentralTarget, syncStoneCentral,
-  STONE_CENTRAL_PENDING, STONE_CENTRAL_REFUND_REQUIRED, STONE_RETURN_COVERED, STONE_RETURN_NOT_COVERED,
+  listStoneRetained, releaseStoneRisk, reportStoneNative, reportStoneSettled, reportStoneStart, stoneCentralTarget, stoneStartNeeded, syncStoneCentral,
+  STONE_CENTRAL_PENDING, STONE_CENTRAL_REFUND_REQUIRED, STONE_RETURN_COVERED, STONE_RETURN_NOT_COVERED, STONE_RISK_PENDING, STONE_RISK_STALE, STONE_START_UNAVAILABLE,
 } = await import('../lib/payments/stoneCentral');
 
 const ORDER = 'o-central';
@@ -31,12 +32,13 @@ function deps(raw?: (body: Record<string, unknown>) => { status: number; text: s
     config: async () => cfg,
     fetch: async (url, init) => {
       const body = JSON.parse(init.body ?? '{}') as Record<string, unknown>;
-      if (!url.endsWith('/rpc/tchefood_report_stone_native')) return { ok: false, status: 404, text: async () => '{}' };
+      const fn = url.split('/rpc/')[1] ?? '';
+      if (!['tchefood_report_stone_native', 'tchefood_release_stone_risk', 'tchefood_list_stone_retained'].includes(fn)) return { ok: false, status: 404, text: async () => '{}' };
       if (raw) {
         const r = raw(body);
         return { ok: r.status < 300, status: r.status, text: async () => r.text };
       }
-      const out = central.rpc(body);
+      const out = fn === 'tchefood_release_stone_risk' ? central.risk(body) : central.rpc(body);
       if (out.kind === 'offline') return { ok: false, status: 503, text: async () => '' };
       if (out.kind === 'refused') return { ok: false, status: 400, text: async () => JSON.stringify({ code: out.code, message: out.message, details: out.details ?? null }) };
       return { ok: true, status: 200, text: async () => out.text };
@@ -120,16 +122,14 @@ describe('relato da versão pendente (syncStoneCentral)', () => {
     expect(central.log).toEqual(['report 4/0', 'report 6/0']);
   });
 
-  it('reserva já liberada e o saldo protegido ou livre: a trava passa a pedir o estorno e o valor volta a ficar reservado', async () => {
+  it('reserva já liberada e o valor retido (ou o saldo livre): a trava passa a pedir o estorno e o valor continua reservado', async () => {
     central.status = 'released';
-    central.protected = true;
+    central.retained = true;
     central.row = { native: ID, seen: 4, settled: 4, after: false, covered: false };
     nativeHold(6, { central: { token: TOKEN, native_id: ID, seen: 4, settled: 4 } });
     ledger.endLocalClaim(KEY);
     expect(await syncStoneCentral(deps())).toMatchObject({ reported: 1, uncovered: [] });
     expect(hold()).toMatchObject({ code: 'CLAIM_RELEASED', reason: STONE_RETURN_COVERED, central: { seen: 6, settled: 4, covered: true } });
-    expect(central.reserved()).toBe(true);
-    central.protected = false; // o prazo acaba: o retorno coberto continua reservando
     expect(central.reserved()).toBe(true);
   });
 
@@ -155,7 +155,7 @@ describe('relato da versão pendente (syncStoneCentral)', () => {
 });
 
 describe('retorno depois de a trava já ter saído (Codex em f121fe0)', () => {
-  /** A saída completa de "não foi cobrado": relato, liberação (apaga o registro local da reserva), trava removida, confirmação. */
+  /** A saída completa de "não foi cobrado": relato, liberação (apaga o registro local da reserva), trava removida, e o gerente libera o valor retido. */
   async function leave() {
     const before = nativeHold(4);
     expect(await reportStoneSettled(before, deps())).toEqual({ ok: true });
@@ -164,7 +164,10 @@ describe('retorno depois de a trava já ter saído (Codex em f121fe0)', () => {
     const withSecret = hold()!;
     holds.purgeReviewHolds(ORDER);
     expect(hold()).toBeNull();
-    await confirmStoneCentral(withSecret, deps());
+    expect(withSecret.central).toMatchObject({ token: TOKEN, seen: 4, settled: 4 });
+    // Rodada 14: a trava sair não devolve o valor. Só a liberação de risco do gerente (ou o estorno da versão).
+    expect(central.reserved()).toBe(true);
+    expect(await releaseStoneRisk(KEY, ID, 4, '8642', 'conferido no extrato da Stone', deps())).toMatchObject({ ok: true });
     expect(central.reserved()).toBe(false);
   }
   it('a recuperação recria a trava sem o segredo: o relato do retorno novo ainda vai e o valor volta a ficar reservado', async () => {
@@ -226,12 +229,14 @@ describe('retorno depois de a trava já ter saído (Codex em f121fe0)', () => {
     }
     expect(hold()).toBeNull();
   });
-  it('recusa comum (reserva liberada sem trava nem relato) e aprovação contraditória depois: o segredo da reserva terminada ainda serve (Codex em 23868da)', async () => {
-    // A recusa comum: a reserva sai do servidor e o registro local é apagado; nunca houve trava.
+  it('recusa comum (reserva liberada sem trava) e aprovação contraditória depois: o valor já estava retido pelo registro do início, e o segredo da reserva terminada ainda serve (Codex em 23868da)', async () => {
+    // Rodada 14: antes de abrir a maquininha o servidor soube da operação. A recusa comum libera a reserva e o registro
+    // local é apagado; nunca houve trava. O valor fica retido.
+    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: true });
     expect(central.release()).toEqual({ ok: true });
     ledger.endLocalClaim(KEY);
     expect(ledger.localClaim(KEY)).toBeNull();
-    expect(central.reserved()).toBe(false);
+    expect(central.reserved()).toBe(true);
     // A recuperação do livro cria a trava da aprovação que chegou depois.
     nativeHold(2);
     expect(hold()!.central).toBeUndefined();
@@ -291,7 +296,7 @@ describe('trava que não ficou gravada no aparelho (Codex em 87c1b62)', () => {
   });
 });
 
-describe('relato do encerramento antes da liberação (reportStoneSettled) e confirmação depois (confirmStoneCentral)', () => {
+describe('relato do encerramento antes da liberação (reportStoneSettled)', () => {
   it('guarda o segredo na trava ANTES da chamada e só responde ok com a confirmação do servidor', async () => {
     const h = nativeHold();
     central.offline = true;
@@ -302,10 +307,11 @@ describe('relato do encerramento antes da liberação (reportStoneSettled) e con
     expect(await reportStoneSettled(h, deps())).toEqual({ ok: true });
     expect(hold()?.central).toMatchObject({ seen: 4, settled: 4 });
     expect(central.release()).toEqual({ ok: true });
-    expect(central.reserved()).toBe(true); // liberada, mas protegida
-    await confirmStoneCentral(hold(), deps());
-    expect(central.log).toEqual(['report 4/4', 'report 4/4', 'release', 'confirm 4/4']);
-    expect(central.reserved()).toBe(false);
+    // Liberada, e o valor continua retido: relatar de novo o encerramento local não o devolve.
+    expect(central.reserved()).toBe(true);
+    expect(await reportStoneSettled(hold()!, deps())).toEqual({ ok: true });
+    expect(central.log).toEqual(['report 4/4', 'report 4/4', 'release', 'report 4/4']);
+    expect(central.reserved()).toBe(true);
   });
 
   it('o servidor já sabe de uma versão mais nova pendente: a saída desta versão não vale', async () => {
@@ -313,12 +319,16 @@ describe('relato do encerramento antes da liberação (reportStoneSettled) e con
     expect(await reportStoneSettled(nativeHold(), deps())).toEqual({ ok: false, error: STONE_CENTRAL_PENDING });
   });
 
-  it('depois da liberação, sem o estorno registrado: recusado (refund_required); com ele, aceito', async () => {
+  it('depois da liberação, sem o estorno DESTA versão registrado: recusado (refund_required), mesmo com o estorno de uma versão anterior; com ele, aceito (P0-75-40)', async () => {
     central.status = 'released';
+    central.retained = true;
     central.row = { native: ID, seen: 6, settled: 4, after: true, covered: true };
     const h = nativeHold(6, { central: { token: TOKEN, native_id: ID, seen: 6, settled: 4, covered: true } });
     expect(await reportStoneSettled(h, deps())).toEqual({ ok: false, error: STONE_CENTRAL_REFUND_REQUIRED });
-    central.refunded = true;
+    central.attested = [`${ID}@4`];
+    expect(await reportStoneSettled(h, deps())).toEqual({ ok: false, error: STONE_CENTRAL_REFUND_REQUIRED });
+    expect(central.reserved()).toBe(true);
+    central.attested.push(`${ID}@6`);
     expect(await reportStoneSettled(h, deps())).toEqual({ ok: true });
     expect(central.reserved()).toBe(false);
   });
@@ -332,23 +342,129 @@ describe('relato do encerramento antes da liberação (reportStoneSettled) e con
     expect(await reportStoneSettled(nativeHold(), deps())).toEqual({ ok: true });
   });
 
-  it('a confirmação só vai com tudo encerrado; trava sem relato não confirma nada', async () => {
-    await confirmStoneCentral(nativeHold(), deps());
-    await confirmStoneCentral(nativeHold(6, { central: { token: TOKEN, native_id: ID, seen: 6, settled: 4 } }), deps());
-    await confirmStoneCentral(null, deps());
+});
+
+describe('rodada 14: o servidor sabe da operação ANTES de a maquininha abrir (reportStoneStart e a porta da cobrança)', () => {
+  const REQ = { request_id: ID, idempotency_key: KEY, order_id: ORDER, amount: 150, method: 'CREDIT' as const, item_ids: [] };
+  let paid: string[];
+  beforeEach(() => {
+    paid = [];
+    (window as unknown as { StoneBridge?: unknown }).StoneBridge = { pay: (json: string) => void paid.push(json), known: () => false };
+  });
+  afterEach(() => {
+    delete (window as unknown as { StoneBridge?: unknown }).StoneBridge;
+  });
+
+  it('relata o início (versão 0) com o segredo da reserva; a liberação depois disso deixa o valor retido', async () => {
+    expect(stoneStartNeeded(KEY)).toBe(true);
+    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: true });
+    expect(central.log).toEqual(['report 0/0']);
+    expect(central.tokens).toEqual([TOKEN]);
+    expect(central.row).toMatchObject({ native: ID, seen: 0, settled: 0 });
+    expect(central.release()).toEqual({ ok: true });
+    expect(central.reserved()).toBe(true);
+  });
+
+  it('sem resposta do servidor (duas tentativas) ou recusa: não está ok, e quem chama não abre a maquininha', async () => {
+    central.offline = true;
+    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: false, error: STONE_START_UNAVAILABLE });
+    expect(central.log).toEqual(['report 0/0', 'report 0/0']);
+    central.offline = false;
+    central.refuse = 'TF004';
+    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: false, error: STONE_START_UNAVAILABLE });
+    expect(await reportStoneStart(KEY, 'tem espaço', deps())).toEqual({ ok: false, error: STONE_START_UNAVAILABLE });
+  });
+
+  it('nada a registrar: aparelho sem nuvem, cobrança sem reserva deste aparelho, reserva que o servidor não tem', async () => {
+    central.status = null;
+    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: true });
+    ledger.resetClaimLedger();
+    expect(stoneStartNeeded(KEY)).toBe(false);
+    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: true });
+    ledger.beginLocalClaim(KEY, ORDER, TOKEN);
+    useTcheStore.setState({ cloud: null } as never);
+    expect(stoneStartNeeded(KEY)).toBe(false);
+    expect(await reportStoneStart(KEY, ID, deps())).toEqual({ ok: true });
+    expect(central.log).toEqual(['report 0/0']);
+  });
+
+  it('a cobrança nativa (StonePosDriver) passa pela porta: sem a confirmação do servidor a maquininha NÃO abre e a resposta é "nada foi enviado"', async () => {
+    const { setStoneStartGate } = await import('../lib/payments/drivers');
+    const calls: string[] = [];
+    let answer: { ok: true } | { ok: false; error: string } = { ok: false, error: STONE_START_UNAVAILABLE };
+    setStoneStartGate({ needed: stoneStartNeeded, report: async (key, requestId) => { calls.push(`${key}|${requestId}`); return answer; } });
+    try {
+      const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
+      const r = await d.charge({ ...REQ, request_id: 'gate-1' } as never);
+      expect(r).toMatchObject({ status: 'DECLINED', acquirer: 'STONE', reason: STONE_START_UNAVAILABLE });
+      expect(calls).toEqual([`${KEY}|gate-1`]);
+      expect(paid).toEqual([]);
+      // Com a confirmação, a maquininha abre (depois do registro).
+      answer = { ok: true };
+      const pending = d.charge({ ...REQ, request_id: 'gate-2' } as never);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(calls).toEqual([`${KEY}|gate-1`, `${KEY}|gate-2`]);
+      await new Promise((r2) => setTimeout(r2, 0));
+      expect(paid).toHaveLength(1);
+      expect(JSON.parse(paid[0]!)).toMatchObject({ request_id: 'gate-2', idempotency_key: KEY });
+      // Encerra a cobrança em espera para não deixar nada pendurado no processo de teste.
+      (window as unknown as { onStoneResult: (r: unknown) => boolean }).onStoneResult({ request_id: 'gate-2', success: 'false', code: '-6', reason: '1016', message: 'Não autorizada' });
+      await pending;
+    } finally {
+      setStoneStartGate({ needed: stoneStartNeeded, report: (key, requestId) => reportStoneStart(key, requestId) });
+    }
+  });
+});
+
+describe('rodada 14: liberação manual de risco e lista de valores retidos', () => {
+  it('releaseStoneRisk: PIN e motivo conferidos no servidor; retorno pendente, versão antiga e PIN errado têm mensagem própria', async () => {
+    central.status = 'released';
+    central.retained = true;
+    central.row = { native: ID, seen: 4, settled: 4, after: false, covered: false };
+    expect(await releaseStoneRisk(KEY, ID, 4, '8642', 'curto', deps())).toMatchObject({ ok: false });
+    expect(await releaseStoneRisk(KEY, ID, 4, 'abc', 'conferido no extrato da Stone', deps())).toMatchObject({ ok: false, pin: true });
     expect(central.log).toEqual([]);
+    expect(await releaseStoneRisk(KEY, ID, 4, '0000', 'conferido no extrato da Stone', deps())).toMatchObject({ ok: false, pin: true });
+    expect(await releaseStoneRisk(KEY, ID, 2, '8642', 'conferido no extrato da Stone', deps())).toEqual({ ok: false, error: STONE_RISK_STALE });
+    expect(central.reserved()).toBe(true);
+    const ok = await releaseStoneRisk(KEY, ID, 4, '8642', 'conferido no extrato da Stone', deps());
+    expect(ok).toMatchObject({ ok: true });
+    expect(central.reserved()).toBe(false);
+    // Reenvio: o mesmo registro.
+    expect(await releaseStoneRisk(KEY, ID, 4, '8642', 'conferido no extrato da Stone', deps())).toEqual(ok);
+    central.row = { native: ID, seen: 6, settled: 4, after: true, covered: true };
+    expect(await releaseStoneRisk(KEY, ID, 6, '8642', 'conferido no extrato da Stone', deps())).toEqual({ ok: false, error: STONE_RISK_PENDING });
+    central.offline = true;
+    expect(await releaseStoneRisk(KEY, ID, 6, '8642', 'conferido no extrato da Stone', deps())).toMatchObject({ ok: false });
+    // 2xx que não prova nada não vira "liberado".
+    expect(await releaseStoneRisk(KEY, ID, 4, '8642', 'conferido no extrato da Stone', deps(() => ({ status: 200, text: '<html>' })))).toMatchObject({ ok: false });
+    expect(await releaseStoneRisk(KEY, ID, 4, '8642', 'conferido no extrato da Stone', deps(() => ({ status: 200, text: '"ok"' })))).toMatchObject({ ok: false });
+  });
+
+  it('listStoneRetained: lê a lista do servidor; resposta que não prova nada é "sem leitura" (null), nunca lista vazia', async () => {
+    const row = { idempotency_key: KEY, order_id: ORDER, amount_cents: 15000, method: 'CREDIT', native_id: ID, seen_rev: 0, settled_rev: 0, pending: false, retained: true, retained_at: 'x', after_release: false, covered: false, overdue: true };
+    expect(await listStoneRetained(deps(() => ({ status: 200, text: JSON.stringify([row]) })))).toEqual([
+      { key: KEY, orderId: ORDER, amountCents: 15000, method: 'CREDIT', nativeId: ID, rev: 0, pending: false, retained: true, overdue: true, covered: false, afterRelease: false },
+    ]);
+    expect(await listStoneRetained(deps(() => ({ status: 200, text: '[]' })))).toEqual([]);
+    for (const text of ['', '<html>', '{}', 'null', JSON.stringify([{ ...row, seen_rev: '0' }]), JSON.stringify([{ ...row, native_id: null }])]) {
+      expect(await listStoneRetained(deps(() => ({ status: 200, text }))), text).toBeNull();
+    }
+    expect(await listStoneRetained(deps(() => ({ status: 503, text: '' })))).toBeNull();
+    expect(await listStoneRetained({ ...deps(), config: async () => null })).toBeNull();
   });
 });
 
 describe('resposta do servidor (reportStoneNative)', () => {
-  const call = (raw: (b: Record<string, unknown>) => { status: number; text: string }) => reportStoneNative(KEY, TOKEN, ID, 4, 4, false, deps(raw));
-  const good = { idempotency_key: KEY, claim_status: 'open', seen_rev: 4, settled_rev: 4, pending: false, protected: false, after_release: false, covered: false };
+  const call = (raw: (b: Record<string, unknown>) => { status: number; text: string }) => reportStoneNative(KEY, TOKEN, ID, 4, 4, deps(raw));
+  const good = { idempotency_key: KEY, claim_status: 'open', seen_rev: 4, settled_rev: 4, pending: false, retained: false, after_release: false, covered: false };
 
   it('manda a chave, o operador, o segredo, o identificador nativo e as versões', async () => {
     let sent: Record<string, unknown> = {};
     const r = await call((b) => { sent = b; return { status: 200, text: JSON.stringify(good) }; });
-    expect(sent).toEqual({ p_key: KEY, p_staff: 'staff-1', p_release_token: TOKEN, p_native_id: ID, p_seen_rev: 4, p_settled_rev: 4, p_confirm: false });
-    expect(r).toEqual({ ok: true, claimStatus: 'open', seen: 4, settled: 4, pending: false, protected: false, afterRelease: false, covered: false });
+    expect(sent).toEqual({ p_key: KEY, p_staff: 'staff-1', p_release_token: TOKEN, p_native_id: ID, p_seen_rev: 4, p_settled_rev: 4 });
+    expect(r).toEqual({ ok: true, claimStatus: 'open', seen: 4, settled: 4, pending: false, retained: false, afterRelease: false, covered: false });
   });
 
   it('2xx que não prova nada (vazio, HTML de portal, outra chave, campos errados): sem resposta, tenta de novo', async () => {
@@ -363,9 +479,9 @@ describe('resposta do servidor (reportStoneNative)', () => {
     expect(await call(() => ({ status: 400, text: '<html>' }))).toMatchObject({ ok: false, transient: true });
     expect(await call(() => ({ status: 400, text: '{"code":"TF005","message":"x"}' }))).toMatchObject({ ok: false, skip: true, transient: false });
     expect(await call(() => ({ status: 400, text: '{"code":"TF007","message":"x"}' }))).toMatchObject({ ok: false, skip: true });
-    expect(await call(() => ({ status: 400, text: '{"code":"TF007","message":"x","details":"refund_required"}' }))).toEqual({ ok: false, transient: false, refundRequired: true, error: STONE_CENTRAL_REFUND_REQUIRED });
+    expect(await call(() => ({ status: 400, text: '{"code":"TF007","message":"x","details":"refund_required rev=4"}' }))).toEqual({ ok: false, transient: false, refundRequired: true, error: STONE_CENTRAL_REFUND_REQUIRED });
     expect(await call(() => ({ status: 400, text: '{"code":"TF004","message":"x"}' }))).toMatchObject({ ok: false, transient: false });
-    expect(await reportStoneNative(KEY, TOKEN, ID, 4, 4, false, { ...deps(), staff: async () => null })).toMatchObject({ ok: false, transient: true });
-    expect(await reportStoneNative(KEY, TOKEN, ID, 4, 4, false, { ...deps(), config: async () => null })).toMatchObject({ ok: false, transient: true });
+    expect(await reportStoneNative(KEY, TOKEN, ID, 4, 4, { ...deps(), staff: async () => null })).toMatchObject({ ok: false, transient: true });
+    expect(await reportStoneNative(KEY, TOKEN, ID, 4, 4, { ...deps(), config: async () => null })).toMatchObject({ ok: false, transient: true });
   });
 });

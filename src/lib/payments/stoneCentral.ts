@@ -1,14 +1,16 @@
 /**
- * Stone nativa: o que o livro da maquininha sabe de uma cobrança incerta passa a ser conhecido pelo servidor (auditoria
- * #75, rodada 13, P0-75-38). Protocolo, transições e invariantes: docs/integracoes/stone-resolucao-central.md; banco:
- * db/schema_stone_retorno.sql (tchefood_report_stone_native).
+ * Stone nativa: o que o livro da maquininha sabe de uma cobrança passa a ser conhecido pelo servidor (auditoria #75,
+ * rodadas 13 e 14, P0-75-38 e P0-75-40). Protocolo, transições e invariantes: docs/integracoes/stone-resolucao-central.md;
+ * banco: db/schema_stone_retorno.sql.
  *
- * O aparelho que cobrou (o único com o livro) relata, com o segredo da reserva:
+ * O aparelho que cobra (o único com o livro) relata, com o segredo da reserva:
+ *  - o INÍCIO da operação, ANTES de abrir a maquininha (reportStoneStart): sem isso confirmado a maquininha não abre;
  *  - a versão PENDENTE que a trava mostra (syncStoneCentral): com ela relatada, ninguém libera a reserva no servidor;
- *  - a versão ENCERRADA no livro, ANTES de pedir a liberação (reportStoneSettled): a liberação deixa o saldo protegido;
- *  - "reli o livro e nada mudou", depois de a trava sair (confirmStoneCentral): o saldo volta a ficar livre.
- * Retorno novo depois da liberação: a trava mostra a versão nova e syncStoneCentral a relata; o servidor volta a
- * reservar o valor (coberto) ou grava que o saldo já tinha sido usado (não coberto).
+ *  - a versão ENCERRADA no livro, ANTES de pedir a liberação (reportStoneSettled).
+ * Liberada a reserva, o valor fica RETIDO no servidor, sem prazo. Encerrar no livro é encerramento local: não prova que
+ * a Stone não cobrou. O valor só volta ao saldo com o estorno atestado pelo gerente para a operação e a versão
+ * conferidas (authorizeClaimRefunded com `native`), ou com a liberação manual de risco (releaseStoneRisk: o gerente
+ * conferiu o extrato da Stone), em qualquer aparelho da loja.
  *
  * O segredo fica guardado na própria trava (`central`): a liberação apaga o registro local da reserva, e o relato do
  * retorno tardio precisa dele depois. Trava que já saiu: reviewHolds guarda o relato dela. Reserva que terminou sem
@@ -16,23 +18,28 @@
  */
 import { useTcheStore } from '../../store/useTcheStore';
 import { endedClaimToken, localClaim } from './claimLedger';
-import { callRpc, defaultClaimDeps, requirePaymentClaim, CLAIM_OFFLINE_ERROR, type ClaimDeps } from './paymentClaim';
+import { callRpc, defaultClaimDeps, requirePaymentClaim, CLAIM_OFFLINE_ERROR, MANAGER_RELEASE_MIN_REASON, type ClaimDeps } from './paymentClaim';
 import { allReviewHolds, getReviewHoldByKey, reviewHoldKey, setReviewHold, type ReviewHold } from './reviewHolds';
+import { setStoneStartGate } from './drivers';
 import { stoneVersionOf } from './stoneHoldRelease';
 
 /** A reserva já tinha sido liberada, a Stone mandou outro retorno e o saldo da conta já foi usado por outro pagamento. */
 export const STONE_RETURN_NOT_COVERED =
   'A maquininha Stone enviou outro retorno desta cobrança depois de a reserva ser liberada, e o saldo da conta já foi usado por outro pagamento. Confira no extrato da Stone AGORA e estorne na maquininha se foi cobrado.';
-/** A reserva já tinha sido liberada e a Stone mandou outro retorno: o valor voltou a ficar reservado no servidor. */
+/** A reserva já tinha sido liberada e a Stone mandou outro retorno: o valor está retido no servidor. */
 export const STONE_RETURN_COVERED =
   'A reserva foi liberada e a maquininha Stone enviou outro retorno desta cobrança: o valor voltou a ficar reservado nesta conta. Confira no extrato da Stone e estorne na maquininha se foi cobrado.';
 /** O servidor já sabe de um retorno mais novo desta cobrança que ainda não foi resolvido aqui. */
 export const STONE_CENTRAL_PENDING = 'A maquininha Stone enviou outro retorno desta cobrança: confira a versão atual da pendência antes de liberar.';
 export const STONE_CENTRAL_UNAVAILABLE = 'O servidor não confirmou o registro da pendência da Stone. Nada foi liberado; tente de novo com conexão.';
-export const STONE_CENTRAL_REFUND_REQUIRED = 'O servidor só encerra este retorno da Stone com o estorno confirmado pelo gerente.';
+export const STONE_CENTRAL_REFUND_REQUIRED = 'O servidor só encerra este retorno da Stone com o estorno desta versão confirmado pelo gerente.';
+/** O servidor não confirmou o registro do início da operação: a maquininha nem é aberta. */
+export const STONE_START_UNAVAILABLE = 'O servidor não confirmou o registro desta cobrança da Stone. Nada foi enviado à maquininha; tente de novo com conexão.';
+/** A reserva saiu, mas o valor de uma cobrança da Stone nativa não volta ao saldo sozinho. */
+export const STONE_VALUE_RETAINED = 'A reserva foi liberada, mas o valor continua retido nesta conta: a Stone não confirma sozinha que não cobrou. O gerente confere o extrato da Stone e libera o valor.';
 
 export type StoneReport =
-  | { ok: true; claimStatus: string; seen: number; settled: number; pending: boolean; protected: boolean; afterRelease: boolean; covered: boolean }
+  | { ok: true; claimStatus: string; seen: number; settled: number; pending: boolean; retained: boolean; afterRelease: boolean; covered: boolean }
   /**
    * skip: o servidor não tem o que proteger com este relato (não há reserva com a chave, ou não é da Stone).
    * transient: sem resposta (ou resposta que não prova nada): tenta de novo. refundRequired: falta o estorno atestado.
@@ -43,7 +50,7 @@ const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isS
 
 /** Uma chamada a tchefood_report_stone_native. Nunca lança. */
 export async function reportStoneNative(
-  key: string, token: string, nativeId: string, seen: number, settled: number, confirm: boolean, deps: ClaimDeps = defaultClaimDeps(),
+  key: string, token: string, nativeId: string, seen: number, settled: number, deps: ClaimDeps = defaultClaimDeps(),
 ): Promise<StoneReport> {
   try {
     const staff = await deps.staff().catch(() => null);
@@ -51,7 +58,7 @@ export async function reportStoneNative(
     const cfg = await deps.config().catch(() => null);
     if (!cfg) return { ok: false, transient: true, error: CLAIM_OFFLINE_ERROR };
     const out = await callRpc(cfg, 'tchefood_report_stone_native', {
-      p_key: key, p_staff: staff, p_release_token: token, p_native_id: nativeId, p_seen_rev: seen, p_settled_rev: settled, p_confirm: confirm,
+      p_key: key, p_staff: staff, p_release_token: token, p_native_id: nativeId, p_seen_rev: seen, p_settled_rev: settled,
     }, deps);
     if (out.kind === 'offline') return { ok: false, transient: true, error: CLAIM_OFFLINE_ERROR };
     if (out.kind === 'refused') {
@@ -69,7 +76,7 @@ export async function reportStoneNative(
     }
     return {
       ok: true, claimStatus: b.claim_status, seen: b.seen_rev, settled: b.settled_rev, pending: b.pending,
-      protected: b.protected === true, afterRelease: b.after_release === true, covered: b.covered,
+      retained: b.retained === true, afterRelease: b.after_release === true, covered: b.covered,
     };
   } catch {
     return { ok: false, transient: true, error: STONE_CENTRAL_UNAVAILABLE };
@@ -111,7 +118,7 @@ export async function reportStoneSettled(hold: ReviewHold, deps?: ClaimDeps): Pr
   if (!t) return { ok: true };
   // O segredo vai para a trava antes da chamada: a liberação que vem a seguir apaga o registro local da reserva.
   remember(current, t, {});
-  const r = await reportStoneNative(t.key, t.token, t.nativeId, t.rev, t.rev, false, deps);
+  const r = await reportStoneNative(t.key, t.token, t.nativeId, t.rev, t.rev, deps);
   if (r.ok) {
     remember(current, t, { seen: r.seen, settled: r.settled });
     // O servidor já sabe de uma versão mais nova pendente (relatada pela recuperação): esta saída não vale mais.
@@ -121,24 +128,117 @@ export async function reportStoneSettled(hold: ReviewHold, deps?: ClaimDeps): Pr
   return { ok: false, error: r.error };
 }
 
+const NATIVE_ID_RE = /^[A-Za-z0-9_.:-]{1,100}$/;
+
 /**
- * A trava saiu (o livro foi relido e nada mudou): tira a proteção do saldo no servidor. Melhor esforço: sem resposta, a
- * proteção acaba sozinha no prazo do servidor. `hold` é a trava como estava ANTES de sair (com o segredo).
+ * ANTES de abrir a maquininha: o servidor fica sabendo que a operação nativa `requestId` desta reserva vai começar. É o
+ * que faz a liberação posterior da reserva (recusa comum, aparelho que sumiu, gerente em outro aparelho) deixar o valor
+ * retido em vez de devolvê-lo ao saldo. Sem a confirmação do servidor a maquininha não abre (nada foi enviado).
+ * Aparelho sem nuvem, ou cobrança sem reserva deste aparelho: não há o que relatar (ok).
  */
-export async function confirmStoneCentral(hold: ReviewHold | null | undefined, deps?: ClaimDeps): Promise<void> {
-  const c = hold?.central;
-  if (!hold?.idempotency_key || !c || c.settled < 1 || c.settled < c.seen) return;
-  // Sem resposta: mais duas tentativas espaçadas (a trava já saiu, não há onde guardar o pedido). Depois disso o saldo
-  // desta cobrança fica protegido até o prazo do servidor acabar.
-  for (const wait of [0, ...CONFIRM_BACKOFF_MS]) {
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    const r = await reportStoneNative(hold.idempotency_key, c.token, c.native_id, c.seen, c.settled, true, deps);
-    if (r.ok || !r.transient) return;
+/** Há o que registrar antes de abrir a maquininha? Loja ligada à nuvem e reserva deste aparelho com a chave. */
+export function stoneStartNeeded(key: string): boolean {
+  return Boolean(key) && requirePaymentClaim(useTcheStore.getState()) && Boolean(localClaim(key)?.release_token);
+}
+
+export async function reportStoneStart(key: string, requestId: string, deps?: ClaimDeps): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!stoneStartNeeded(key)) return { ok: true };
+  const token = localClaim(key)?.release_token;
+  if (!token) return { ok: true };
+  if (!NATIVE_ID_RE.test(requestId)) return { ok: false, error: STONE_START_UNAVAILABLE };
+  let r = await reportStoneNative(key, token, requestId, 0, 0, deps);
+  if (!r.ok && r.transient) r = await reportStoneNative(key, token, requestId, 0, 0, deps);
+  if (r.ok || r.skip) return { ok: true };
+  return { ok: false, error: STONE_START_UNAVAILABLE };
+}
+
+// A cobrança nativa da Stone (drivers) passa por aqui antes de abrir a maquininha.
+setStoneStartGate({ needed: stoneStartNeeded, report: (key, requestId) => reportStoneStart(key, requestId) });
+
+/** Um valor retido (ou um retorno sem cobertura) de cobrança da Stone nativa, como o servidor conhece. */
+export interface StoneRetained {
+  key: string;
+  orderId: string;
+  amountCents: number;
+  method: string;
+  nativeId: string;
+  /** A versão que o servidor conhece: a liberação de risco vale só para ela. */
+  rev: number;
+  /** Há retorno sem resolução: o caminho é o estorno no aparelho que cobrou, não a liberação. */
+  pending: boolean;
+  retained: boolean;
+  /** Retido há mais que o prazo de alerta do servidor (só aviso). */
+  overdue: boolean;
+  covered: boolean;
+  afterRelease: boolean;
+}
+
+/** tchefood_list_stone_retained: o que o gerente precisa conferir nesta loja. null = sem leitura. */
+export async function listStoneRetained(deps: ClaimDeps = defaultClaimDeps()): Promise<StoneRetained[] | null> {
+  try {
+    const cfg = await deps.config().catch(() => null);
+    if (!cfg) return null;
+    const out = await callRpc(cfg, 'tchefood_list_stone_retained', {}, deps);
+    if (out.kind !== 'ok') return null;
+    const rows: unknown = JSON.parse(out.text);
+    if (!Array.isArray(rows)) return null;
+    const list: StoneRetained[] = [];
+    for (const raw of rows) {
+      const r = raw as Record<string, unknown>;
+      if (typeof r.idempotency_key !== 'string' || typeof r.order_id !== 'string' || typeof r.native_id !== 'string' || !isCount(r.amount_cents) || !isCount(r.seen_rev)) return null;
+      list.push({
+        key: r.idempotency_key, orderId: r.order_id, amountCents: r.amount_cents, method: String(r.method ?? ''), nativeId: r.native_id, rev: r.seen_rev,
+        pending: r.pending === true, retained: r.retained === true, overdue: r.overdue === true, covered: r.covered === true, afterRelease: r.after_release === true,
+      });
+    }
+    return list;
+  } catch {
+    return null;
   }
 }
 
-/** Esperas entre as tentativas da confirmação. */
-export const CONFIRM_BACKOFF_MS = [1_000, 3_000];
+export type StoneRiskResult = { ok: true; auditId: string } | { ok: false; pin?: true; error: string };
+
+export const STONE_RISK_PENDING = 'A maquininha Stone enviou um retorno desta cobrança que ainda não foi resolvido: o caminho é o estorno no aparelho que cobrou, não a liberação.';
+export const STONE_RISK_STALE = 'A situação desta cobrança mudou no servidor. Atualize a lista e confira de novo antes de liberar.';
+
+/**
+ * Liberação manual de risco (tchefood_release_stone_risk): o gerente conferiu o extrato da Stone e afirma que a operação
+ * `nativeId`, na versão `rev`, não foi cobrada. PIN e motivo conferidos no servidor; qualquer aparelho da loja.
+ */
+export async function releaseStoneRisk(
+  key: string, nativeId: string, rev: number, managerPin: string, reason: string, deps: ClaimDeps = defaultClaimDeps(),
+): Promise<StoneRiskResult> {
+  if (reason.trim().length < MANAGER_RELEASE_MIN_REASON) return { ok: false, error: `Informe o motivo (mínimo ${MANAGER_RELEASE_MIN_REASON} caracteres).` };
+  if (!/^\d{4,8}$/.test(managerPin)) return { ok: false, pin: true, error: 'Digite o PIN do gerente.' };
+  try {
+    const staff = await deps.staff().catch(() => null);
+    if (!staff) return { ok: false, error: 'Sessão expirada. Entre com o seu PIN.' };
+    const cfg = await deps.config().catch(() => null);
+    if (!cfg) return { ok: false, error: CLAIM_OFFLINE_ERROR };
+    const out = await callRpc(cfg, 'tchefood_release_stone_risk', {
+      p_key: key, p_staff: staff, p_manager_pin: managerPin, p_reason: reason.trim().slice(0, 500), p_native_id: nativeId, p_rev: rev,
+    }, deps);
+    if (out.kind === 'offline') return { ok: false, error: CLAIM_OFFLINE_ERROR };
+    if (out.kind === 'refused') {
+      if (out.code === 'TF014') return { ok: false, error: STONE_RISK_PENDING };
+      if (out.code === 'TF007' && (out.details ?? '').startsWith('stale_revision')) return { ok: false, error: STONE_RISK_STALE };
+      if (out.code === 'TF007' && out.details === 'not_retained') return { ok: false, error: 'Este valor não está mais retido no servidor. Atualize a lista.' };
+      return { ok: false, error: `O servidor não liberou o valor retido: ${out.message}` };
+    }
+    let id: unknown;
+    try {
+      id = JSON.parse(out.text);
+    } catch {
+      return { ok: false, error: 'O servidor não confirmou a liberação do valor. Tente de novo.' };
+    }
+    if (id === null) return { ok: false, pin: true, error: 'PIN de gerente incorreto ou bloqueado. Nada foi liberado.' };
+    if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, error: 'O servidor não confirmou a liberação do valor. Tente de novo.' };
+    return { ok: true, auditId: id };
+  } catch {
+    return { ok: false, error: CLAIM_OFFLINE_ERROR };
+  }
+}
 
 let syncing = false;
 
@@ -159,7 +259,7 @@ export async function syncStoneCentral(deps?: ClaimDeps): Promise<{ reported: nu
       if (!t) continue;
       const c = snapshot.central;
       if (c && (c.seen >= t.rev || c.refused === t.rev)) continue;
-      const r = await reportStoneNative(t.key, t.token, t.nativeId, t.rev, 0, false, deps);
+      const r = await reportStoneNative(t.key, t.token, t.nativeId, t.rev, 0, deps);
       if (!r.ok) {
         // Recusa definitiva (ou reserva que o servidor não tem): não insiste nesta versão.
         if (!r.transient) remember(snapshot, t, { refused: t.rev });

@@ -523,12 +523,17 @@ export interface ClaimRefundedMetadata {
 export const CLAIM_CONSUMED_NO_REFUND =
   'Esta reserva já virou pagamento no servidor (o pagamento entrou): não há estorno a confirmar aqui. Confira a conta com o gerente.';
 
+/** TF007 stale_revision: o servidor já conhece um retorno mais novo que o conferido pelo gerente. */
+export const STONE_REFUND_STALE = 'A maquininha Stone enviou um retorno mais novo desta cobrança: confira a versão atual da pendência antes de confirmar o estorno.';
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * "Estornei / devolvi" no servidor (tchefood_authorize_claim_refunded): PIN de gerente e motivo (10+)
  * conferidos lá, que grava o audit_log e devolve o id dele (NULL = PIN errado ou bloqueado). Idempotente por
  * chave com o PIN certo. Só reserva já liberada (TF007 se ainda aberta, TF005 se não existe).
+ * `native` (Stone nativa, auditoria #75 P0-75-40): a operação e a versão do livro que o gerente conferiu. O servidor
+ * grava o estorno ligado a elas (tchefood_authorize_stone_refund): o estorno de uma versão não encerra outra mais nova.
  */
 export async function authorizeClaimRefunded(
   key: string,
@@ -536,6 +541,7 @@ export async function authorizeClaimRefunded(
   reason: string,
   metadata: ClaimRefundedMetadata,
   deps: ClaimDeps = defaultClaimDeps(),
+  native?: { id: string; rev: number } | null,
 ): Promise<ClaimRefundedResult> {
   if (reason.trim().length < MANAGER_RELEASE_MIN_REASON) return { ok: false, error: `Informe o motivo (mínimo ${MANAGER_RELEASE_MIN_REASON} caracteres).` };
   if (!/^\d{4,8}$/.test(managerPin)) return { ok: false, pin: true, error: 'Digite o PIN do gerente.' };
@@ -548,11 +554,13 @@ export async function authorizeClaimRefunded(
     if (!staff) return { ok: false, error: 'Sessão expirada. Entre com o seu PIN.' };
     const session = await within(deps.config(), deps);
     if (!session.done || !session.value) return { ok: false, offline: true, error: CLAIM_OFFLINE_ERROR };
-    const out = await callRpc(session.value, 'tchefood_authorize_claim_refunded', {
+    const out = await callRpc(session.value, native ? 'tchefood_authorize_stone_refund' : 'tchefood_authorize_claim_refunded', {
       p_key: key, p_staff: staff, p_manager_pin: managerPin, p_reason: reason.trim().slice(0, 500), p_metadata: meta,
+      ...(native ? { p_native_id: native.id, p_rev: native.rev } : {}),
     }, deps);
     if (out.kind === 'offline') return { ok: false, offline: true, error: CLAIM_OFFLINE_ERROR };
     if (out.kind === 'refused') {
+      if (out.code === 'TF007' && (out.details ?? '').startsWith('stale_revision')) return { ok: false, error: STONE_REFUND_STALE };
       if (out.code === 'TF007' && out.details === 'claim_consumed') return { ok: false, consumed: true, error: CLAIM_CONSUMED_NO_REFUND };
       if (out.code === 'TF007') return { ok: false, notReleased: true, error: 'A reserva deste pagamento ainda está aberta no servidor: libere-a antes de confirmar o estorno.' };
       if (out.code === 'TF005') return { ok: false, notFound: true, error: 'A reserva deste pagamento não foi encontrada no servidor.' };

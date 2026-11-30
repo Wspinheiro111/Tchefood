@@ -338,6 +338,24 @@ const stoneIdempotency = new IdempotencyRegistry<ChargeRequest, TerminalResult>(
  * (sobrevive a reinício); aqui o registro só devolve o mesmo resultado à mesma tela enquanto ela vive.
  */
 const stoneInFlight = new Map<string, (r: StoneDeepLinkRaw) => void>();
+/** Cobranças que estão registrando o início no servidor, antes de abrir a maquininha: também ocupam a maquininha. */
+const stoneStarting = new Set<string>();
+
+/**
+ * Porta de entrada da cobrança nativa em loja ligada à nuvem (auditoria #75, rodada 14, P0-75-38): antes de abrir a
+ * maquininha, o servidor registra que a operação desta reserva vai começar. É esse registro que faz a liberação posterior
+ * da reserva deixar o valor retido. `needed` responde na hora (sem rede) se há o que registrar; `report` só devolve ok com
+ * a confirmação do servidor. Instalada por stoneCentral (que conhece a reserva e a sessão).
+ */
+export interface StoneStartGate {
+  needed: (idempotencyKey: string) => boolean;
+  report: (idempotencyKey: string, requestId: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+}
+let stoneStartGate: StoneStartGate | null = null;
+export function setStoneStartGate(gate: StoneStartGate | null): void {
+  stoneStartGate = gate;
+}
+export const STONE_START_GATE_FAILED = 'Não foi possível registrar esta cobrança da Stone no servidor. Nada foi enviado à maquininha; tente de novo.';
 /** Chaves financeiras já enviadas à ponte neste processo (chave -> request_id): a mesma operação com outro request_id é repetição. */
 const stoneKeys = new Map<string, string>();
 /** request_id -> versão (rev) do resultado entregue à tela, para o ack condicional. */
@@ -799,7 +817,7 @@ export class StonePosDriver implements IPaymentTerminalDriver {
       // Outra cobrança espera o retorno: esta nem abre o app de pagamento. MAS só é "nada cobrado" se a operação é
       // realmente nova: uma repetição (mesmo request_id ou mesma chave financeira) de cobrança aprovada ou incerta nunca
       // vira recusa (P0-75-21). Sem provar que nunca foi iniciada, é revisão manual.
-      if (stoneInFlight.size > 0 && !stoneInFlight.has(req.request_id) && !stoneIdempotency.has(req.request_id)) {
+      if ((stoneInFlight.size > 0 || stoneStarting.size > 0) && !stoneInFlight.has(req.request_id) && !stoneIdempotency.has(req.request_id)) {
         const keySeenHere = req.idempotency_key !== '' && stoneKeys.has(req.idempotency_key) && stoneKeys.get(req.idempotency_key) !== req.request_id;
         let known = true; // sem resposta da ponte não há prova: tratar como já iniciada
         try {
@@ -818,6 +836,21 @@ export class StonePosDriver implements IPaymentTerminalDriver {
       }
       // Mesmo request_id não cobra duas vezes; com outro valor/forma é conflito.
       return stoneIdempotency.run(req.request_id, req, async (): Promise<TerminalResult> => {
+        // Loja ligada à nuvem: o servidor registra o início desta operação ANTES de a maquininha abrir. Sem a confirmação,
+        // nada é enviado (recusa sem cobrança). Sem o que registrar, segue na hora, como sempre.
+        const gate = stoneStartGate;
+        if (gate && gate.needed(req.idempotency_key)) {
+          stoneStarting.add(req.request_id);
+          let started: { ok: true } | { ok: false; error: string };
+          try {
+            started = await gate.report(req.idempotency_key, req.request_id);
+          } catch {
+            started = { ok: false, error: STONE_START_GATE_FAILED };
+          } finally {
+            stoneStarting.delete(req.request_id);
+          }
+          if (!started.ok) return { status: 'DECLINED', acquirer: 'STONE', reason: started.error, terminal_serial: serial, terminal_id: terminalId };
+        }
         installStoneCallback();
         if (req.idempotency_key !== '' && !stoneKeys.has(req.idempotency_key)) stoneKeys.set(req.idempotency_key, req.request_id);
         const payload = StonePosDriver.payload(req);

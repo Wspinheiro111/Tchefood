@@ -13,7 +13,7 @@ import { clearReviewHold, getReviewHoldByKey, getReviewHolds, reviewHoldKey, set
 import { ManagerAuthSheet, MAX_REASON_LENGTH, SERVER_REASON_MIN_LENGTH } from './ManagerAuthSheet';
 import { rememberServerReservation } from '../lib/payments/pointReservation';
 import { confirmClaimRefunded } from '../lib/payments/claimFlow';
-import { confirmStoneCentral, reportStoneSettled, STONE_RETURN_NOT_COVERED, syncStoneCentral } from '../lib/payments/stoneCentral';
+import { listStoneRetained, releaseStoneRisk, reportStoneSettled, STONE_RETURN_NOT_COVERED, STONE_VALUE_RETAINED, stoneCentralTarget, syncStoneCentral, type StoneRetained } from '../lib/payments/stoneCentral';
 import { STONE_RETURN_AFTER_RELEASE, stoneExaminedOf, stoneRefusalMessage, stoneRefusedByNewReturn, type StoneExamined } from '../lib/payments/drivers';
 
 /** Hora no horário de Brasília (o servidor também fala nesse horário). */
@@ -90,10 +90,15 @@ interface ReleaseProps {
    * continua lá, protegendo a conta em todos os aparelhos (auditoria #75, P0-75-38).
    */
   beforeRelease?: (auth: { managerPin: string; reason: string }) => string | null | Promise<string | null>;
+  /**
+   * Passo que vem DEPOIS de o servidor liberar a reserva, com o mesmo PIN e motivo: na Stone nativa, o gerente que atestou
+   * "não foi cobrado" também libera o valor que ficaria retido (rodada 14). Falha aqui não desfaz a liberação.
+   */
+  afterRelease?: (auth: { managerPin: string; reason: string }) => void | Promise<void>;
 }
 
 /** PIN de gerente + motivo (10+) para liberar uma reserva no servidor (tchefood_release_payment_claim_manager). */
-export function ReleaseClaimSheet({ open, onClose, claimKey, title = 'Liberar reserva', summary, onReleased, beforeRelease }: ReleaseProps) {
+export function ReleaseClaimSheet({ open, onClose, claimKey, title = 'Liberar reserva', summary, onReleased, beforeRelease, afterRelease }: ReleaseProps) {
   const [reason, setReason] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -126,6 +131,13 @@ export function ReleaseClaimSheet({ open, onClose, claimKey, title = 'Liberar re
       return;
     }
     const out = await releasePaymentClaimManager(claimKey, pinValue, reason);
+    if (out.ok && !out.notFound) {
+      try {
+        await afterRelease?.({ managerPin: pinValue, reason });
+      } catch {
+        // A reserva já saiu: o que faltar aparece na lista de valores retidos.
+      }
+    }
     setBusy(false);
     // O servidor não tem a reserva (TF005): ele não conferiu o PIN, então o PIN do gerente é conferido aqui.
     const local = out.ok && out.notFound ? useTcheStore.getState().verifyManagerPin({ managerPin: pinValue, reason }, { orderId: null, action: 'CHARGE_CONFIRMED_MANUALLY' }) : null;
@@ -249,6 +261,96 @@ export function StuckClaimsPanel({ claims, excludeKeys = [], label, onReleased }
   );
 }
 
+export const STONE_RETAINED_TITLE = 'Valor retido de cobrança da Stone';
+export const STONE_RETAINED_TEXT =
+  'Uma cobrança da Stone nesta conta não virou pagamento, e a Stone não confirma sozinha que não cobrou. O valor fica retido até o gerente conferir o extrato da Stone e liberar. Se foi cobrado, estorne na maquininha.';
+export const STONE_RETAINED_PENDING = 'A maquininha enviou um retorno desta cobrança: resolva no aparelho que cobrou (estorno com o PIN do gerente).';
+const RETAINED_POLL_MS = 10_000;
+
+/** Valores retidos de cobranças da Stone nativa desta conta, lidos do servidor. Só em loja na nuvem com maquininha Stone. */
+export function useStoneRetained(orderId: string): { items: StoneRetained[]; refresh: () => void } {
+  const active = useTcheStore((s) => requirePaymentClaim(s) && s.terminals.some((t) => t.acquirer === 'STONE'));
+  const [items, setItems] = useState<StoneRetained[]>([]);
+  const [tick, setTick] = useState(0);
+  const refresh = useCallback(() => setTick((t) => t + 1), []);
+  useEffect(() => {
+    if (!active) {
+      setItems([]);
+      return;
+    }
+    let alive = true;
+    let reading = false;
+    const read = async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const list = await listStoneRetained();
+        // Sem leitura: fica a última lista (o servidor continua recusando o que passar do saldo livre).
+        if (alive && list) setItems(list.filter((r) => r.orderId === orderId));
+      } finally {
+        reading = false;
+      }
+    };
+    void read();
+    const timer = setInterval(() => void read(), RETAINED_POLL_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [orderId, active, tick]);
+  return { items, refresh };
+}
+
+/**
+ * Rodada 14 (P0-75-38): o valor de uma cobrança da Stone nativa que não virou pagamento fica retido no servidor, sem
+ * prazo. Aqui o gerente, em qualquer aparelho da loja, confere o extrato e libera (PIN e motivo conferidos no servidor).
+ * Cobrança com retorno pendente não tem botão: o caminho é o estorno no aparelho que cobrou.
+ */
+export function StoneRetainedPanel({ orderId, label, onReleased }: { orderId: string; label: string; onReleased?: () => void }) {
+  const { items, refresh } = useStoneRetained(orderId);
+  const [target, setTarget] = useState<StoneRetained | null>(null);
+  if (items.length === 0) return null;
+  return (
+    <div role="alert" className="mb-3 rounded-2xl border-2 border-brasa bg-brasa/10 p-4 text-sm">
+      <div className="mb-1 font-black text-brasa">{STONE_RETAINED_TITLE}</div>
+      <p className="mb-2 text-slate-800">{STONE_RETAINED_TEXT}</p>
+      <ul className="grid gap-2">
+        {items.map((r) => (
+          <li key={r.key} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface p-2">
+            <span>
+              <b>{formatBRL(r.amountCents / 100)}</b> · {METHOD_LABEL[r.method] ?? r.method} · Stone
+              {r.overdue && !r.pending && <span className="block text-xs font-semibold text-brasa">Retido há mais de 5 minutos: chame o gerente.</span>}
+              {r.pending && <span className="block text-xs font-semibold text-brasa">{STONE_RETAINED_PENDING}</span>}
+            </span>
+            {!r.pending && r.retained && <Btn variant="secondary" onClick={() => setTarget(r)}>Conferi no extrato da Stone: não foi cobrado</Btn>}
+          </li>
+        ))}
+      </ul>
+      {target && (
+        <ManagerAuthSheet
+          open
+          onClose={() => setTarget(null)}
+          title="Liberar valor retido da Stone"
+          minReason={SERVER_REASON_MIN_LENGTH}
+          summary={<span>{label} · {formatBRL(target.amountCents / 100)} · O gerente confirma que conferiu o extrato da Stone e que esta cobrança NÃO aconteceu. Se a Stone cobrar depois, será preciso estornar.</span>}
+          confirmLabel="Liberar o valor"
+          quickReasons={['Conferido no extrato da Stone: não foi cobrado']}
+          successMessage="Valor liberado no servidor (audit_logs)."
+          onSubmit={async (pin, reason) => {
+            const r = await releaseStoneRisk(target.key, target.nativeId, target.rev, pin, reason);
+            return r.ok ? { ok: true as const, data: null } : { ok: false as const, error: r.error };
+          }}
+          onSuccess={() => {
+            setTarget(null);
+            refresh();
+            onReleased?.();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 const POLL_MS = 5000;
 
 /** Reservas abertas da conta lidas da nuvem (para telas sem a leitura da reserva da Point). */
@@ -345,6 +447,8 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
   // Versão da evidência no INÍCIO da conferência do gerente: a recuperação pode atualizar a trava enquanto ele digita o PIN,
   // mas a autorização vale só para esta versão (P0-75-34).
   const examined = useRef<StoneExamined | null>(null);
+  /** O gerente já liberou no servidor o valor retido desta cobrança (mesmo PIN e motivo da liberação da reserva). */
+  const riskFreed = useRef(false);
   const holdKey = reviewHoldKey(hold);
   /** A trava sairia agora? Só pergunta à política (nada é removido nem encerrado na maquininha). */
   const wouldClear = (authorized: boolean) => clearReviewHold(hold.order_id, holdKey, { authorized, examined: examined.current, dryRun: true });
@@ -361,8 +465,9 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
   const finish = (authorized: boolean, released: boolean) => {
     const before = getReviewHoldByKey(holdKey);
     if (clearReviewHold(hold.order_id, holdKey, { authorized, examined: examined.current })) {
-      // O livro foi relido e nada mudou: o servidor tira a proteção do saldo (rodada 13).
-      void confirmStoneCentral(before);
+      // Rodada 14: a reserva saiu, mas o valor desta cobrança da Stone continua retido no servidor até o gerente liberar
+      // (com o extrato conferido). Reler o livro não prova que a Stone não cobrou.
+      if (released && before?.central && !riskFreed.current) toast.alert(`⚠️ ${STONE_VALUE_RETAINED}`);
       return onCleared();
     }
     const current = getReviewHoldByKey(holdKey);
@@ -383,8 +488,8 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
     // Antes do servidor: a pendência nativa (se houver) é encerrada para a versão conferida.
     if (!prepare(false)) return void toast.error(stoneRefusalMessage());
     setBusy(true);
-    // O servidor fica sabendo da versão encerrada ANTES da liberação: a reserva sai, mas o saldo continua protegido até
-    // este aparelho reler o livro. Sem essa confirmação nada é liberado.
+    // O servidor fica sabendo da versão encerrada ANTES da liberação: a reserva sai, mas o valor continua retido até o
+    // gerente liberar. Sem essa confirmação nada é liberado.
     const reported = await reportStoneSettled(hold);
     if (!reported.ok) {
       setBusy(false);
@@ -412,12 +517,23 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
       if (!pin.ok) return pin.error;
     }
     if (!prepare(!plain)) return stoneRefusalMessage();
-    // Encerrada no livro: o servidor fica sabendo antes de liberar (o saldo fica protegido até o livro ser relido).
+    // Encerrada no livro: o servidor fica sabendo antes de liberar.
     const reported = await reportStoneSettled(hold);
     return reported.ok ? null : reported.error;
   };
+  /** Depois de o gerente liberar a reserva: o mesmo atestado ("conferi no extrato: não foi cobrado") libera o valor retido. */
+  const freeRisk = async (auth: { managerPin: string; reason: string }) => {
+    const t = stoneCentralTarget(getReviewHoldByKey(holdKey) ?? hold);
+    if (!t) return;
+    // A Stone mandou outro retorno enquanto o servidor liberava a reserva: o que o gerente conferiu já não é o que o livro
+    // tem. O valor fica retido e a trava vira estorno obrigatório (em `finish`).
+    if (!wouldClear(true)) return;
+    const r = await releaseStoneRisk(t.key, t.nativeId, t.rev, auth.managerPin, auth.reason);
+    riskFreed.current = r.ok;
+  };
   const onClick = () => {
     examined.current = stoneExaminedOf(hold);
+    riskFreed.current = false;
     // A política da trava é perguntada ANTES de qualquer passo no servidor: reserva nenhuma é liberada se a trava local
     // não puder sair. Sem o gerente não sai, mas com ele sairia (pendência excepcional da Stone): vai para o PIN.
     const plain = wouldClear(false);
@@ -439,6 +555,7 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
           title="Não foi cobrado: liberar a reserva"
           summary={<span>{label} · {formatBRL(hold.amount)}</span>}
           beforeRelease={prepareWithManager}
+          afterRelease={freeRisk}
           onReleased={({ notFound }) => finish(true, !notFound)}
         />
       )}
