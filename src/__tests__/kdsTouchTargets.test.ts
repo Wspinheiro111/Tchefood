@@ -24,12 +24,12 @@ describe('KDS: alvos de toque', () => {
     expect(src).not.toMatch(/min-h-\[(?:36|40)px\](?! touch:)/);
   });
 
-  it('a variante touch: vira @media (pointer: coarse) e resolve para 48 px e 56 px', async () => {
+  it('a variante touch: vira @media (any-pointer: coarse) e resolve para 48 px e 56 px', async () => {
     const config = require_('../../tailwind.config.js');
     const cfg = { ...(config.default ?? config), content: [{ raw: 'touch:min-h-touch touch:min-h-touch-lg min-h-[36px]', extension: 'html' }] };
     const out = await postcss([tailwind(cfg)]).process('@tailwind utilities;', { from: undefined });
     const css = out.css.replace(/\s+/g, ' ');
-    const bloco = css.match(/@media \(pointer: coarse\) \{(.*)\}\s*$/)?.[1] ?? '';
+    const bloco = css.match(/@media \(any-pointer: coarse\) \{(.*)\}\s*$/)?.[1] ?? '';
     expect(bloco).toContain('.touch\\:min-h-touch { min-height: 48px }');
     expect(bloco).toContain('.touch\\:min-h-touch-lg { min-height: 56px }');
     expect(css).toContain('min-height: 36px');

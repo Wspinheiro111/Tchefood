@@ -76,6 +76,6 @@ export default {
   },
   plugins: [
     // Variante `touch:` = aparelho de toque (ponteiro grosso). Telas compactas com mouse, alvos de 48/56 px no toque.
-    ({ addVariant }) => addVariant('touch', '@media (pointer: coarse)'),
+    ({ addVariant }) => addVariant('touch', '@media (any-pointer: coarse)'),
   ],
 };
