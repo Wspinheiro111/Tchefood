@@ -516,9 +516,14 @@ describe.skipIf(!target)('financeiro: contas a pagar e a receber com o banco rea
     };
     const r0 = await rev();
     expect(await rev()).toBe(r0); // sem mudança, a marca é a mesma
+    // A lista traz a mesma marca do resumo, lida na mesma consulta das linhas.
+    const listed = await listPage(CFG, { ...READER, kind: 'RECEIVABLE', filter: 'ALL', after: null }, mine);
+    expect(listed.ok && listed.value.rev).toBe(r0);
     const [t, u] = await create({ kind: 'RECEIVABLE', category: 'EVENT', description: 'Marca da lista', installments: splitInstallments(200, 2, '2026-12-05') });
     const r1 = await rev();
     expect(r1).not.toBe(r0);
+    const listed1 = await listPage(CFG, { ...READER, kind: 'RECEIVABLE', filter: 'ALL', after: null }, mine);
+    expect(listed1.ok && listed1.value.rev).toBe(r1);
     expect((await settleTitle(CFG, { title_id: t!.id, paid_on: '2026-11-30', method: 'PIX', staff_id: MANAGER, manager_pin: PIN }, mine)).ok).toBe(true);
     const r2 = await rev();
     expect(r2).not.toBe(r1);

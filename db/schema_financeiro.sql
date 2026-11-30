@@ -532,6 +532,7 @@ DECLARE
     v_next JSONB := NULL;
     v_more BOOLEAN;
     v_cursor JSONB;
+    v_rev TEXT;
 BEGIN
     IF p_kind IS NULL OR p_kind NOT IN ('PAYABLE', 'RECEIVABLE') THEN
         RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: tipo de lançamento inválido.';
@@ -574,13 +575,16 @@ BEGIN
     )
     SELECT COALESCE(jsonb_agg(n.body ORDER BY n.n) FILTER (WHERE n.n <= v_limit), '[]'::jsonb),
            count(*) > v_limit,
-           (array_agg(jsonb_build_object('rank', n.rk, 'due', n.due, 'id', n.tid) ORDER BY n.n) FILTER (WHERE n.n = v_limit))[1]
-      INTO v_rows, v_more, v_cursor
+           (array_agg(jsonb_build_object('rank', n.rk, 'due', n.due, 'id', n.tid) ORDER BY n.n) FILTER (WHERE n.n = v_limit))[1],
+           -- A marca sai na mesma consulta das linhas (mesmo retrato do banco): quem a compara com a do resumo sabe se a lista é da mesma versão.
+           (SELECT md5(count(*)::text || '|' || COALESCE(max(r.created_at)::text, '') || '|' || COALESCE(max(r.settled_at)::text, ''))
+              FROM fin_titles r WHERE r.tenant_id = v_tenant AND r.kind = p_kind)
+      INTO v_rows, v_more, v_cursor, v_rev
       FROM numbered n;
     IF v_more THEN
         v_next := v_cursor;
     END IF;
-    RETURN jsonb_build_object('today', v_today, 'rows', v_rows, 'next', v_next);
+    RETURN jsonb_build_object('today', v_today, 'rows', v_rows, 'next', v_next, 'rev', v_rev);
 END;
 $$;
 

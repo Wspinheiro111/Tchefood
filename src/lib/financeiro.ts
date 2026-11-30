@@ -386,6 +386,8 @@ export interface FinPage {
   skipped: number;
   /** Cursor da próxima página; null quando acabou. */
   next: FinCursor | null;
+  /** Marca da lista no mesmo retrato do banco das linhas: só vale junto com o resumo se as duas marcas forem iguais. */
+  rev: string;
 }
 
 export const FIN_PAGE_SIZE = 50;
@@ -432,7 +434,7 @@ export async function listPage(
   if (!r.ok) return r;
   if (pinRefused(r.value)) return { ok: false, refused: true, message: FIN_PIN_REFUSED, code: 'TCHEFOOD_PIN_RECUSADO' };
   const b = (r.value && typeof r.value === 'object' ? r.value : {}) as Record<string, unknown>;
-  if (!isDay(b.today) || !Array.isArray(b.rows)) return { ok: false, refused: false, message: 'Resposta inválida da nuvem.' };
+  if (!isDay(b.today) || !Array.isArray(b.rows) || typeof b.rev !== 'string' || b.rev.length < 1) return { ok: false, refused: false, message: 'Resposta inválida da nuvem.' };
   let next: FinCursor | null = null;
   if (b.next !== null && b.next !== undefined) {
     const c = b.next as Record<string, unknown>;
@@ -441,7 +443,7 @@ export async function listPage(
   }
   const rows = b.rows.map(parseTitleRow);
   const titles = rows.filter((x): x is FinTitle => x !== null);
-  return { ok: true, value: { today: b.today, titles, skipped: rows.length - titles.length, next } };
+  return { ok: true, value: { today: b.today, titles, skipped: rows.length - titles.length, next, rev: b.rev } };
 }
 
 /** Os títulos de um lançamento (group_id): para conferir o que ficou sem resposta antes de lançar de novo. */

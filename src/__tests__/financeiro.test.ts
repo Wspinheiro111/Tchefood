@@ -158,17 +158,17 @@ describe('chamadas à nuvem', () => {
   });
 
   it('a lista vem por cursor, conta o que não entendeu e repassa o cursor sem mexer', async () => {
-    const page = { today: '2026-11-30', rows: [row(), { id: 'x' }], next: { rank: 0, due: '2026-12-10', id: U(1) } };
+    const page = { today: '2026-11-30', rev: 'r1', rows: [row(), { id: 'x' }], next: { rank: 0, due: '2026-12-10', id: U(1) } };
     const sent: Array<Record<string, unknown>> = [];
     const spy: FetchLike = async (url, init) => {
       sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       return reply(200, page)(url, init);
     };
     const r = await listPage(CFG, { ...READER, kind: 'PAYABLE', filter: 'OVERDUE', after: { rank: 0, due: '2026-12-01', id: U(5) } }, spy);
-    expect(r).toEqual({ ok: true, value: { today: '2026-11-30', titles: [row()], skipped: 1, next: { rank: 0, due: '2026-12-10', id: U(1) } } });
+    expect(r).toEqual({ ok: true, value: { today: '2026-11-30', titles: [row()], skipped: 1, next: { rank: 0, due: '2026-12-10', id: U(1) }, rev: 'r1' } });
     expect(sent[0]).toMatchObject({ p_kind: 'PAYABLE', p_filter: 'OVERDUE', p_limit: 50, p_after: { rank: 0, due: '2026-12-01', id: U(5) }, p_performed_by: READER.staff_id, p_manager_pin: READER.manager_pin });
     expect(await listPage(CFG, { ...READER, kind: 'PAYABLE', filter: 'ALL', after: null }, reply(200, { ...page, next: null }))).toMatchObject({ ok: true, value: { next: null } });
-    for (const bad of [{ rows: 'x' }, { today: 'ontem' }, { next: { rank: 'a', due: '2026-12-10', id: U(1) } }, { next: { rank: 0, due: '2026-13-10', id: U(1) } }]) {
+    for (const bad of [{ rows: 'x' }, { rev: '' }, { rev: null }, { today: 'ontem' }, { next: { rank: 'a', due: '2026-12-10', id: U(1) } }, { next: { rank: 0, due: '2026-13-10', id: U(1) } }]) {
       expect(await listPage(CFG, { ...READER, kind: 'PAYABLE', filter: 'ALL', after: null }, reply(200, { ...page, ...bad })), JSON.stringify(bad)).toMatchObject({ ok: false, refused: false });
     }
   });

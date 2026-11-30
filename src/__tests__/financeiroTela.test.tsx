@@ -33,6 +33,7 @@ const title = (over: Record<string, unknown> = {}) => ({
 
 const OWNER_PIN = '8888';
 let serverToday = '2026-11-30';
+let listRevOverride: string | null = null;
 
 /** O banco de mentira: confere o PIN, calcula o resumo e pagina a lista como as funções do servidor. */
 function server(url: string, body: Record<string, unknown> | null): { status: number; body: unknown } | null {
@@ -52,6 +53,7 @@ function server(url: string, body: Record<string, unknown> | null): { status: nu
   const rank = (t: Record<string, unknown>) => (t.status === 'OPEN' ? 0 : t.status === 'PAID' ? 1 : 2);
   if (url.includes('tchefood_fin_group')) return { status: 200, body: titles.filter((t) => t.group_id === body.p_group_id) };
   const ofKind = titles.filter((t) => t.kind === body.p_kind);
+  const rev = () => ofKind.map((t) => `${t.id}:${t.status}`).join('|');
   if (url.includes('tchefood_fin_overview')) {
     const c = (rows: Array<Record<string, unknown>>) => rows.reduce((n, t) => n + Math.round(Number(t.amount) * 100), 0);
     const open = ofKind.filter((t) => t.status === 'OPEN');
@@ -59,7 +61,7 @@ function server(url: string, body: Record<string, unknown> | null): { status: nu
     return { status: 200, body: {
       today: serverToday, open_cents: c(open), overdue_cents: c(open.filter((t) => due(t) < serverToday)), overdue_count: open.filter((t) => due(t) < serverToday).length,
       today_cents: c(open.filter((t) => due(t) === serverToday)), next_seven_cents: 0, settled_month_cents: 0,
-      rev: ofKind.map((t) => `${t.id}:${t.status}`).join('|'),
+      rev: rev(),
     } };
   }
   const filter = String(body.p_filter);
@@ -71,13 +73,14 @@ function server(url: string, body: Record<string, unknown> | null): { status: nu
   const limit = Number(body.p_limit);
   const page = rows.slice(start, start + limit);
   const last = page[page.length - 1];
-  return { status: 200, body: { today: serverToday, rows: page, next: start + limit < rows.length && last ? { rank: rank(last), due: last.due_date, id: last.id } : null } };
+  return { status: 200, body: { today: serverToday, rev: listRevOverride ?? rev(), rows: page, next: start + limit < rows.length && last ? { rank: rank(last), due: last.due_date, id: last.id } : null } };
 }
 
 beforeEach(() => {
   calls.length = 0;
   nextReply = () => null;
   serverToday = '2026-11-30';
+  listRevOverride = null;
   localStorage.clear();
   titles = [title(), title({ id: T(4), group_id: T(5), description: 'Conta de luz', due_date: '2026-11-20', amount: 400.5 })];
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -385,6 +388,34 @@ describe('Financeiro (tela)', () => {
     // Atualizar também refaz tudo.
     fireEvent.click(screen.getByRole('button', { name: 'Atualizar' }));
     await waitFor(() => expect(screen.getByLabelText('Resumo').textContent).toMatch(/1\.190,00/));
+  });
+
+  it('lista e resumo de versões diferentes (outro aparelho mexeu no meio da leitura): lê de novo até as marcas baterem', async () => {
+    titles = manyOpen();
+    setup('own');
+    // A primeira leitura da lista vem com uma marca velha; a segunda, já certa.
+    listRevOverride = 'marca-velha';
+    let listCalls = 0;
+    const base = nextReply;
+    nextReply = (url, body) => {
+      if (url.includes('tchefood_fin_list')) { listCalls += 1; if (listCalls >= 2) listRevOverride = null; }
+      return base(url, body);
+    };
+    render(<Financeiro />);
+    await pinKeys(OWNER_PIN);
+    await waitFor(() => expect(screen.getByText('Conta 000')).toBeTruthy());
+    expect(listCalls).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('marcas que nunca batem: não mostra par inconsistente, avisa para atualizar', async () => {
+    titles = manyOpen();
+    setup('own');
+    listRevOverride = 'marca-velha';
+    render(<Financeiro />);
+    await pinKeys(OWNER_PIN);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/mudando em outro aparelho/));
+    expect(screen.queryByText('Conta 000')).toBeNull();
   });
 
   it('duas abas: a pendência de uma aparece na outra e sai só quando é resolvida', async () => {

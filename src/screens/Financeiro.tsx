@@ -104,6 +104,8 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
   const [titles, setTitles] = useState<FinTitle[]>([]);
   const [next, setNext] = useState<FinCursor | null>(null);
   const [summary, setSummary] = useState<FinSummary | null>(null);
+  // Marca da versão da lista na tela (a do banco no momento em que as linhas foram lidas).
+  const listRev = useRef<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -144,15 +146,20 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
       setLoadError('Sem sessão da nuvem. Entre de novo em Retaguarda › Nuvem.');
       return;
     }
-    const [sum, page] = await Promise.all([
-      fetchSummary(cfg, { ...reader, kind }, browserFetch),
-      listPage(cfg, { ...reader, kind, filter, after: null }, browserFetch),
-    ]);
+    // Resumo e lista são duas leituras: só valem juntas se trouxerem a mesma marca (a mesma versão do banco). Senão, lê de novo.
+    let sum = await fetchSummary(cfg, { ...reader, kind }, browserFetch);
+    let page = await listPage(cfg, { ...reader, kind, filter, after: null }, browserFetch);
+    for (let tries = 0; tries < 3 && sum.ok && page.ok && sum.value.rev !== page.value.rev; tries++) {
+      if (gen !== loadGen.current) return;
+      [sum, page] = await Promise.all([fetchSummary(cfg, { ...reader, kind }, browserFetch), listPage(cfg, { ...reader, kind, filter, after: null }, browserFetch)]);
+    }
     if (gen !== loadGen.current || useTcheStore.getState().tenant.id !== tenantId) return;
     setLoading(false);
     if ((!sum.ok && sum.refused) || (!page.ok && page.refused && page.code === 'TCHEFOOD_PIN_RECUSADO')) return lockRef.current();
     if (!sum.ok) return setLoadError(sum.message);
     if (!page.ok) return setLoadError(page.message);
+    if (sum.value.rev !== page.value.rev) return setLoadError('As contas estão mudando em outro aparelho neste momento. Toque em Atualizar.');
+    listRev.current = page.value.rev;
     setSummary(sum.value);
     setTitles(page.value.titles);
     setNext(page.value.next);
@@ -163,6 +170,7 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
     setTitles([]);
     setNext(null);
     setSummary(null);
+    listRev.current = null;
     void reload();
   }, [reload]);
 
@@ -188,12 +196,9 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
       setSummary(null);
       return setLoadError(`Não deu para conferir se as contas mudaram em outro aparelho (${sum.message}). Toque em Atualizar.`);
     }
-    if (!summary) {
-      // Perdeu a marca da lista (o resumo falhou antes): não dá para saber o que mudou, então refaz a lista em vez de juntar.
-      return void reload();
-    }
-    if (sum.value.rev !== summary.rev) {
-      // Outro aparelho lançou, baixou ou cancelou: as contas já carregadas podem estar velhas (inclusive as que saíram do filtro). Refaz tudo.
+    if (listRev.current === null || page.value.rev !== listRev.current || sum.value.rev !== listRev.current) {
+      // Outro aparelho lançou, baixou ou cancelou desde que a lista foi lida (ou a marca se perdeu): as contas já carregadas podem estar velhas,
+      // inclusive as que saíram do filtro. Refaz a lista em vez de juntar.
       return void reload().then(() => setNotice('As contas mudaram em outro aparelho; a lista foi atualizada.'));
     }
     setSummary(sum.value);
