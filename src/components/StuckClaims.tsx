@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { Btn, Sheet, toast } from './ui';
 import { PinPad } from './PinPad';
@@ -13,6 +13,7 @@ import { clearReviewHold, getReviewHolds, reviewHoldKey, type ReviewHold } from 
 import { ManagerAuthSheet, MAX_REASON_LENGTH, SERVER_REASON_MIN_LENGTH } from './ManagerAuthSheet';
 import { rememberServerReservation } from '../lib/payments/pointReservation';
 import { confirmClaimRefunded } from '../lib/payments/claimFlow';
+import { stoneExaminedOf, type StoneExamined } from '../lib/payments/drivers';
 
 /** Hora no horário de Brasília (o servidor também fala nesse horário). */
 export function brasiliaTime(ms: number): string {
@@ -305,8 +306,15 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
   const needsClaim = useTcheStore((s) => requirePaymentClaim(s));
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Versão da evidência no INÍCIO da conferência do gerente: a recuperação pode atualizar a trava enquanto ele digita o PIN,
+  // mas a autorização vale só para esta versão (P0-75-34).
+  const examined = useRef<StoneExamined | null>(null);
   const clear = (authorized = false) => {
-    clearReviewHold(hold.order_id, reviewHoldKey(hold), { authorized });
+    const done = clearReviewHold(hold.order_id, reviewHoldKey(hold), { authorized, examined: examined.current });
+    if (!done) {
+      toast.error('A pendência da Stone mudou ou não foi confirmada na maquininha: confira a versão atual antes de liberar.');
+      return;
+    }
     onCleared();
   };
   const key = hold.idempotency_key;
@@ -326,6 +334,7 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
     else setOpen(true);
   };
   const onClick = () => {
+    examined.current = stoneExaminedOf(hold);
     if (!needsClaim || !key) return clear();
     const token = localClaim(key)?.release_token;
     if (token && !isClaimActiveHere(key) && !holdHasApprovalEvidence(hold)) return void releaseOwn(key, token);

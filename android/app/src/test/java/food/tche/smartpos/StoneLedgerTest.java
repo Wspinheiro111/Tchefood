@@ -628,9 +628,9 @@ public class StoneLedgerTest {
         assertEquals(0, ledger.unresolved(7, STALE).size());
     }
 
-    /** P2-75-32 (r8): com as impressões saturadas, retransmissão antiga não vira "outro retorno distinto"; só o gerente encerra. */
+    /** P2-75-32 / P0-75-35 (r9): saturado, retorno desconhecido não vira "distinto descartado", mas invalida a conferência anterior. */
     @Test
-    public void saturatedFingerprintsNeverClaimADistinctReturnAndRequireTheManager() {
+    public void saturatedLedgerStillInvalidatesAnEarlierReviewOnUnknownReturn() {
         StoneLedger.Entry a = start("A", 1000, 111, 1);
         ledger.receive(ret(a.orderId, "first"), 2);
         for (int i = 1; i <= StoneLedger.MAX_FINGERPRINTS + 5; i++) ledger.receive(ret(a.orderId, "c" + i), 2 + i);
@@ -638,24 +638,30 @@ public class StoneLedgerTest {
         assertEquals(StoneLedger.MAX_FINGERPRINTS, before.fingerprints.size());
         assertTrue(before.fpSaturated);
         int droppedBefore = before.conflictsDropped;
-        // Reinicia e retransmite um retorno antigo cuja impressão não coube.
+        // O gerente conferiu esta versão.
         StoneLedger reopened = new StoneLedger(store);
         assertTrue(reopened.get("A").fpSaturated);
-        long rev = reopened.get("A").rev;
-        StoneLedger.Receive r = reopened.receive(ret(a.orderId, "c" + (StoneLedger.MAX_FINGERPRINTS + 3)), 99999);
+        long reviewed = reopened.get("A").rev;
+        // Chega retorno com outra autorização: não foi visto, a impressão saturada não o distingue de uma retransmissão.
+        Map<String, String> unknown = ret(a.orderId, "outra-autorizacao");
+        StoneLedger.Receive r = reopened.receive(unknown, 99999);
         assertEquals(StoneLedger.Match.CONFLICT, r.match);
-        assertEquals(droppedBefore, reopened.get("A").conflictsDropped);
-        assertTrue(reopened.get("A").fpSaturated);
-        // Repetir a retransmissão não faz a versão subir de novo nem afirma novidade.
-        long rev2 = reopened.get("A").rev;
-        reopened.receive(ret(a.orderId, "c" + (StoneLedger.MAX_FINGERPRINTS + 3)), 100000);
-        assertEquals(rev2, reopened.get("A").rev);
-        assertEquals(droppedBefore, reopened.get("A").conflictsDropped);
-        // O ack comum é recusado; o gerente encerra com nota e o histórico fica.
-        assertFalse(reopened.markDelivered("A", rev2));
-        assertTrue(reopened.markResolved("A", rev2, "conferido no extrato da adquirente"));
-        assertEquals(0, reopened.unresolved(100001, STALE).size());
-        assertTrue(rev <= rev2);
+        assertTrue(reopened.get("A").rev > reviewed);
+        assertEquals(droppedBefore, reopened.get("A").conflictsDropped); // não afirma retorno distinto
+        // O retorno mais recente ficou guardado.
+        List<Map<String, String>> cs = reopened.get("A").conflicts;
+        assertEquals(unknown, cs.get(cs.size() - 1));
+        // A resolução da versão anterior é recusada; a conferência da nova vale.
+        assertFalse(reopened.markResolved("A", reviewed, "conferido no extrato da adquirente"));
+        assertEquals(1, reopened.unresolved(100000, STALE).size());
+        // A retransmissão do que já está guardado é duplicata e não mexe na versão.
+        long now = reopened.get("A").rev;
+        assertEquals(StoneLedger.Match.DUPLICATE, reopened.receive(unknown, 100001).match);
+        assertEquals(now, reopened.get("A").rev);
+        // Ack comum recusado; só a resolução do gerente, da versão atual, encerra.
+        assertFalse(reopened.markDelivered("A", now));
+        assertTrue(reopened.markResolved("A", now, "conferido no extrato da adquirente"));
+        assertEquals(0, reopened.unresolved(100002, STALE).size());
     }
 
     /** P1-75-27: depois do limite o ack comum é recusado, mas o gerente encerra com nota e o histórico fica. */

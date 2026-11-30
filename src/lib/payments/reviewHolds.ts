@@ -283,49 +283,57 @@ export function setReviewHold(hold: Omit<ReviewHold, 'created_at'> & { created_a
 }
 
 /**
- * Tira a trava do pagamento `key` (reviewHoldKey). Sem `key`: tira todas as travas da comanda (só para
- * limpeza e testes; as telas sempre dizem qual trava resolveram).
+ * `authorized`: a liberação passou pela autorização do gerente (PIN conferido). `examined`: a versão da evidência que o
+ * gerente efetivamente conferiu, capturada quando a conferência COMEÇOU (a recuperação pode atualizar a trava depois).
  */
-const clearedListeners = new Set<(h: ReviewHold, opts: ClearOptions) => void>();
-
-/** `authorized`: a liberação passou pela autorização do gerente (PIN conferido). Só ela pode acionar a resolução excepcional da Stone. */
 export interface ClearOptions {
   authorized?: boolean;
-}
-/** Quem precisa saber que uma trava foi liberada (ex.: a ponte da Stone encerra a pendência que ela segurava). */
-export function onReviewHoldCleared(fn: (h: ReviewHold, opts: ClearOptions) => void): void {
-  clearedListeners.add(fn);
+  examined?: { ledger_id: string; ledger_rev: string } | null;
 }
 
-export function clearReviewHold(orderId: string, key?: string, opts: ClearOptions = {}) {
+const clearGuards = new Set<(h: ReviewHold, opts: ClearOptions) => boolean>();
+/**
+ * Quem precisa aprovar antes de a trava sair (ex.: a ponte da Stone só deixa sair a trava de uma pendência que ela mesma
+ * encerrou, para a versão conferida). A trava só é removida se TODOS aprovarem; a aprovação vem ANTES da remoção.
+ */
+export function onBeforeReviewHoldCleared(fn: (h: ReviewHold, opts: ClearOptions) => boolean): void {
+  clearGuards.add(fn);
+}
+
+/**
+ * Tira a trava do pagamento `key` (reviewHoldKey). Sem `key`: tira todas as travas da comanda (só para limpeza e testes;
+ * as telas sempre dizem qual trava resolveram). Devolve false (e a trava fica) se uma guarda não aprova a saída.
+ */
+export function clearReviewHold(orderId: string, key?: string, opts: ClearOptions = {}): boolean {
   load();
   const removed: Array<[string, null]> = [];
   const cleared: ReviewHold[] = [];
   if (key !== undefined) {
     const h = memory.get(key);
-    if (h && h.order_id === orderId) {
-      memory.delete(key);
-      removed.push([key, null]);
-      cleared.push(h);
-    }
+    if (h && h.order_id === orderId) cleared.push(h);
   } else {
-    for (const [k, h] of memory) {
-      if (h.order_id === orderId) {
-        memory.delete(k);
-        removed.push([k, null]);
-        cleared.push(h);
+    for (const h of memory.values()) if (h.order_id === orderId) cleared.push(h);
+  }
+  // Nenhuma trava sai sem a aprovação das guardas (resolução nativa confirmada ANTES da remoção).
+  for (const h of cleared) {
+    for (const guard of clearGuards) {
+      let ok = false;
+      try {
+        ok = guard(h, opts);
+      } catch {
+        ok = false;
       }
+      if (!ok) return false;
+    }
+  }
+  for (const h of cleared) {
+    const k = [...memory.entries()].find(([, v]) => v === h)?.[0];
+    if (k !== undefined) {
+      memory.delete(k);
+      removed.push([k, null]);
     }
   }
   persist(removed);
   notify(orderId);
-  for (const h of cleared) {
-    for (const fn of clearedListeners) {
-      try {
-        fn(h, opts);
-      } catch {
-        // Quem escuta falhar nunca impede a liberação da trava.
-      }
-    }
-  }
+  return true;
 }

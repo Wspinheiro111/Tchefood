@@ -161,3 +161,21 @@ describe('retirada: ack da Stone recusado', () => {
     clearReviewHold(o.id);
   });
 });
+
+// P2-75-09: o checkout (sem teste de render) tem a mesma regra da retirada: com ack não confirmado, o bloco devolve
+// ANTES de qualquer noCharge. Guarda estrutural sobre o código da tela, até existir teste de render.
+describe('checkout: ack recusado nunca libera a reserva (guarda estrutural)', () => {
+  it('a recusa só chama noCharge depois do bloco que devolve MANUAL_REVIEW quando o ack não prossegue', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(new URL('../screens/CheckoutScreen.tsx', import.meta.url), 'utf8');
+    const guard = src.indexOf('if (!stoneAckProceeds(declinedAck.outcome)) {');
+    const release = src.indexOf('noCharge(`Maquininha recusou');
+    expect(guard).toBeGreaterThan(0);
+    expect(release).toBeGreaterThan(guard);
+    const block = src.slice(guard, release);
+    expect(block).toMatch(/setReviewHold\(/);
+    expect(block).toMatch(/settleClaim\(\);[\s\S]*return;/);
+    expect(block).toMatch(/STONE_RESULT_CHANGED/);
+    expect(block).not.toMatch(/noCharge\(/);
+  });
+});

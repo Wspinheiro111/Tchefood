@@ -24,7 +24,7 @@ import {
 } from './terminalGuard';
 import { UniversalEscPosBuilder } from '../../services/printer/escposBuilder';
 import { MercadoPagoPointDriver } from './mercadoPagoPointDriver';
-import { onReviewHoldCleared, reviewHoldsUnsaved, setReviewHold, type ReviewHold } from './reviewHolds';
+import { onBeforeReviewHoldCleared, reviewHoldsUnsaved, setReviewHold, type ReviewHold } from './reviewHolds';
 
 type ReviewHoldInput = Omit<ReviewHold, 'created_at'>;
 
@@ -413,32 +413,37 @@ export function ackStoneUnresolved(id: string, rev: string | number): boolean {
  * trava (PIN e conferência com a adquirente feitos pela tela que a libera), a ponte encerra a pendência por uma resolução
  * excepcional com nota, SEM apagar o histórico (P1-75-27). Sem isso a recuperação reapresentaria a trava depois de liberada.
  */
-export type StoneResolution = 'resolved' | 'absent' | 'refused';
+export type StoneResolution = 'resolved' | 'gone' | 'refused';
+export interface StoneExamined { ledger_id: string; ledger_rev: string }
 
-export function stoneResolutionOutcome(hold: { idempotency_key?: string | null; code?: string; order_id: string; evidence?: Record<string, string> | null }): StoneResolution {
+/** A versão do livro que a trava mostra agora (a conferência do gerente a captura quando COMEÇA e a carrega até o fim). */
+export function stoneExaminedOf(hold: { evidence?: Record<string, string> | null }): StoneExamined | null {
+  const id = hold.evidence?.ledger_id ?? '';
+  const rev = hold.evidence?.ledger_rev ?? '';
+  return id && rev ? { ledger_id: id, ledger_rev: rev } : null;
+}
+
+/**
+ * Regra única: nenhuma autorização encerra pendência cuja evidência mudou depois da conferência. A resolução vale só para
+ * a versão `examined` (a que o gerente conferiu, não a trava atualizada pela recuperação nem a versão atual do livro).
+ * Ponte ausente, livro ilegível, exceção ou recusa da ponte NUNCA são "pode sair": a trava fica (P0-75-34, P1-75-36).
+ * `gone`: o livro foi lido e a pendência já não existe (nada mais a proteger).
+ */
+export function stoneResolutionOutcome(hold: { idempotency_key?: string | null; code?: string; order_id: string }, examined: StoneExamined | null | undefined): StoneResolution {
   const key = hold.idempotency_key ?? '';
   const bridge = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
-  if (!key || !bridge?.resolve) return 'absent';
+  if (!key || !bridge?.resolve) return 'refused';
   const read = readStoneUnresolved();
   if (read.status !== 'ok') return 'refused';
   const item = read.items.find((i) => i.idempotency_key === key && stoneNeedsManager(i));
-  if (!item) return 'absent';
-  // A resolução vale só para a versão que o gerente examinou: o identificador e a versão ficam na evidência da trava
-  // (gravada quando a trava nasceu). Sem elas, ou com o livro em outra versão (retorno novo depois da conferência), a
-  // ponte não é chamada e a pendência volta a pedir conferência (P0-75-34).
-  const ledgerId = hold.evidence?.ledger_id ?? '';
-  const reviewedRev = hold.evidence?.ledger_rev ?? '';
-  if (!ledgerId || !reviewedRev || item.id !== ledgerId || String(item.rev ?? '') !== reviewedRev) return 'refused';
+  if (!item) return 'gone';
+  if (!examined || item.id !== examined.ledger_id || String(item.rev ?? '') !== examined.ledger_rev) return 'refused';
   try {
-    const ok = bridge.resolve(item.id, reviewedRev, `Gerente liberou a trava ${hold.code ?? ''} da comanda ${hold.order_id} depois de conferir com a adquirente`) === true;
+    const ok = bridge.resolve(item.id, examined.ledger_rev, `Gerente liberou a trava ${hold.code ?? ''} da comanda ${hold.order_id} depois de conferir com a adquirente`) === true;
     return ok ? 'resolved' : 'refused';
   } catch {
     return 'refused';
   }
-}
-
-export function resolveStoneDroppedConflict(hold: { idempotency_key?: string | null; code?: string; order_id: string; evidence?: Record<string, string> | null }): boolean {
-  return stoneResolutionOutcome(hold) === 'resolved';
 }
 
 /** Evidência que o livro não guardou por inteiro (retornos passaram do limite ou impressões saturadas): só o gerente encerra. */
@@ -446,18 +451,25 @@ function stoneNeedsManager(i: Partial<StoneUnresolvedItem>): boolean {
   return Number(i.conflicts_dropped ?? 0) > 0 || i.fingerprints_saturated === true || i.fingerprints_saturated === 'true';
 }
 
-onReviewHoldCleared((h, opts) => {
-  if (h.acquirer !== 'STONE') return;
-  if (!(Number(h.evidence?.conflitos_descartados ?? 0) > 0 || h.evidence?.impressoes_saturadas === 'true')) return;
-  // Só a liberação autorizada pelo gerente aciona a resolução excepcional; uma limpeza genérica não encerra a pendência
-  // nativa (ela volta a pedir conferência na recuperação).
-  if (!opts.authorized) return;
-  if (stoneResolutionOutcome(h) !== 'refused') return;
-  // A ponte recusou (livro mudou depois da conferência, ou resolução sem sucesso): a trava NÃO sai de vez. Volta com a
-  // evidência atual, para o gerente conferir a versão nova (P0-75-34, P2-75-09).
-  const read = readStoneUnresolved();
+onBeforeReviewHoldCleared((h, opts) => {
+  if (h.acquirer !== 'STONE') return true;
+  const flagged = Number(h.evidence?.conflitos_descartados ?? 0) > 0 || h.evidence?.impressoes_saturadas === 'true';
+  let read: StoneUnresolvedRead = { status: 'no_bridge', items: [] };
+  try {
+    read = readStoneUnresolved();
+  } catch {
+    // Sem janela/ponte (ambiente sem WebView): nada nativo a proteger, salvo se a própria trava já diz que há.
+  }
+  const pending = read.status === 'ok' && read.items.some((i) => i.idempotency_key === h.idempotency_key && stoneNeedsManager(i));
+  if (!flagged && !pending) return true;
+  // Liberação genérica (sem o gerente) não executa a resolução excepcional: a pendência nativa volta a pedir conferência.
+  if (!opts.authorized) return true;
+  const outcome = stoneResolutionOutcome(h, opts.examined);
+  if (outcome !== 'refused') return true;
+  // Recusada: a trava NÃO sai. Se o livro mudou, a evidência da trava passa a mostrar a versão nova para outra conferência.
   const current = read.status === 'ok' ? read.items.find((i) => i.idempotency_key === h.idempotency_key) : undefined;
-  setReviewHold({ ...h, evidence: { ...(h.evidence ?? {}), ...(current ? stoneEvidence(current) : {}) } });
+  if (current) setReviewHold({ ...h, evidence: { ...(h.evidence ?? {}), ...stoneEvidence(current) } });
+  return false;
 });
 
 /**

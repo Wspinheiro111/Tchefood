@@ -304,10 +304,11 @@ final class StoneLedger {
             }
             if (hit.fingerprints.size() >= MAX_FINGERPRINTS) {
                 // Saturado: este retorno pode ser retransmissão antiga ou retorno novo, o livro não sabe. Nunca afirma que é
-                // "outro retorno distinto" (não conta como descartado); fica marcado e só o gerente encerra (P2-75-32).
-                if (CONFLICT.equals(hit.state) && hit.fpSaturated) return new Receive(Match.CONFLICT, new Snapshot(hit, unsavedCache != null), true);
+                // "outro retorno distinto" (não conta como descartado), MAS uma evidência desconhecida invalida qualquer
+                // conferência anterior: a versão sobe e o retorno mais recente fica guardado (P2-75-32, P0-75-35).
                 hit.fpSaturated = true;
-                if (hit.conflicts.size() < MAX_CONFLICTS) hit.conflicts.add(new LinkedHashMap<>(params));
+                if (hit.conflicts.size() >= MAX_CONFLICTS) hit.conflicts.remove(1);
+                hit.conflicts.add(new LinkedHashMap<>(params));
                 hit.state = CONFLICT;
                 hit.rev++;
                 boolean sat = save(all);
