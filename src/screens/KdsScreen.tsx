@@ -10,9 +10,9 @@ import { FULFILLMENT_LABEL, formatPickupNumber } from '../lib/kiosk';
 type Filter = 'ALL' | 'GRILL' | 'KITCHEN' | 'BAR';
 const FILTERS: Array<{ key: Filter; label: string; icon: typeof Flame }> = [
   { key: 'ALL', label: 'Todos', icon: LayoutGrid },
-  { key: 'GRILL', label: '🔥 Parrilla', icon: Flame },
-  { key: 'KITCHEN', label: '🍳 Cozinha', icon: ChefHat },
-  { key: 'BAR', label: '🍺 Bar / Copa', icon: GlassWater },
+  { key: 'GRILL', label: 'Parrilla', icon: Flame },
+  { key: 'KITCHEN', label: 'Cozinha', icon: ChefHat },
+  { key: 'BAR', label: 'Bar / Copa', icon: GlassWater },
 ];
 
 const NEXT_LABEL: Partial<Record<ItemStatus, string>> = {
@@ -93,7 +93,7 @@ export function KdsScreen() {
   useEffect(() => {
     if (pendingCount > prev.current) {
       if (sound) playDispatchChime();
-      toast.alert(`🔔 ${pendingCount - prev.current} novo(s) item(ns) na produção`);
+      toast.alert(`${pendingCount - prev.current} novo(s) item(ns) na produção`);
     }
     prev.current = pendingCount;
   }, [pendingCount, sound]);
@@ -141,7 +141,7 @@ export function KdsScreen() {
     const r = advanceItems(ids);
     if (!r.ok) return toast.error(r.error);
     if (fromStatus === 'PREPARING' && sound) playDispatchChime();
-    if (fromStatus === 'PREPARING') toast.success(pickup ? '✅ Pronto! Quando o pedido todo ficar pronto, a senha é chamada no painel.' : '✅ Pronto! Garçom avisado no mapa de mesas.');
+    if (fromStatus === 'PREPARING') toast.success(pickup ? 'Pronto! Quando o pedido todo ficar pronto, a senha é chamada no painel.' : 'Pronto! Garçom avisado no mapa de mesas.');
   };
 
   const counts = useMemo(() => {
@@ -164,25 +164,25 @@ export function KdsScreen() {
     <div className="px-3 pb-10 pt-3">
       <div className="scroll-thin -mx-3 mb-3 flex gap-2 overflow-x-auto px-3">
         {FILTERS.map((f) => (
-          <button key={f.key} onClick={() => setFilter(f.key)} className={`flex min-h-touch-lg shrink-0 items-center gap-2 rounded-xl px-5 text-lg font-bold ${filter === f.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
-            {f.label} <span className="rounded-full bg-black/10 px-2 text-sm">{counts[f.key]}</span>
+          <button key={f.key} onClick={() => setFilter(f.key)} className={`flex min-h-[40px] touch:min-h-touch-lg shrink-0 items-center gap-2 rounded-xl px-3.5 text-[0.7rem] font-bold ${filter === f.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
+            {f.label} <span className="rounded bg-black/10 px-2 text-[0.65rem]">{counts[f.key]}</span>
           </button>
         ))}
         {canSoldOut && (
-          <button onClick={() => setSoldOutOpen(true)} className="ml-auto flex min-h-touch-lg shrink-0 items-center gap-2 rounded-xl bg-surface px-5 text-lg font-bold text-rose-600">
-            <Ban className="h-5 w-5" /> Esgotados <span className="rounded-full bg-black/10 px-2 text-sm">{soldOutCount}</span>
+          <button onClick={() => setSoldOutOpen(true)} className="ml-auto flex min-h-[40px] touch:min-h-touch-lg shrink-0 items-center gap-2 rounded-xl bg-surface px-3.5 text-[0.7rem] font-bold text-rose-600">
+            <Ban className="h-4 w-4" /> Esgotados <span className="rounded bg-black/10 px-2 text-[0.65rem]">{soldOutCount}</span>
           </button>
         )}
       </div>
       {soldOutOpen && <SoldOutSheet filter={filter} onClose={() => setSoldOutOpen(false)} />}
 
       {tickets.length === 0 && (
-        <div className="flex flex-col items-center py-20 text-slate-500">
-          <BellRing className="mb-2 h-12 w-12" /> Nenhum pedido em produção. Bom trabalho, tchê!
+        <div className="flex flex-col items-center py-14 text-slate-500">
+          <BellRing className="mb-2 h-8 w-8" /> Nenhum pedido em produção. Bom trabalho, tchê!
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-3 xl:grid-cols-6">
         {tickets.map((t) => {
           const waiting = t.items.filter((i) => i.status !== 'READY');
           const ref = waiting.length ? waiting.reduce((a, b) => (a.created_at < b.created_at ? a : b)).created_at : t.oldest;
@@ -192,34 +192,34 @@ export function KdsScreen() {
           const lowest: ItemStatus = t.items.some((i) => i.status === 'PENDING') ? 'PENDING' : t.items.some((i) => i.status === 'PREPARING') ? 'PREPARING' : 'READY';
           const lowestIds = t.items.filter((i) => i.status === lowest).map((i) => i.id);
           return (
-            <article key={t.key} className={`flex flex-col rounded-2xl border-4 p-3 ${sla.card}`}>
+            <article key={t.key} className={`flex flex-col rounded-2xl border-2 p-2 ${sla.card}`}>
               <header className="mb-2 flex items-start justify-between gap-2">
                 {t.pickup ? (
                   <div>
                     <div className="text-xs font-bold uppercase text-brasa">Senha</div>
-                    <div className="text-4xl font-black leading-none tabular-nums">{t.pickup.number}</div>
-                    <div className="text-sm text-slate-700">{[t.pickup.fulfillment, t.pickup.name].filter(Boolean).join(' · ')}</div>
+                    <div className="text-[1.26rem] font-black leading-none tabular-nums">{t.pickup.number}</div>
+                    <div className="text-[0.65rem] text-slate-700">{[t.pickup.fulfillment, t.pickup.name].filter(Boolean).join(' · ')}</div>
                   </div>
                 ) : (
                   <div>
-                    <div className="text-4xl font-black leading-none">{t.tableNumber}</div>
-                    <div className="text-sm text-slate-700">{t.tableLabel}</div>
+                    <div className="text-[1.26rem] font-black leading-none">{t.tableNumber}</div>
+                    <div className="text-[0.65rem] text-slate-700">{t.tableLabel}</div>
                   </div>
                 )}
                 <div className="text-right">
-                  <div className={`rounded-lg px-2 py-1 font-mono text-2xl font-black tabular-nums ${sla.timer}`}>
+                  <div className={`rounded-lg px-2 py-1 font-mono text-[0.85rem] font-black tabular-nums ${sla.timer}`}>
                     {minutes.toString().padStart(2, '0')}:{(seconds % 60).toString().padStart(2, '0')}
                   </div>
                   <div className="mt-1 text-xs font-bold uppercase">{sla.label}</div>
                 </div>
               </header>
-              <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+              <div className="mb-2 flex flex-wrap items-center gap-2 text-[0.65rem]">
                 {t.pickup ? (
                   <Badge className="bg-ouro text-slate-950">
                     {t.pickup.fromKiosk ? <MonitorSmartphone className="h-3 w-3" /> : <ShoppingBag className="h-3 w-3" />} {t.pickup.fromKiosk ? 'Totem' : `Caixa: ${t.waiterName}`} · pago
                   </Badge>
                 ) : t.fromQr ? (
-                  <Badge className="bg-sky-500 text-white"><Smartphone className="h-3 w-3" /> 📱 Pedido via QR Code</Badge>
+                  <Badge className="bg-sky-500 text-white"><Smartphone className="h-3 w-3" /> Pedido via QR Code</Badge>
                 ) : (
                   <span className="font-semibold">Garçom: {t.fromQr ? '-' : t.waiterName}</span>
                 )}
@@ -231,7 +231,7 @@ export function KdsScreen() {
                   return (
                     <li key={i.id} className={`rounded-xl bg-white/80 p-2 shadow-sm ${i.status === 'READY' ? 'opacity-60' : ''}`}>
                       <div className="flex items-start justify-between gap-2">
-                        <div className="text-xl font-black leading-tight">
+                        <div className="text-[0.75rem] font-black leading-tight">
                           <span className="text-brasa">{i.quantity}x</span> {p?.name}
                         </div>
                         <Badge className={i.status === 'PENDING' ? 'bg-slate-300' : i.status === 'PREPARING' ? 'bg-ouro text-slate-950' : 'bg-stone text-white'}>
@@ -239,13 +239,13 @@ export function KdsScreen() {
                         </Badge>
                       </div>
                       <div className="mt-1 flex flex-wrap gap-1">
-                        {i.meat_doneness && <span className="rounded-md bg-rose-600 px-2 py-0.5 text-base font-black uppercase text-white">{i.meat_doneness}</span>}
+                        {i.meat_doneness && <span className="rounded-md bg-rose-600 px-2 py-0.5 text-[0.7rem] font-black uppercase text-white">{i.meat_doneness}</span>}
                         {i.notes?.split(' · ').map((n) => (
-                          <span key={n} className={`rounded-md px-2 py-0.5 text-sm font-bold ${n.startsWith('+') ? 'bg-emerald-200 text-emerald-950' : n.startsWith('1/2') ? 'bg-amber-200 text-amber-950' : 'bg-yellow-300 text-slate-950'}`}>{n}</span>
+                          <span key={n} className={`rounded-md px-2 py-0.5 text-[0.65rem] font-bold ${n.startsWith('+') ? 'bg-emerald-200 text-emerald-950' : n.startsWith('1/2') ? 'bg-amber-200 text-amber-950' : 'bg-yellow-300 text-slate-950'}`}>{n}</span>
                         ))}
                       </div>
                       {NEXT_LABEL[i.status] && (
-                        <button onClick={() => bump([i.id], i.status, Boolean(t.pickup))} className={`mt-2 min-h-touch w-full rounded-lg text-base font-bold ${NEXT_STYLE[i.status]}`}>
+                        <button onClick={() => bump([i.id], i.status, Boolean(t.pickup))} className={`mt-2 min-h-[36px] touch:min-h-touch w-full rounded-lg text-[0.7rem] font-bold ${NEXT_STYLE[i.status]}`}>
                           {nextLabel(i.status, Boolean(t.pickup))}
                         </button>
                       )}
@@ -254,7 +254,7 @@ export function KdsScreen() {
                 })}
               </ul>
               {t.items.length > 1 && NEXT_LABEL[lowest] && (
-                <button onClick={() => bump(lowestIds, lowest, Boolean(t.pickup))} className={`min-h-touch-lg rounded-xl text-lg font-black ${NEXT_STYLE[lowest]}`}>
+                <button onClick={() => bump(lowestIds, lowest, Boolean(t.pickup))} className={`min-h-[40px] touch:min-h-touch-lg rounded-xl text-[0.7rem] font-black ${NEXT_STYLE[lowest]}`}>
                   {nextLabel(lowest, Boolean(t.pickup))} · pedido completo ({lowestIds.length})
                 </button>
               )}
@@ -278,7 +278,7 @@ function SoldOutSheet({ filter, onClose }: { filter: Filter; onClose: () => void
     .sort((a, b) => Number(a.available) - Number(b.available) || a.name.localeCompare(b.name, 'pt-BR'));
   return (
     <Sheet open onClose={onClose} title="Marcar esgotado">
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar produto" className="mb-3 min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 text-[1rem] text-slate-900 outline-none focus:border-ouro" />
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar produto" className="mb-3 min-h-[36px] touch:min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 text-[1rem] text-slate-900 outline-none focus:border-ouro" />
       <div className="divide-y divide-slate-200 rounded-xl bg-base">
         {list.map((p) => (
           <div key={p.id} className="flex items-center gap-3 p-3">
@@ -294,7 +294,7 @@ function SoldOutSheet({ filter, onClose }: { filter: Filter; onClose: () => void
             </Btn>
           </div>
         ))}
-        {list.length === 0 && <p className="p-4 text-center text-sm text-slate-500">Nenhum produto neste setor.</p>}
+        {list.length === 0 && <p className="p-4 text-center text-[0.65rem] text-slate-500">Nenhum produto neste setor.</p>}
       </div>
     </Sheet>
   );

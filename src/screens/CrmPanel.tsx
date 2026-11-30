@@ -73,7 +73,7 @@ export function CrmPanel() {
               {c.whatsapp_opt_in ? <Badge className="bg-emerald-50 text-emerald-700"><MessageCircle className="mr-1 inline h-3 w-3" />opt-in</Badge> : <Badge className="bg-slate-200">sem opt-in</Badge>}
               <div className="text-right">
                 <div className="font-black tabular-nums text-brasa">{formatBRL(balance)}</div>
-                <div className="text-[11px] text-slate-500">{formatBRL(available)} liberado</div>
+                <div className="text-[9px] text-slate-500">{formatBRL(available)} liberado</div>
               </div>
             </button>
             {open === c.id && (

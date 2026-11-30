@@ -472,17 +472,17 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
     if (clearReviewHold(hold.order_id, holdKey, { authorized, examined: examined.current })) {
       // Rodada 14: a reserva saiu, mas o valor desta cobrança da Stone continua retido no servidor até o gerente liberar
       // (com o extrato conferido). Reler o livro não prova que a Stone não cobrou.
-      if (released && before?.central && !riskFreed.current) toast.alert(`⚠️ ${STONE_VALUE_RETAINED}`);
+      if (released && before?.central && !riskFreed.current) toast.alert(`${STONE_VALUE_RETAINED}`);
       return onCleared();
     }
     const current = getReviewHoldByKey(holdKey);
     if (released && stoneRefusedByNewReturn() && current) {
       setReviewHold({ ...current, code: 'CLAIM_RELEASED', reason: STONE_RETURN_AFTER_RELEASE });
-      toast.alert(`⚠️ ${STONE_RETURN_AFTER_RELEASE}`);
+      toast.alert(`${STONE_RETURN_AFTER_RELEASE}`);
       // O servidor fica sabendo do retorno novo: o valor volta a ficar reservado para os outros aparelhos (ou, se o
       // saldo já foi usado, fica gravado que não está coberto e a tela avisa).
       void syncStoneCentral().then(({ uncovered }) => {
-        if (uncovered.some((h) => reviewHoldKey(h) === holdKey)) toast.alert(`⚠️ ${STONE_RETURN_NOT_COVERED}`);
+        if (uncovered.some((h) => reviewHoldKey(h) === holdKey)) toast.alert(`${STONE_RETURN_NOT_COVERED}`);
       });
       return;
     }

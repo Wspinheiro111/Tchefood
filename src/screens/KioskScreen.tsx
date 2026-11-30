@@ -188,7 +188,7 @@ export function KioskScreen() {
             <div className="text-sm text-neutral-500">{FULFILLMENT_LABEL[fulfillment]}</div>
           </div>
           {(step.name === 'menu' || step.name === 'cart' || step.name === 'pay') && (
-            <button onClick={reset} className="min-h-touch rounded-full border-2 border-neutral-300 px-5 font-bold text-neutral-600">
+            <button onClick={reset} className="min-h-touch rounded border-2 border-neutral-300 px-5 font-bold text-neutral-600">
               Cancelar
             </button>
           )}
@@ -209,7 +209,7 @@ export function KioskScreen() {
                     setFulfillment(f);
                     setStep({ name: 'menu' });
                   }}
-                  className="flex aspect-square flex-col items-center justify-center gap-4 rounded-[2rem] border-4 border-orange-200 bg-white text-3xl font-black shadow-lg active:scale-95 active:border-brasa"
+                  className="flex aspect-square flex-col items-center justify-center gap-4 rounded-lg border-4 border-orange-200 bg-white text-3xl font-black shadow-lg active:scale-95 active:border-brasa"
                 >
                   <span className="grid h-28 w-28 place-items-center rounded-full bg-orange-100 text-brasa">
                     {f === 'DINE_IN' ? <UtensilsCrossed className="h-16 w-16" /> : <ShoppingBag className="h-16 w-16" />}
@@ -247,7 +247,7 @@ export function KioskScreen() {
                       disabled={!p.available}
                       className="flex flex-col overflow-hidden rounded-3xl border-2 border-orange-100 bg-white text-left shadow-sm active:scale-[0.98] active:border-brasa disabled:opacity-40"
                     >
-                      <span className="grid h-28 place-items-center bg-gradient-to-br from-orange-100 to-amber-200 text-brasa">
+                      <span className="grid h-28 place-items-center bg-amber-100 text-brasa">
                         <CategoryIcon name={cat?.icon_name ?? null} className="h-14 w-14" />
                       </span>
                       <span className="flex flex-1 flex-col gap-1 p-4">
@@ -256,7 +256,7 @@ export function KioskScreen() {
                         <span className="mt-auto flex items-center justify-between pt-2">
                           <span className="text-2xl font-black tabular-nums text-brasa">{formatBRL(priceOf(p))}</span>
                           {!p.available ? (
-                            <span className="rounded-full bg-neutral-200 px-3 py-1 text-xs font-bold">Esgotado</span>
+                            <span className="rounded bg-neutral-200 px-3 py-1 text-xs font-bold">Esgotado</span>
                           ) : (
                             <span className="grid h-11 w-11 place-items-center rounded-full bg-brasa text-white"><Plus className="h-6 w-6" /></span>
                           )}
@@ -303,7 +303,7 @@ export function KioskScreen() {
                 <div className="text-neutral-500">Total</div>
                 <div className="text-4xl font-black tabular-nums">{formatBRL(cart.total)}</div>
               </div>
-              <button disabled={cart.count === 0} onClick={() => setStep({ name: 'pay' })} className="flex min-h-[72px] items-center gap-2 rounded-full bg-brasa px-10 text-2xl font-black text-white shadow-lg disabled:opacity-40">
+              <button disabled={cart.count === 0} onClick={() => setStep({ name: 'pay' })} className="flex min-h-[72px] items-center gap-2 rounded bg-brasa px-10 text-2xl font-black text-white shadow-lg disabled:opacity-40">
                 Ir para o pagamento <ChevronRight className="h-7 w-7" />
               </button>
             </div>
@@ -324,14 +324,14 @@ export function KioskScreen() {
             </div>
             <div className="grid grid-cols-3 gap-4">
               {PAY_OPTIONS.map((m) => (
-                <button key={m.key} onClick={() => void pay(m.key)} className="flex aspect-[4/5] flex-col items-center justify-center gap-3 rounded-[2rem] border-4 border-orange-200 bg-white p-3 text-center shadow-md active:scale-95 active:border-brasa">
+                <button key={m.key} onClick={() => void pay(m.key)} className="flex aspect-[4/5] flex-col items-center justify-center gap-3 rounded-lg border-4 border-orange-200 bg-white p-3 text-center shadow-md active:scale-95 active:border-brasa">
                   <m.icon className="h-16 w-16 text-brasa" />
                   <span className="text-3xl font-black">{m.label}</span>
                   <span className="text-sm text-neutral-500">{m.hint}</span>
                 </button>
               ))}
             </div>
-            <button onClick={payAtCounter} className="flex min-h-[80px] items-center justify-center gap-3 rounded-[2rem] border-4 border-dashed border-neutral-300 bg-white/60 text-2xl font-black text-neutral-700 active:scale-[0.98]">
+            <button onClick={payAtCounter} className="flex min-h-[80px] items-center justify-center gap-3 rounded-lg border-4 border-dashed border-neutral-300 bg-white/60 text-2xl font-black text-neutral-700 active:scale-[0.98]">
               <Banknote className="h-9 w-9" /> Pagar no caixa (dinheiro)
             </button>
             <p className="text-center text-sm text-neutral-500">Pagando no caixa, o pedido só vai para a cozinha depois do pagamento.</p>
@@ -367,7 +367,7 @@ export function KioskScreen() {
               <div className="text-lg font-bold uppercase text-neutral-500">Sua senha</div>
               <div className="text-8xl font-black tabular-nums">{formatPickupNumber(order.pickup_number)}</div>
             </div>
-            <button onClick={reset} className="min-h-[64px] rounded-full bg-neutral-900 px-10 text-xl font-black text-white">Entendi</button>
+            <button onClick={reset} className="min-h-[64px] rounded bg-neutral-900 px-10 text-xl font-black text-white">Entendi</button>
           </div>
         )}
 
@@ -375,7 +375,7 @@ export function KioskScreen() {
 
         {showCartBar && (
           <div className="absolute inset-x-0 bottom-0 p-4">
-            <button onClick={() => setStep({ name: 'cart' })} className="mx-auto flex min-h-[80px] w-full max-w-3xl items-center justify-between rounded-full bg-neutral-900 px-8 text-white shadow-2xl">
+            <button onClick={() => setStep({ name: 'cart' })} className="mx-auto flex min-h-[80px] w-full max-w-3xl items-center justify-between rounded bg-neutral-900 px-8 text-white shadow-2xl">
               <span className="flex items-center gap-3 text-xl font-bold">
                 <span className="grid h-11 w-11 place-items-center rounded-full bg-brasa text-lg font-black">{cart.count}</span> Ver meu pedido
               </span>
@@ -387,7 +387,7 @@ export function KioskScreen() {
 
       {idleWarning && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-6">
-          <div className="max-w-md rounded-[2rem] bg-white p-8 text-center">
+          <div className="max-w-md rounded-lg bg-white p-8 text-center">
             <h2 className="mb-2 text-3xl font-black">Ainda está aí?</h2>
             <p className="mb-6 text-lg text-neutral-600">Toque na tela para continuar seu pedido.</p>
             <button onClick={() => setIdleWarning(false)} className="min-h-[64px] w-full rounded-full bg-brasa text-xl font-black text-white">Continuar</button>
@@ -421,17 +421,17 @@ function Welcome({ name, onStart, onLogo }: { name: string; onStart: () => void;
   }, []);
   const featured = highlights.length ? highlights[i % highlights.length] : undefined;
   return (
-    <div className="relative flex h-full flex-col items-center justify-between overflow-hidden bg-gradient-to-b from-brasa to-[#7f1d1d] p-8 text-white" onClick={onStart}>
+    <div className="relative flex h-full flex-col items-center justify-between overflow-hidden bg-brasa p-8 text-white" onClick={onStart}>
       <div className="pointer-events-none absolute -right-24 -top-24 h-96 w-96 rounded-full bg-ouro/30 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-32 -left-24 h-96 w-96 rounded-full bg-orange-400/30 blur-3xl" />
-      <button aria-label="Logo" onClick={(e) => { e.stopPropagation(); onLogo(); }} className="relative mt-6 rounded-[2rem] bg-white px-8 py-4 shadow-xl">
+      <button aria-label="Logo" onClick={(e) => { e.stopPropagation(); onLogo(); }} className="relative mt-6 rounded-lg bg-white px-8 py-4 shadow-xl">
         <BrandLogo effect className="h-24 w-auto sm:h-28" />
       </button>
       <div className="relative text-center">
         <div className="text-2xl font-bold uppercase tracking-[0.3em] text-orange-200">Bem-vindo ao</div>
         <div className="text-6xl font-black leading-tight sm:text-7xl">{name}</div>
         {featured && (
-          <div key={featured.id} className="mx-auto mt-10 max-w-md rounded-[2rem] bg-white/10 px-8 py-6 backdrop-blur">
+          <div key={featured.id} className="mx-auto mt-10 max-w-md rounded-lg bg-white/15 px-8 py-6">
             <div className="text-sm font-bold uppercase tracking-widest text-orange-200">Peça hoje</div>
             <div className="text-3xl font-black">{featured.name}</div>
             <div className="text-4xl font-black tabular-nums text-ouro">{formatBRL(priceOf(featured))}</div>
@@ -440,7 +440,7 @@ function Welcome({ name, onStart, onLogo }: { name: string; onStart: () => void;
       </div>
       <div className="relative mb-6 flex animate-pulse flex-col items-center gap-3">
         <Hand className="h-16 w-16" />
-        <div className="rounded-full bg-white px-12 py-6 text-3xl font-black text-brasa shadow-2xl">Toque para pedir</div>
+        <div className="rounded bg-white px-12 py-6 text-3xl font-black text-brasa shadow-2xl">Toque para pedir</div>
       </div>
     </div>
   );
@@ -452,9 +452,9 @@ function DoneScreen({ order, paid, onFinish }: { order: Order; paid: boolean; on
       <BrandLogo className="h-16 w-auto" />
       <CheckCircle2 className={`h-20 w-20 ${paid ? 'text-emerald-600' : 'text-amber-500'}`} />
       <h1 className="text-4xl font-black">{paid ? 'Pedido confirmado!' : 'Pedido anotado!'}</h1>
-      <div className="rounded-[2.5rem] border-4 border-neutral-900 bg-white px-14 py-8 shadow-xl">
+      <div className="rounded-lg border-4 border-neutral-900 bg-white px-14 py-8 shadow-xl">
         <div className="text-xl font-bold uppercase tracking-widest text-neutral-500">Sua senha</div>
-        <div className="text-[9rem] font-black leading-none tabular-nums">{formatPickupNumber(order.pickup_number)}</div>
+        <div className="text-[7.2rem] font-black leading-none tabular-nums">{formatPickupNumber(order.pickup_number)}</div>
         {order.pickup_name && <div className="text-2xl font-bold">{order.pickup_name}</div>}
       </div>
       <p className="max-w-xl text-2xl text-neutral-600">
@@ -462,7 +462,7 @@ function DoneScreen({ order, paid, onFinish }: { order: Order; paid: boolean; on
           ? 'Pegue o comprovante. Acompanhe a senha no painel: quando aparecer em PRONTO, é só retirar no balcão.'
           : `Leve a senha ao caixa e pague ${formatBRL(order.remaining_balance)}. Depois do pagamento o pedido vai para a cozinha.`}
       </p>
-      <button onClick={onFinish} className="min-h-[72px] rounded-full bg-neutral-900 px-12 text-2xl font-black text-white">Concluir</button>
+      <button onClick={onFinish} className="min-h-[72px] rounded bg-neutral-900 px-12 text-2xl font-black text-white">Concluir</button>
     </div>
   );
 }

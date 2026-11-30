@@ -127,7 +127,7 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
         // Liberada pelo gerente: não registra; a trava passa a pedir o estorno.
         const next = setReviewHold({ ...current, reason: CLAIM_RELEASED_DURING_CHARGE, code: 'CLAIM_RELEASED' });
         onHoldChanged?.(next);
-        toast.alert(`⚠️ ${CLAIM_RELEASED_DURING_CHARGE}`);
+        toast.alert(`${CLAIM_RELEASED_DURING_CHARGE}`);
         onClose();
       };
       if (current.code === 'ACQUIRER_MISMATCH') {
@@ -189,8 +189,8 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
     }
     if (freshClaim) freshClaim.settle();
     else if (registerKey) finishReclaim(hold.idempotency_key, registerKey);
-    toast.success(`✅ ${formatBRL(res.data.payment.amount)} registrado pelo comprovante · NSU ${res.data.payment.nsu}`);
-    toast.alert('🔔 Registrado em audit_logs e alerta enviado ao WhatsApp do proprietário.');
+    toast.success(`${formatBRL(res.data.payment.amount)} registrado pelo comprovante · NSU ${res.data.payment.nsu}`);
+    toast.alert('Registrado em audit_logs e alerta enviado ao WhatsApp do proprietário.');
     if (res.data.reviewHoldKept) toast.alert(`Pagamento registrado, mas a trava continua: ${stoneRefusalMessage()}`);
     // Pendência nativa da Stone: a trava só sai com o pagamento gravado no aparelho; se não saiu, a tela avisa.
     void res.data.reviewHoldSettled?.then((outcome) => {
