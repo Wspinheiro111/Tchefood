@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Banknote, CheckCircle2, CreditCard, Divide, ListChecks, QrCode as QrIcon, Radio, Smartphone, Wallet } from 'lucide-react';
-import { NFCE_ALREADY_ISSUED, useTcheStore } from '../store/useTcheStore';
+import { awaitPersisted, NFCE_ALREADY_ISSUED, useTcheStore } from '../store/useTcheStore';
 import type { ActionResult, OperationMode, Payment } from '../types';
 import { computeEqualShare, computeItemsShare, formatBRL, round2, toCents } from '../lib/money';
-import { createDriver, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
+import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, stoneAckProceeds, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
 import { cardReceiptLines, conferenceLines } from '../lib/receipts';
 import { uuid } from '../lib/ids';
 import { getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
@@ -19,7 +19,7 @@ import { declineMessage, pointCodeText } from '../lib/payments/pointTexts';
 import { forgetPointChargeHere, isPointChargeHere, rememberPointChargeHere } from '../lib/payments/pointChargesHere';
 import { requirePaymentClaim, type ClaimAcquirer, type ClaimMethod } from '../lib/payments/paymentClaim';
 import { startPaymentClaim, type ClaimHandle } from '../lib/payments/claimFlow';
-import { HOLD_BLOCKS_ALL, holdBlocksCash, HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StuckClaimsPanel } from '../components/StuckClaims';
+import { HOLD_BLOCKS_ALL, holdBlocksCash, HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StoneRetainedPanel, StuckClaimsPanel } from '../components/StuckClaims';
 import type { CloudPaymentClaim } from '../lib/sync/cloudPull';
 import { PointReviewSheet, type PointReviewTarget } from '../components/PointReviewSheet';
 import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
@@ -272,7 +272,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
     if (reviewHold) return toast.error('Há uma cobrança sem confirmação. Confira o extrato da maquininha antes de cobrar de novo.');
     if (opMode === 'TEF_POS_WIRELESS' && (!terminal || !terminal.online)) return toast.error('Selecione uma maquininha online.');
     const driver = createDriver({ terminal: opMode === 'TEF_POS_WIRELESS' ? terminal : null, chassis: opMode === 'TEF_POS_WIRELESS' ? (terminal?.acquirer === 'PAGBANK' ? 'PAGBANK' : 'STONE') : chassis, mode: opMode });
-    const req: ChargeRequest = { request_id: uuid(), idempotency_key, amount, method, table_label: table.label, order_id: orderId, description };
+    const req: ChargeRequest = { request_id: uuid(), idempotency_key, amount, method, table_label: table.label, order_id: orderId, description, item_ids: itemIds };
     const lock = s.beginTerminalCharge(orderId, req.request_id, amount);
     if (!lock.ok) return toast.error(lock.error);
     setBusy(true);
@@ -292,8 +292,9 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         void (setReviewHold({
           order_id: orderId, amount, reason: result.reason, code: result.failure_code, method,
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
-          idempotency_key, item_ids: itemIds,
+          idempotency_key, item_ids: itemIds, ...(result.evidence ? { evidence: result.evidence } : {}),
         }));
+        acknowledgeStoneCharge(req.request_id, { afterHold: true }); // a trava de conferência já foi gravada
         // Resultado incerto: a reserva fica (a trava de conferência resolve).
         settleClaim();
         toast.alert(`⚠️ ${result.reason}`);
@@ -308,6 +309,18 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
             charge_request_id: req.request_id,
           });
         }
+        const declinedAck = await acknowledgeStoneChargeChecked(req.request_id, awaitPersisted); // a recusa já está gravada no aparelho
+        if (!stoneAckProceeds(declinedAck.outcome)) {
+          // A Stone mandou outro retorno depois da recusa: a recusa não vale sozinha. A reserva NÃO sai; confere (P0-75-31).
+          void (setReviewHold({
+            order_id: orderId, amount, reason: STONE_RESULT_CHANGED_MESSAGE, code: STONE_RESULT_CHANGED, method,
+            acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
+            idempotency_key, item_ids: itemIds, evidence: { ...(declinedAck.evidence ?? {}) },
+          }));
+          settleClaim();
+          toast.alert(`⚠️ ${STONE_RESULT_CHANGED_MESSAGE}`);
+          return;
+        }
         // Nada cobrado: a reserva sai.
         noCharge(`Maquininha recusou: ${result.reason}`);
         toast.error(`❌ ${declineMessage(result.reason).text}`);
@@ -320,8 +333,9 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         void (setReviewHold({
           order_id: orderId, amount, reason: check.reason, code: check.code, method,
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
-          idempotency_key, item_ids: itemIds,
+          idempotency_key, item_ids: itemIds, ...(result.evidence ? { evidence: result.evidence } : {}),
         }));
+        acknowledgeStoneCharge(req.request_id, { afterHold: true });
         settleClaim();
         toast.alert(`⚠️ ${check.reason}`);
         return;
@@ -337,9 +351,21 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         void (setReviewHold({
           order_id: orderId, amount, reason: `Aprovado na maquininha, mas não registrado: ${r.error}`, code: 'REGISTER_FAILED', method,
           acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
-          idempotency_key, item_ids: itemIds,
+          idempotency_key, item_ids: itemIds, ...(result.evidence ? { evidence: result.evidence } : {}),
         }));
+        acknowledgeStoneCharge(req.request_id, { afterHold: true }); // a trava de conferência já foi gravada
         toast.alert(`⚠️ Aprovado na maquininha, mas não registrado: ${r.error}`);
+        return;
+      }
+      const approvedAck = await acknowledgeStoneChargeChecked(req.request_id, awaitPersisted); // o pagamento já está gravado no aparelho (senão a recuperação confere e confirma)
+      if (!stoneAckProceeds(approvedAck.outcome)) {
+        // Retorno conflitante depois da aprovação: trava a conta para conferência (P0-75-31).
+        void (setReviewHold({
+          order_id: orderId, amount, reason: STONE_RESULT_CHANGED_MESSAGE, code: STONE_RESULT_CHANGED, method,
+          acquirer: holdAcquirer(result.acquirer), terminal_id: result.terminal_id, terminal_serial: result.terminal_serial,
+          idempotency_key, item_ids: itemIds, evidence: { ...(result.evidence ?? {}), ...(approvedAck.evidence ?? {}) },
+        }));
+        toast.alert(`⚠️ ${STONE_RESULT_CHANGED_MESSAGE}`);
         return;
       }
       afterApproved(r.data.payment, r.data.closed, result.masked_pan, driver);
@@ -443,6 +469,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
       {needsClaim && cloudReservation?.claims && (
         <StuckClaimsPanel claims={cloudReservation.claims} excludeKeys={[reviewHold?.idempotency_key]} label={table.label} onReleased={() => setReadTick((t) => t + 1)} />
       )}
+      <StoneRetainedPanel orderId={orderId} label={table.label} onReleased={() => setReadTick((t) => t + 1)} />
       {needsClaim && reservationRead === 'failed' && (
         <div role="alert" className="mb-3 rounded-2xl border-2 border-brasa bg-brasa/10 p-4 text-sm">
           <div className="mb-1 font-black text-brasa">Sem leitura da nuvem</div>

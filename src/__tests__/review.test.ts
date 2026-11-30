@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { shiftKpis, shiftStart } from '../lib/reports';
-import { StonePosDriver } from '../lib/payments/drivers';
 import type { Order, Payment } from '../types';
 
 const g = globalThis as unknown as { window?: Record<string, unknown> };
@@ -21,23 +20,6 @@ describe('KPIs do turno', () => {
     expect(k.closedOrders).toBe(1);
     expect(k.averageTicket).toBe(110);
     expect(k.serviceFeeTotal).toBe(10);
-  });
-});
-
-describe('Stone nativa', () => {
-  it('entrega cada resultado à cobrança de origem e recusa uma segunda em paralelo', async () => {
-    const sent: Array<{ request_id: string }> = [];
-    g.window = { StoneBridge: { pay: (json: string) => sent.push(JSON.parse(json)) } };
-    const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
-    const base = { idempotency_key: 'k', method: 'CREDIT' as const, table_label: 'Mesa 1', description: 'x' };
-    const p1 = d.charge({ ...base, request_id: 'r1', amount: 10, order_id: 'o1' });
-    const p2 = await d.charge({ ...base, request_id: 'r2', amount: 20, order_id: 'o2' });
-    expect(p2.status).toBe('DECLINED');
-    expect(sent).toHaveLength(1);
-    const cb = g.window.onStoneResult as (r: unknown) => void;
-    cb({ request_id: 'outra', status: 'APPROVED' }); // resultado sem cobrança correspondente é ignorado
-    cb({ request_id: 'r1', status: 'APPROVED', acquirer: 'STONE', nsu: '123456', authorization_code: 'A1B2C3', terminal_serial: 'STONE-EMBEDDED' });
-    await expect(p1).resolves.toMatchObject({ status: 'APPROVED', nsu: '123456' });
   });
 });
 

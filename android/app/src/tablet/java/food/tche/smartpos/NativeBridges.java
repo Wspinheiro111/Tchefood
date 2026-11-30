@@ -1,6 +1,7 @@
 package food.tche.smartpos;
 
 import android.content.Context;
+import android.content.Intent;
 import android.webkit.WebView;
 
 /**
@@ -14,5 +15,9 @@ final class NativeBridges {
 
     static void install(Context context, WebView webView) {
         webView.addJavascriptInterface(new ExternalPrinterBridge(new SmartPosJsBridge()), "SmartPosNative");
+    }
+
+    /** Sem DeepLink de retorno neste APK. */
+    static void onNewIntent(Intent intent) {
     }
 }
