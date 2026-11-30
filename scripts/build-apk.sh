@@ -2,8 +2,10 @@
 # Gera o APK do app Android do Tchê Food sem depender do GitHub Actions.
 # Serve no Google Cloud Shell (grátis), em Linux, no Mac e no WSL do Windows.
 #
-#   bash scripts/build-apk.sh              # os dois APKs: pagbank e tablet
+#   bash scripts/build-apk.sh              # os dois APKs de sempre: pagbank e tablet
+#                                          # (a Stone só sai pedindo: bash scripts/build-apk.sh stone)
 #   bash scripts/build-apk.sh pagbank      # só a Moderninha Smart
+#   bash scripts/build-apk.sh stone        # só a maquininha Android da Stone
 #   bash scripts/build-apk.sh tablet       # só celular/tablet
 #   TCHEFOOD_APP_URL=https://app.exemplo.com.br bash scripts/build-apk.sh
 #
@@ -100,8 +102,8 @@ falha() {
 variante="${1:-all}"
 case "$variante" in
   -h|--help) uso; exit 0 ;;
-  pagbank|tablet|all) ;;
-  *) uso >&2; falha "variante desconhecida: $variante (use pagbank, tablet ou all)" ;;
+  pagbank|stone|tablet|all) ;;
+  *) uso >&2; falha "variante desconhecida: $variante (use pagbank, stone, tablet ou all)" ;;
 esac
 
 if [ -n "$senha_no_ambiente" ]; then
@@ -379,7 +381,7 @@ sub ler {
   for my $l (@linhas) {
     $n++;
     next if $l =~ /\A#[^\r]*\z/;
-    my ($v, $c, $nm, $s) = $l =~ /\A(pagbank|tablet)\t([1-9][0-9]{0,9})\t([0-9A-Za-z._+-]{1,64})\t([0-9a-f]{64})\t[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\z/
+    my ($v, $c, $nm, $s) = $l =~ /\A(pagbank|stone|tablet)\t([1-9][0-9]{0,9})\t([0-9A-Za-z._+-]{1,64})\t([0-9a-f]{64})\t[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\z/
       or sair(4, "o registro de releases está fora do formato ($arq): linha $n (linha em branco, fim de linha do Windows ou campo errado).");
     $c <= 2100000000 or sair(4, "o registro de releases está fora do formato ($arq): linha $n, versionCode fora da faixa.");
     $c >= $max or sair(4, "o registro de releases está fora do formato ($arq): linha $n, versionCode $c menor que o de uma linha anterior ($max).");
@@ -428,7 +430,7 @@ my $acrescimo = "";
 my @feito;
 my $proximo = ($max > $piso ? $max : $piso) + 1;
 while (my ($v, $c, $nm, $s) = splice(@novo, 0, 4)) {
-  $v =~ /\A(pagbank|tablet)\z/ && $c =~ /\A[1-9][0-9]{0,9}\z/ && $c <= 2100000000 && $nm =~ /\A[0-9A-Za-z._+-]{1,64}\z/ && $s =~ /\A[0-9a-f]{64}\z/
+  $v =~ /\A(pagbank|stone|tablet)\z/ && $c =~ /\A[1-9][0-9]{0,9}\z/ && $c <= 2100000000 && $nm =~ /\A[0-9A-Za-z._+-]{1,64}\z/ && $s =~ /\A[0-9a-f]{64}\z/
     or sair(5, "os dados do APK da variante $v não servem para o registro de releases.");
   $c >= $max or sair(3, "o release $c da variante $v é mais antigo que o último publicado com esta chave ($max): o Android recusaria a atualização. Gere a partir da main atualizada, ou com TCHEFOOD_VERSION_CODE=$proximo ou maior.");
   exists $nome{$c} && $nome{$c} ne $nm
@@ -676,6 +678,7 @@ fi
 Tipo="Debug"; [ "$tipo" = "release" ] && Tipo="Release"
 case "$variante" in
   pagbank) variantes=(pagbank) ;;
+  stone) variantes=(stone) ;;
   tablet) variantes=(tablet) ;;
   all) variantes=(pagbank tablet) ;;
 esac
@@ -689,6 +692,7 @@ sufixo=""; [ "$tipo" = "debug" ] && sufixo="-debug"
 pacote_esperado() {
   case "$1" in
     pagbank) echo "food.tche.smartpos" ;;
+    stone) echo "food.tche.smartpos.stone" ;;
     tablet) echo "food.tche.smartpos.tablet" ;;
   esac
 }

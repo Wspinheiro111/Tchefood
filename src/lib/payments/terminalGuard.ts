@@ -35,6 +35,133 @@ export interface PlugPagRawResult {
   terminalSerialNumber?: string | null;
 }
 
+/**
+ * Retorno cru do DeepLink de pagamento da Stone (payment-app://pay), como a ponte Android o repassa:
+ * os parâmetros da URL de retorno, sem interpretação, mais três campos que SÓ a ponte preenche
+ * (request_id, order_matched, terminal_serial). Doc: sdkandroid.stone.com.br (Pagamento — DeepLink).
+ * O retorno traz atk/itk (chaves da transação), authorization_code, brand, amount (centavos), type, order_id e
+ * code ("0" = sucesso). Não traz serial da maquininha nem um campo chamado NSU.
+ */
+export interface StoneDeepLinkRaw {
+  /** Cobrança dona do resultado, conforme o livro da ponte (order_id devolvido pela Stone). */
+  request_id?: string | null;
+  /** "true" só nas falhas geradas pela própria ponte (TF_*); a ponte nunca deixa a URL de retorno preencher isto. */
+  bridge_local?: string | null;
+  /** "true" só quando a ponte casou o order_id do retorno com uma cobrança aberta por ela. */
+  order_matched?: string | null;
+  /** Versão do resultado no livro da ponte (só o ack dessa versão tira o resultado da lista). */
+  rev?: number | string | null;
+  code?: string | null;
+  success?: string | null;
+  reason?: string | null;
+  response_code?: string | null;
+  message?: string | null;
+  atk?: string | null;
+  itk?: string | null;
+  nsu?: string | null;
+  authorization_code?: string | null;
+  brand?: string | null;
+  installment_count?: string | null;
+  pan?: string | null;
+  /** Modalidade devolvida pela Stone (credit | debit | pix). */
+  type?: string | null;
+  entry_mode?: string | null;
+  /** Valor em centavos, como a Stone devolve no retorno. */
+  amount?: string | number | null;
+  authorization_date_time?: string | null;
+  /** Serial lido do aparelho pela ponte Android (pode faltar). */
+  terminal_serial?: string | null;
+}
+
+/**
+ * Política de prova da Stone embarcada. A doc do DeepLink não diz que o ATK é o NSU do comprovante:
+ * enquanto o Will não conferir isso num comprovante real, só um campo `nsu` explícito vale como NSU
+ * e toda aprovação sem ele vai para revisão manual. Depois da conferência, troque para true.
+ */
+export const STONE_PROOF_POLICY = { atkAsNsu: false } as const;
+
+export interface StoneVerdict {
+  status: GuardStatus;
+  code: string;
+  message: string | null;
+  nsu: string | null;
+  authorization_code: string | null;
+  terminal_serial: string | null;
+}
+
+/** Não autorizada pelo emissor (exemplo da doc: success=false, reason=1016, response_code=-6, code=-6). */
+const STONE_NOT_AUTHORIZED = new Set(['-6']);
+/** Falhas locais da ponte Android: o app de pagamento da Stone nem chegou a abrir, nada foi cobrado. */
+const STONE_NOT_STARTED = new Set(['TF_APP_NOT_FOUND', 'TF_INVALID_REQUEST', 'TF_BUSY', 'TF_STORAGE', 'TF_UNTRUSTED_APP']);
+/** Falhas locais em que o app da Stone pode ter sido aberto (ou a cobrança já existe): nunca recusa, nunca repete. */
+const STONE_MAYBE_CHARGED = new Set(['TF_REPEATED_REQUEST', 'TF_OPEN_FAILED']);
+
+export interface StoneExpected {
+  request_id: string;
+  amount_cents: number;
+  method: 'credit' | 'debit' | 'pix';
+  registered_serial?: string | null;
+}
+
+export function classifyStoneDeepLink(
+  raw: StoneDeepLinkRaw,
+  expected: StoneExpected,
+  policy: { atkAsNsu: boolean } = STONE_PROOF_POLICY,
+): StoneVerdict {
+  const code = clean(raw.code);
+  const message = clean(raw.message) || null;
+  const base = { nsu: null, authorization_code: null, terminal_serial: null };
+  const review = (c: string): StoneVerdict => ({ status: 'MANUAL_REVIEW', code: c, message, ...base });
+  if (clean(raw.request_id) !== expected.request_id) return review('STONE_RESULT_FOR_OTHER_CHARGE');
+  // Falhas locais: só valem as geradas pela própria ponte (bridge_local), nunca um code TF_* vindo no retorno da Stone.
+  if (clean(raw.bridge_local) === 'true') {
+    if (STONE_MAYBE_CHARGED.has(code)) return review(code);
+    if (STONE_NOT_STARTED.has(code)) return { status: 'DECLINED', code, message, ...base };
+    return review(code || 'STONE_UNKNOWN_RESULT');
+  }
+  // Resultado da Stone: só vale se a ponte o casou, pelo order_id, com esta cobrança.
+  if (clean(raw.order_matched) !== 'true') return review('STONE_UNMATCHED_RESULT');
+  if (code.startsWith('TF_')) return review('STONE_FORGED_LOCAL_CODE');
+  const success = clean(raw.success).toLowerCase();
+  const failed = success === 'false';
+  const approvalEvidence = [raw.atk, raw.itk, raw.nsu, raw.authorization_code].some((v) => clean(v) !== '');
+  if (code !== '0' || failed) {
+    // Só a recusa explícita e coerente do autorizador é recusa: code -6, success=false e nenhuma prova de aprovação.
+    // reason=1016 sozinho (sem code/success) ou recusa com ATK/autorização é contraditório: revisão manual.
+    const responseOk = clean(raw.response_code) === '' || clean(raw.response_code) === '-6';
+    if (STONE_NOT_AUTHORIZED.has(code) && failed && !approvalEvidence && responseOk) {
+      return { status: 'DECLINED', code: clean(raw.reason) || code, message, ...base };
+    }
+    if (STONE_NOT_AUTHORIZED.has(code) || clean(raw.reason) === '1016' || code === '0') return review('STONE_CONTRADICTORY_RESULT');
+    return review(code ? `STONE_${code}` : 'STONE_UNKNOWN_RESULT');
+  }
+  // code 0: qualquer sinal de falha junto é contradição.
+  const responseCode = clean(raw.response_code);
+  if (failed || (success !== '' && success !== 'true') || (clean(raw.reason) !== '' && clean(raw.reason) !== '0') || (responseCode !== '' && responseCode !== '0' && responseCode !== '00')) {
+    return review('STONE_CONTRADICTORY_RESULT');
+  }
+  const paid = parseCents(raw.amount);
+  const nsu = clean(raw.nsu) || (policy.atkAsNsu ? clean(raw.atk) : '');
+  const returnedSerial = clean(raw.terminal_serial);
+  const registeredSerial = clean(expected.registered_serial);
+  if (returnedSerial && registeredSerial && returnedSerial !== registeredSerial) return review('STONE_SERIAL_MISMATCH');
+  // Só vale o serial lido do aparelho pela ponte: o cadastrado não prova que foi esta maquininha que cobrou.
+  const serial = returnedSerial;
+  const proof = { nsu: nsu || null, authorization_code: clean(raw.authorization_code) || null, terminal_serial: serial || null };
+  // A Stone devolve a modalidade e as parcelas: têm de bater com o que foi pedido (à vista, na forma escolhida).
+  const type = clean(raw.type).toLowerCase();
+  if (!type) return { status: 'MANUAL_REVIEW', code: 'APPROVED_WITHOUT_TYPE', message, ...proof };
+  if (type !== expected.method) return { status: 'MANUAL_REVIEW', code: 'STONE_TYPE_MISMATCH', message, ...proof };
+  const installments = clean(raw.installment_count);
+  // Crédito: a Stone tem de informar as parcelas (0 ou 1 = à vista); ausência não prova que foi à vista.
+  if (expected.method === 'credit' && installments === '') return { status: 'MANUAL_REVIEW', code: 'STONE_INSTALLMENTS_MISSING', message, ...proof };
+  if (installments !== '' && installments !== '0' && installments !== '1') return { status: 'MANUAL_REVIEW', code: 'STONE_INSTALLMENT_MISMATCH', message, ...proof };
+  // A Stone devolve o valor cobrado: sem ele não dá para conferir e não se aprova.
+  const missing = paid === null ? 'APPROVED_WITHOUT_AMOUNT' : missingApprovalProof({ ...proof, paid_amount_cents: paid }, { amount_cents: expected.amount_cents });
+  if (missing) return { status: 'MANUAL_REVIEW', code: missing, message, ...proof };
+  return { status: 'APPROVED', code: '0', message, ...proof };
+}
+
 export type GuardStatus = 'APPROVED' | 'DECLINED' | 'CANCELLED' | 'BUSY' | 'MANUAL_REVIEW';
 
 export interface GuardVerdict {
@@ -154,6 +281,11 @@ export class IdempotencyRegistry<Req, Res> {
   private readonly entries = new Map<string, { fingerprint: string; result: Promise<Res> }>();
 
   constructor(private readonly fingerprint: (req: Req) => string) {}
+
+  /** Este request_id já foi executado (ou está em execução) neste processo? */
+  has(requestId: string): boolean {
+    return this.entries.has(requestId);
+  }
 
   run(requestId: string, req: Req, exec: () => Promise<Res>, onConflict: () => Res): Promise<Res> {
     const fp = this.fingerprint(req);
