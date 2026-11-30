@@ -47,7 +47,13 @@ function StoneRow({ terminal, canEdit }: { terminal: PosTerminal; canEdit: boole
   // partida) deixa de contar: se o cadastro mudar por fora, o campo acompanha, sem aviso e sem habilitar Salvar.
   const [typed, setTyped] = useState<{ text: string; base: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const edit = typed && (typed.text.trim() !== typed.base || typed.base === terminal.name) ? typed : null;
+  // P2-05: a edição ENCERRA quando o cadastro já se mexeu (base diferente do nome atual) e o texto digitado
+  // convergiu com a base (desfeita) ou com o nome atual (alguém salvou o mesmo nome). Encerra de verdade (estado
+  // zerado), senão ela reaparece num sync posterior e uma edição nova herda a base velha.
+  const dead = (t: { text: string; base: string }) =>
+    t.base !== terminal.name && (t.text.trim() === t.base || t.text.trim() === terminal.name);
+  if (typed && dead(typed)) setTyped(null);
+  const edit = typed && !dead(typed) ? typed : null;
   const name = edit?.text ?? terminal.name;
   const changed = edit !== null && name.trim() !== terminal.name;
   const concurrent = changed && edit.base !== terminal.name;

@@ -216,6 +216,87 @@ describe('tela Stone nuvem', () => {
     expect(screen.queryByTestId('stone-name-conflict')).toBeNull();
   });
 
+  // P2-05 (GPT, rodada 4): a edição que convergiu com o cadastro precisa ENCERRAR de verdade; senão volta depois.
+  describe('P2-05: edição que convergiu com o cadastro encerra', () => {
+    function setup() {
+      withCloud();
+      expect(st().login('8888').ok).toBe(true);
+      const r = st().saveStoneTerminal({ name: 'Stone A', serial_number: 'ABC12345', active: false });
+      if (!r.ok) throw new Error('falhou');
+      render(<StoneAdmin />);
+      const row = () => screen.getByTestId('stone-ABC12345');
+      const input = () => within(row()).getByRole('textbox') as HTMLInputElement;
+      const saveBtn = () => within(row()).getByRole('button', { name: 'Salvar nome' }) as HTMLButtonElement;
+      const sync = (name: string) => act(() => useTcheStore.setState((s) => ({ terminals: s.terminals.map((t) => (t.id === r.data.id ? { ...t, name } : t)) })));
+      useTcheStore.setState({ outbox: [] } as never);
+      return { input, saveBtn, sync };
+    }
+
+    it('A, digita B, sincroniza B, sincroniza C: o campo mostra C, sem conflito, sem Salvar e sem evento', () => {
+      const { input, saveBtn, sync } = setup();
+      fireEvent.change(input(), { target: { value: 'Stone B' } });
+      expect(saveBtn().disabled).toBe(false);
+      sync('Stone B');
+      expect(input().value).toBe('Stone B');
+      expect(saveBtn().disabled).toBe(true);
+      sync('Stone C');
+      expect(input().value).toBe('Stone C');
+      expect(saveBtn().disabled).toBe(true);
+      expect(screen.queryByTestId('stone-name-conflict')).toBeNull();
+      expect(events()).toHaveLength(0);
+    });
+
+    it('A, digita B, sincroniza B, digita D: a base é B, sem falso conflito; salvar sobe só o nome', () => {
+      const { input, saveBtn, sync } = setup();
+      fireEvent.change(input(), { target: { value: 'Stone B' } });
+      sync('Stone B');
+      fireEvent.change(input(), { target: { value: 'Stone D' } });
+      expect(saveBtn().disabled).toBe(false);
+      expect(screen.queryByTestId('stone-name-conflict')).toBeNull();
+      expect(events()).toHaveLength(0);
+      fireEvent.click(saveBtn());
+      expect(stones()[0]!.name).toBe('Stone D');
+      expect(events().map((e) => (e as { terminal_edit_fields?: string[] }).terminal_edit_fields)).toEqual([['name']]);
+    });
+
+    it('A, digita B, sincroniza C (conflito genuíno), sincroniza B (convergiu), sincroniza D: o campo mostra D', () => {
+      const { input, saveBtn, sync } = setup();
+      fireEvent.change(input(), { target: { value: 'Stone B' } });
+      sync('Stone C');
+      expect(input().value).toBe('Stone B');
+      expect(screen.getByTestId('stone-name-conflict').textContent).toMatch(/Stone C/);
+      expect(saveBtn().disabled).toBe(false);
+      sync('Stone B');
+      expect(screen.queryByTestId('stone-name-conflict')).toBeNull();
+      expect(saveBtn().disabled).toBe(true);
+      sync('Stone D');
+      expect(input().value).toBe('Stone D');
+      expect(screen.queryByTestId('stone-name-conflict')).toBeNull();
+      expect(saveBtn().disabled).toBe(true);
+      expect(events()).toHaveLength(0);
+    });
+
+    it('edição genuinamente pendente e espaços digitados continuam preservados', () => {
+      const { input, saveBtn, sync } = setup();
+      // Espaço no fim sobre o nome atual não some enquanto se digita (a edição ainda é a mesma base).
+      fireEvent.change(input(), { target: { value: 'Stone A ' } });
+      expect(input().value).toBe('Stone A ');
+      fireEvent.change(input(), { target: { value: 'Stone A 2' } });
+      expect(saveBtn().disabled).toBe(false);
+      // Outro aparelho renomeou para outro nome: a edição pendente fica e o conflito aparece.
+      sync('Stone Z');
+      expect(input().value).toBe('Stone A 2');
+      expect(screen.getByTestId('stone-name-conflict').textContent).toMatch(/Stone Z/);
+      // Convergir com o texto digitado COM espaço sobrando também encerra (o salvamento corta).
+      fireEvent.change(input(), { target: { value: 'Stone Y ' } });
+      sync('Stone Y');
+      expect(saveBtn().disabled).toBe(true);
+      sync('Stone X');
+      expect(input().value).toBe('Stone X');
+      expect(events()).toHaveLength(0);
+    });
+  });
+
   it('cadastro com série inválida mostra o erro e não cria', () => {
     withCloud();
     expect(st().login('8888').ok).toBe(true);
