@@ -325,6 +325,39 @@ describe('loja na nuvem, reserva deste aparelho (liberação pelo segredo)', () 
     expect(holds.getReviewHoldByKey(KEY)).not.toBeNull();
   });
 
+  it('trava recuperada com APROVAÇÃO na evidência (código 0, ATK, autorização): não libera pelo código; vai para o gerente', async () => {
+    for (const [code, extra] of [
+      ['STONE_RECOVERED_RESULT', { code: '0', atk: 'ATK1', authorization_code: 'AB12' }],
+      ['TIMEOUT', { atk: 'ATK1' }], // aprovação que chegou depois de a trava de tempo esgotado existir
+      ['STONE_RECOVERED_RESULT', { success: 'true' }],
+      ['STONE_RECOVERED_CONFLICT', { code: '1005', conflicts: [{ authorization_code: 'AB12' }] }],
+    ] as const) {
+      cleanup();
+      releasePaymentClaim.mockClear();
+      ownClaim();
+      book();
+      const hold = nativeHold({ ...item(4), ...extra }, code);
+      render(<HoldNotChargedButton hold={hold} label="Mesa 1" onCleared={() => undefined} />);
+      clickButton();
+      await waitFor(() => expect(screen.getByText('Não foi cobrado: liberar a reserva')).toBeTruthy());
+      expect(releasePaymentClaim).not.toHaveBeenCalled();
+      expect(f.settleCalls).toHaveLength(0);
+      expect(holds.getReviewHoldByKey(KEY)).not.toBeNull();
+    }
+  });
+
+  it('trava recuperada de retorno NEGADO (sem sinal de aprovação): continua liberando pelo código', async () => {
+    ownClaim();
+    book();
+    releasePaymentClaim.mockImplementation(async () => ({ ok: true }));
+    const hold = nativeHold({ ...item(4), code: '1005', success: 'false', reason: 'negada' }, 'STONE_RECOVERED_RESULT');
+    const onCleared = vi.fn();
+    render(<HoldNotChargedButton hold={hold} label="Mesa 1" onCleared={onCleared} />);
+    clickButton();
+    await waitFor(() => expect(onCleared).toHaveBeenCalledTimes(1));
+    expect(releasePaymentClaim).toHaveBeenCalledTimes(1);
+  });
+
   it('livro numa versão nova: o servidor NÃO é chamado e a trava fica', () => {
     ownClaim();
     book({ rev: 5 });

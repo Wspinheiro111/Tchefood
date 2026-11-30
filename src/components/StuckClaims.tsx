@@ -302,9 +302,26 @@ interface HoldButtonProps {
  */
 const APPROVAL_EVIDENCE: ReadonlySet<string> = new Set(['REGISTER_FAILED', 'CLAIM_UNCONFIRMED', 'ACQUIRER_MISMATCH', 'INCONSISTENT_APPROVAL', 'CLAIM_RELEASED', 'PAYMENT_REJECTED']);
 
+/**
+ * A evidência guardada de um retorno da Stone (o primeiro ou um dos conflitantes) traz sinal de aprovação: código 0,
+ * sucesso, ATK ou código de autorização. A trava recuperada depois de um reinício tem código STONE_RECOVERED_*, que
+ * sozinho não diz se a maquininha aprovou.
+ */
+function stoneEvidenceApproved(evidence: Record<string, string> | null | undefined): boolean {
+  for (const [k, v] of Object.entries(evidence ?? {})) {
+    const field = k.replace(/^conflito\d+_/, '');
+    if (String(v).trim() === '') continue;
+    if (field === 'atk' || field === 'authorization_code') return true;
+    if (field === 'code' && String(v).trim() === '0') return true;
+    if (field === 'success' && String(v).trim().toLowerCase() === 'true') return true;
+  }
+  return false;
+}
+
 /** A trava traz sinal de aprovação na maquininha. */
-export function holdHasApprovalEvidence(hold: Pick<ReviewHold, 'code'>): boolean {
-  return APPROVAL_EVIDENCE.has(hold.code) || hold.code.includes('APPROVED');
+export function holdHasApprovalEvidence(hold: Pick<ReviewHold, 'code'> & Partial<Pick<ReviewHold, 'acquirer' | 'evidence'>>): boolean {
+  if (APPROVAL_EVIDENCE.has(hold.code) || hold.code.includes('APPROVED')) return true;
+  return hold.acquirer === 'STONE' && stoneEvidenceApproved(hold.evidence);
 }
 
 export const OWN_CLAIM_RELEASED = 'Reserva desta cobrança liberada no servidor (este aparelho tinha o código dela). Trava liberada.';

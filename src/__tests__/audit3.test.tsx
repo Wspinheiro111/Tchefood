@@ -145,6 +145,10 @@ describe('item 2 (P2-2): "Conferi no extrato: não foi cobrado" na reserva deste
       expect(holdHasApprovalEvidence({ code: c })).toBe(true);
     }
     for (const c of ['TIMEOUT', 'MANUAL_REVIEW', 'CLAIM_NOT_STORED']) expect(holdHasApprovalEvidence({ code: c })).toBe(false);
+    // Evidência de aprovação só conta em trava da Stone (as outras adquirentes seguem só pelo código).
+    expect(holdHasApprovalEvidence({ code: 'TIMEOUT', acquirer: 'STONE', evidence: { atk: 'A1' } })).toBe(true);
+    expect(holdHasApprovalEvidence({ code: 'TIMEOUT', acquirer: 'STONE', evidence: { code: '1005', response_code: '0', ledger_rev: '0' } })).toBe(false);
+    expect(holdHasApprovalEvidence({ code: 'TIMEOUT', acquirer: 'PAGBANK', evidence: { atk: 'A1' } })).toBe(false);
   });
 });
 
