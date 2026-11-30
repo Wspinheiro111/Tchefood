@@ -260,6 +260,16 @@ export function reviewHoldsUnsaved(): boolean {
   }
 }
 
+/**
+ * A trava `key` está gravada no aparelho? Tenta gravar de novo antes de responder. false = o aparelho tem armazenamento
+ * e a trava está só na memória (some se o app fechar). Fora do navegador não há onde gravar: conta como gravada.
+ */
+export function reviewHoldSaved(key: string): boolean {
+  if (!unsaved.has(key)) return true;
+  persist();
+  return !unsaved.has(key) || !reviewHoldsUnsaved();
+}
+
 /** Todas as travas da comanda, da mais antiga para a mais nova. */
 export function getReviewHolds(orderId: string): ReviewHold[] {
   load();

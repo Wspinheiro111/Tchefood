@@ -24,7 +24,7 @@ import {
 } from './terminalGuard';
 import { UniversalEscPosBuilder } from '../../services/printer/escposBuilder';
 import { MercadoPagoPointDriver } from './mercadoPagoPointDriver';
-import { getReviewHoldByKey, HOLD_CENTRAL_UNSAVED, onBeforeReviewHoldCleared, reviewHoldClearBlockedByStorage, reviewHoldKey, reviewHoldsUnsaved, setReviewHold, type ReviewHold } from './reviewHolds';
+import { getReviewHoldByKey, HOLD_CENTRAL_UNSAVED, onBeforeReviewHoldCleared, reviewHoldClearBlockedByStorage, reviewHoldKey, reviewHoldSaved, reviewHoldsUnsaved, setReviewHold, type ReviewHold } from './reviewHolds';
 import {
   decideStoneHoldRelease,
   isStoneLedgerList,
@@ -442,6 +442,7 @@ const STONE_REFUSAL_TEXT: Partial<Record<StoneReleaseReason, string>> = {
   manager_required: 'Esta pendência da Stone perdeu parte dos retornos da maquininha: só o gerente libera, com o PIN, depois de conferir no extrato.',
   cannot_resolve: 'Este aplicativo não consegue encerrar esta pendência na maquininha Stone. A trava continua: atualize o aplicativo.',
   resolution_unconfirmed: 'A maquininha Stone não confirma que esta pendência foi encerrada. A trava continua: chame o suporte.',
+  hold_unsaved: 'Este aparelho não conseguiu gravar esta pendência da Stone (armazenamento cheio ou bloqueado). Nada foi encerrado: libere espaço no aparelho e tente de novo, ou chame o suporte.',
   native_open: 'A maquininha Stone ainda não devolveu o resultado desta cobrança. Confira na maquininha e tente de novo em alguns minutos.',
 };
 let lastStoneRefusal: StoneReleaseReason | null = null;
@@ -505,6 +506,12 @@ onBeforeReviewHoldCleared((h, opts) => {
   if (decision.verdict === 'allow') return true;
   if (decision.verdict === 'refuse') return refused(h, decision);
   if (opts.dryRun) return true;
+  // O encerramento no livro tira a cobrança da recuperação nativa: com a trava só na memória (aparelho sem gravar), um
+  // app fechado antes de o pagamento ficar gravado não deixaria rastro nenhum. Primeiro a trava grava (Codex em 87c1b62).
+  if (opts.prepareOnly && !reviewHoldSaved(reviewHoldKey(h))) {
+    lastStoneRefusal = 'hold_unsaved';
+    return false;
+  }
   try {
     const note = `Trava ${h.code ?? ''} da comanda ${h.order_id} liberada no caixa${decision.manager ? ' pelo gerente' : ''}, versão ${decision.rev}`;
     bridge?.settle?.(decision.id, key, decision.rev, note, decision.manager);

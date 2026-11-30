@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FakeStoneCentral } from './stoneFakeCentral';
+import { FakeStoneLedger } from './stoneFakeLedger';
 import type { ClaimDeps } from '../lib/payments/paymentClaim';
 
 const { useTcheStore } = await import('../store/useTcheStore');
@@ -253,6 +254,40 @@ describe('retorno depois de a trava já ter saído (Codex em f121fe0)', () => {
     holds.setReviewHold({ order_id: ORDER, amount: 150, reason: 'x', code: 'TIMEOUT', method: 'CREDIT', acquirer: 'STONE', idempotency_key: 'k-outra', item_ids: [], evidence: stoneEvidence({ ...item(2), idempotency_key: 'k-outra' } as never) });
     expect(holds.getReviewHoldByKey('k-outra')!.central).toBeUndefined();
     expect(stoneCentralTarget(holds.getReviewHoldByKey('k-outra')!)).toBeNull();
+  });
+});
+
+describe('trava que não ficou gravada no aparelho (Codex em 87c1b62)', () => {
+  afterEach(() => {
+    delete (window as unknown as { StoneBridge?: unknown }).StoneBridge;
+  });
+  it('armazenamento cheio: o livro da Stone NÃO é encerrado (prepareOnly) enquanto a trava estiver só na memória', async () => {
+    const { stoneRefusalMessage, stoneRefusedByNewReturn } = await import('../lib/payments/drivers');
+    const f = new FakeStoneLedger();
+    f.put({ id: ID, key: KEY, state: 'conflict', rev: 4 });
+    (window as unknown as { StoneBridge?: unknown }).StoneBridge = f.bridge([]);
+    const examined = { ledger_id: ID, ledger_rev: '4' };
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => {
+      throw new Error('cheio');
+    };
+    try {
+      nativeHold(4);
+      expect(holds.reviewHoldsUnsaved()).toBe(true);
+      // A simulação responde como sempre; o encerramento de verdade é recusado e nada muda no livro.
+      expect(holds.clearReviewHold(ORDER, KEY, { examined, dryRun: true })).toBe(true);
+      expect(holds.clearReviewHold(ORDER, KEY, { examined, prepareOnly: true })).toBe(false);
+      expect(f.settleCalls).toHaveLength(0);
+      expect(stoneRefusalMessage()).toMatch(/não conseguiu gravar/);
+      expect(stoneRefusedByNewReturn()).toBe(false);
+      expect(f.get(ID)).toMatchObject({ rev: 4, resolvedRev: 0 });
+    } finally {
+      Storage.prototype.setItem = set;
+    }
+    // O aparelho voltou a gravar: a trava é gravada na nova tentativa e o encerramento segue.
+    expect(holds.clearReviewHold(ORDER, KEY, { examined, prepareOnly: true })).toBe(true);
+    expect(localStorage.getItem(`tchefood.paymentReviewHolds.v3:${KEY}`)).not.toBeNull();
+    expect(f.settleCalls).toHaveLength(1);
   });
 });
 

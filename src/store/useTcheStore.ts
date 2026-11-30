@@ -1094,6 +1094,10 @@ export const CLAIM_TERMS_REGISTER_ERROR = 'O pagamento não bate com a reserva f
  * aqui: claimFlow grava chave e termos no registro local antes de pedir). Exceção conferida no servidor: o
  * dinheiro do entregador (chave entrega-<id>).
  */
+/** Registro pelo comprovante de uma cobrança cuja chave já tem pagamento (aprovado ou recusado) neste aparelho. */
+const REVIEWED_CHARGE_KEY_USED =
+  'Esta cobrança já tem um pagamento registrado neste aparelho (aprovado ou recusado), então não dá para registrá-la pelo comprovante. Se a maquininha cobrou, estorne na maquininha e confirme o estorno aqui.';
+
 function claimRequiredBlock(state: { cloud?: unknown }, input: Pick<PaymentInput, 'idempotency_key' | 'method' | 'acquirer'>, amount: number): string | null {
   if (!state.cloud || input.acquirer === 'MERCADO_PAGO' || input.idempotency_key.startsWith('entrega-')) return null;
   const c = localClaim(input.idempotency_key);
@@ -2928,6 +2932,10 @@ export const useTcheStore = create<TcheState>()(
           if (!(amount > 0) || toCents(amount) > toCents(order.remaining_balance)) return fail('Valor da cobrança incerta maior que o saldo restante.');
           const user = currentUser();
           if (!user) return fail('Sessão expirada.');
+          // A chave desta cobrança já tem pagamento neste aparelho (ex.: a recusa foi registrada e a Stone mandou uma
+          // aprovação depois): o registro seria recusado como duplicado. Dito ANTES do PIN e de encerrar o livro nativo.
+          const registerKey = input.registerKey ?? hold.idempotency_key;
+          if (registerKey && get().payments.some((p) => p.idempotency_key === registerKey)) return fail(REVIEWED_CHARGE_KEY_USED);
 
           const authRes = authorizeManager(auth, { orderId: order.id, action: 'CHARGE_CONFIRMED_MANUALLY' });
           if (!authRes.ok) return authRes;

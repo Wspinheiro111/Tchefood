@@ -64,6 +64,8 @@ export interface StoneReleaseInput {
 }
 
 export type StoneReleaseReason =
+  /** Só a guarda usa (drivers.ts): a trava não ficou gravada no aparelho, então o livro não é encerrado. */
+  | 'hold_unsaved'
   | 'not_native'
   | 'ledger_unreadable'
   | 'no_bridge'

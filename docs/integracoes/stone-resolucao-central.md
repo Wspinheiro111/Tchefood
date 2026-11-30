@@ -89,6 +89,9 @@ a versão nova e a trava vira estorno obrigatório. Falha em (2) ou (3): nada sa
   500 mais novos): o valor volta a ficar reservado se o saldo ainda está livre; se outro aparelho já cobrou nesse meio
   tempo, fica gravado como NÃO coberto (o primeiro limite desta lista). A gravação desse segredo é por melhor esforço:
   com o armazenamento cheio ele vale só até o app fechar.
+- Recusa da Stone já registrada no aparelho e aprovação contraditória depois: a chave do pagamento já tem a recusa, então
+  o registro pelo comprovante não está disponível (recusado antes de mexer no livro). O caminho é estornar na maquininha
+  e confirmar o estorno. Registrar por cima da recusa pediria chave nova e troca da reserva; decisão do dono.
 - Aparelho A quebrado ou perdido DEPOIS de relatar um retorno pendente: ninguém mais libera aquela reserva pelo app
   (TF014), e o valor fica reservado na conta até o suporte resolver no banco. É a consequência de "não liberar o saldo
   com a situação financeira incerta"; uma liberação de emergência pelo gerente reabriria a janela.

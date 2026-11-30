@@ -837,6 +837,23 @@ describe('registro pelo comprovante (confirmReviewedCharge) com pendência nativ
     }
   });
 
+  it('recusa já registrada com a chave e a Stone mandou aprovação depois (Codex em 87c1b62): o registro pelo comprovante é recusado ANTES de encerrar o livro, com a orientação de estornar', () => {
+    const f = book();
+    const amount = st().orders.find((o) => o.id === orderId)!.remaining_balance;
+    expect(st().registerPayment({
+      orderId, amount, method: 'CREDIT', status: 'DECLINED', terminal_id: null, acquirer: 'STONE', acquirer_cnpj: null, card_brand: null,
+      nsu: null, authorization_code: null, terminal_serial: 'STONE-01', idempotency_key: KEY, item_ids: [],
+    }).ok).toBe(true);
+    nativeHold(ledgerItem(4));
+    const r = st().confirmReviewedCharge({ orderId, ...RECEIPT, holdKey: KEY, examined: ex(4) }, MANAGER);
+    expect(r).toMatchObject({ ok: false, error: expect.stringMatching(/já tem um pagamento registrado.*estorne na maquininha/) });
+    // Nada foi encerrado no livro nem registrado; a trava continua para o estorno.
+    expect(f.settleCalls).toHaveLength(0);
+    expect(f.get(ID)).toMatchObject({ rev: 4, resolvedRev: 0 });
+    expect(approvedPayments()).toHaveLength(0);
+    expect(getReviewHoldByKey(KEY)).not.toBeNull();
+  });
+
   it('pendência comum: o registro pelo comprovante também encerra a versão conferida no livro antes de registrar', () => {
     const f = book();
     nativeHold(ledgerItem(4));
