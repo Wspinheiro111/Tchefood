@@ -165,45 +165,21 @@ export function situationOf(t: Pick<FinTitle, 'status' | 'due_date'>, today: str
   return 'OPEN';
 }
 
+/** Totais de um tipo de conta, calculados pelo banco sobre todos os títulos da loja (centavos). */
 export interface FinSummary {
-  /** Em aberto (centavos). */
+  /** Dia de Brasília que o servidor usou na conta. */
+  today: string;
+  /** Em aberto. */
   openCents: number;
-  /** Em aberto e vencido (centavos). */
+  /** Em aberto e vencido. */
   overdueCents: number;
   overdueCount: number;
-  /** Vence hoje (centavos). */
+  /** Vence hoje. */
   todayCents: number;
-  /** Vence de amanhã até daqui a 7 dias (centavos). */
+  /** Vence de amanhã até daqui a 7 dias. */
   nextSevenCents: number;
-  /** Pago ou recebido no mês do dia informado (centavos). */
+  /** Pago ou recebido no mês do dia do servidor. */
   settledMonthCents: number;
-}
-
-export function summarize(titles: readonly FinTitle[], kind: FinKind, today: string): FinSummary {
-  const sum: FinSummary = { openCents: 0, overdueCents: 0, overdueCount: 0, todayCents: 0, nextSevenCents: 0, settledMonthCents: 0 };
-  const limit = addDays(today, 7);
-  const month = today.slice(0, 7);
-  for (const t of titles) {
-    if (t.kind !== kind) continue;
-    const c = toCents(t.amount);
-    if (t.status === 'OPEN') {
-      sum.openCents += c;
-      if (t.due_date < today) {
-        sum.overdueCents += c;
-        sum.overdueCount += 1;
-      } else if (t.due_date === today) sum.todayCents += c;
-      else if (t.due_date <= limit) sum.nextSevenCents += c;
-    } else if (t.status === 'PAID' && t.paid_on && t.paid_on.slice(0, 7) === month) {
-      sum.settledMonthCents += c;
-    }
-  }
-  return sum;
-}
-
-/** Ordem da lista: abertos por vencimento (vencidos primeiro), depois pagos, depois cancelados. */
-export function sortTitles(titles: readonly FinTitle[]): FinTitle[] {
-  const rank = (t: FinTitle) => (t.status === 'OPEN' ? 0 : t.status === 'PAID' ? 1 : 2);
-  return [...titles].sort((a, b) => rank(a) - rank(b) || a.due_date.localeCompare(b.due_date) || a.created_at.localeCompare(b.created_at) || a.installment_no - b.installment_no);
 }
 
 // ---------------------------------------------------------------------------
@@ -391,35 +367,91 @@ export async function cancelTitle(cfg: SyncConfig, input: FinCancelInput, fetchF
   return { ok: true, value: row };
 }
 
-export const FIN_LIST_LIMIT = 2000;
+export type FinFilter = 'OPEN' | 'OVERDUE' | 'PAID' | 'CANCELED' | 'ALL';
 
-export interface FinList {
+/** Posição na lista paginada: devolvida pela nuvem, repassada sem mexer. */
+export interface FinCursor {
+  rank: number;
+  due: string;
+  id: string;
+}
+
+export interface FinPage {
+  /** Dia de Brasília que o servidor usou nos filtros. */
+  today: string;
   titles: FinTitle[];
   /** Linhas que a nuvem mandou e o aparelho não entendeu (não aparecem; a tela avisa). */
   skipped: number;
-  /** A nuvem devolveu o limite: pode haver títulos mais novos que não vieram. */
-  truncated: boolean;
+  /** Cursor da próxima página; null quando acabou. */
+  next: FinCursor | null;
 }
 
-/** Linhas por pedido; a nuvem pode devolver menos que isso (teto do servidor), então o avanço conta o que veio. */
-const FIN_PAGE_SIZE = 1000;
+export const FIN_PAGE_SIZE = 50;
 
-/** Lista os títulos da loja (a RLS da nuvem filtra pela loja do token), do vencimento mais antigo, página a página. */
-export async function listTitles(cfg: SyncConfig, fetchFn: FetchLike): Promise<FinResult<FinList>> {
-  const raw: unknown[] = [];
-  let truncated = false;
-  for (;;) {
-    const r = await call(cfg, fetchFn, `fin_titles?select=*&order=due_date,installment_no,id&limit=${FIN_PAGE_SIZE}&offset=${raw.length}`, { method: 'GET' });
-    if (!r.ok) return r;
-    if (!Array.isArray(r.value)) return { ok: false, refused: false, message: 'Resposta inválida da nuvem.' };
-    if (r.value.length === 0) break;
-    raw.push(...r.value);
-    if (raw.length >= FIN_LIST_LIMIT) {
-      truncated = true;
-      break;
-    }
+/** Quem lê o financeiro: o operador e o PIN de gerente (a nuvem confere; a tabela não é lida direto). */
+export interface FinReader {
+  staff_id: UUID;
+  manager_pin: string;
+}
+
+const isDay = (v: unknown): v is string => typeof v === 'string' && isValidDay(v);
+const cents = (v: unknown): number | null => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null);
+
+/** Totais do tipo de conta, direto do banco (todos os títulos, não uma página). */
+export async function fetchSummary(cfg: SyncConfig, input: FinReader & { kind: FinKind }, fetchFn: FetchLike): Promise<FinResult<FinSummary>> {
+  const r = await call(cfg, fetchFn, 'rpc/tchefood_fin_overview', {
+    method: 'POST',
+    body: { p_performed_by: input.staff_id, p_manager_pin: input.manager_pin, p_kind: input.kind },
+  });
+  if (!r.ok) return r;
+  if (pinRefused(r.value)) return { ok: false, refused: true, message: FIN_PIN_REFUSED, code: 'TCHEFOOD_PIN_RECUSADO' };
+  const b = (r.value && typeof r.value === 'object' ? r.value : {}) as Record<string, unknown>;
+  const v = {
+    openCents: cents(b.open_cents), overdueCents: cents(b.overdue_cents), overdueCount: cents(b.overdue_count),
+    todayCents: cents(b.today_cents), nextSevenCents: cents(b.next_seven_cents), settledMonthCents: cents(b.settled_month_cents),
+  };
+  if (!isDay(b.today) || Object.values(v).some((x) => x === null)) return { ok: false, refused: false, message: 'Resposta inválida da nuvem ao resumo.' };
+  return { ok: true, value: { today: b.today, ...(v as Record<keyof typeof v, number>) } };
+}
+
+/** Uma página da lista (50 por vez, por cursor): quem tem milhares de títulos vai passando de página. */
+export async function listPage(
+  cfg: SyncConfig,
+  input: FinReader & { kind: FinKind; filter: FinFilter; after: FinCursor | null; limit?: number },
+  fetchFn: FetchLike,
+): Promise<FinResult<FinPage>> {
+  const r = await call(cfg, fetchFn, 'rpc/tchefood_fin_list', {
+    method: 'POST',
+    body: {
+      p_performed_by: input.staff_id, p_manager_pin: input.manager_pin, p_kind: input.kind, p_filter: input.filter,
+      p_after: input.after, p_limit: input.limit ?? FIN_PAGE_SIZE,
+    },
+  });
+  if (!r.ok) return r;
+  if (pinRefused(r.value)) return { ok: false, refused: true, message: FIN_PIN_REFUSED, code: 'TCHEFOOD_PIN_RECUSADO' };
+  const b = (r.value && typeof r.value === 'object' ? r.value : {}) as Record<string, unknown>;
+  if (!isDay(b.today) || !Array.isArray(b.rows)) return { ok: false, refused: false, message: 'Resposta inválida da nuvem.' };
+  let next: FinCursor | null = null;
+  if (b.next !== null && b.next !== undefined) {
+    const c = b.next as Record<string, unknown>;
+    if (typeof c.rank !== 'number' || !isDay(c.due) || typeof c.id !== 'string') return { ok: false, refused: false, message: 'Resposta inválida da nuvem.' };
+    next = { rank: c.rank, due: c.due, id: c.id };
   }
-  const rows = raw.map(parseTitleRow);
+  const rows = b.rows.map(parseTitleRow);
   const titles = rows.filter((x): x is FinTitle => x !== null);
-  return { ok: true, value: { titles, skipped: rows.length - titles.length, truncated } };
+  return { ok: true, value: { today: b.today, titles, skipped: rows.length - titles.length, next } };
+}
+
+/** Os títulos de um lançamento (group_id): para conferir o que ficou sem resposta antes de lançar de novo. */
+export async function findGroup(cfg: SyncConfig, input: FinReader & { group_id: UUID }, fetchFn: FetchLike): Promise<FinResult<FinTitle[]>> {
+  const r = await call(cfg, fetchFn, 'rpc/tchefood_fin_group', {
+    method: 'POST',
+    body: { p_performed_by: input.staff_id, p_manager_pin: input.manager_pin, p_group_id: input.group_id },
+  });
+  if (!r.ok) return r;
+  if (pinRefused(r.value)) return { ok: false, refused: true, message: FIN_PIN_REFUSED, code: 'TCHEFOOD_PIN_RECUSADO' };
+  if (!Array.isArray(r.value)) return { ok: false, refused: false, message: 'Resposta inválida da nuvem.' };
+  const rows = r.value.map(parseTitleRow);
+  if (rows.some((x) => x === null || x.group_id !== input.group_id)) return { ok: false, refused: false, message: 'Resposta inválida da nuvem.' };
+  return { ok: true, value: rows as FinTitle[] };
 }

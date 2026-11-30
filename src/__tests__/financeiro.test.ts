@@ -1,12 +1,14 @@
+// @vitest-environment jsdom
 /**
  * Financeiro, etapa 1 (src/lib/financeiro.ts): parcelas em centavos, vencimento no fim do mês,
- * situação e resumo, conferência da linha da nuvem e as respostas das funções do servidor.
+ * situação, conferência da linha da nuvem e as respostas das funções do servidor.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
-  addDays, addMonths, brasiliaToday, cancelTitle, createTitles, FIN_PIN_REFUSED, installmentsTotal, isValidDay, listTitles,
-  parseTitleRow, settleTitle, situationOf, sortTitles, splitInstallments, summarize, type FinTitle,
+  addDays, addMonths, brasiliaToday, cancelTitle, createTitles, FIN_PIN_REFUSED, fetchSummary, findGroup, installmentsTotal, isValidDay, listPage,
+  parseTitleRow, settleTitle, situationOf, splitInstallments, type FinTitle,
 } from '../lib/financeiro';
+import { clearPending, loadPending, savePending, type FinPendingIntent } from '../lib/finPending';
 import type { FetchLike } from '../lib/sync/supabaseSync';
 
 const CFG = { url: 'https://x.supabase.co/', anonKey: 'anon', accessToken: 'jwt' };
@@ -19,6 +21,7 @@ const row = (over: Partial<FinTitle> = {}): FinTitle => ({
   cancel_reason: null, created_by_user_id: U(3), created_at: '2026-11-30T12:00:00Z', ...over,
 });
 
+const READER = { staff_id: U(3), manager_pin: '8642' };
 const reply = (status: number, body: unknown): FetchLike => async () => ({ ok: status >= 200 && status < 300, status, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
 
 describe('datas e parcelas', () => {
@@ -72,29 +75,6 @@ describe('situação e resumo', () => {
     expect(situationOf(row({ due_date: '2026-12-01' }), '2026-11-30')).toBe('OPEN');
     expect(situationOf(row({ status: 'PAID', due_date: '2026-01-01' }), '2026-11-30')).toBe('PAID');
     expect(situationOf(row({ status: 'CANCELED', due_date: '2026-01-01' }), '2026-11-30')).toBe('CANCELED');
-  });
-
-  it('soma por tipo, só o que está em aberto, e o pago do mês', () => {
-    const list = [
-      row({ id: U(1), amount: 10.1, due_date: '2026-11-20' }),
-      row({ id: U(2), amount: 20.2, due_date: '2026-11-30' }),
-      row({ id: U(3), amount: 30.3, due_date: '2026-12-07' }),
-      row({ id: U(4), amount: 40.4, due_date: '2026-12-08' }),
-      row({ id: U(5), amount: 50, status: 'PAID', paid_on: '2026-11-02', paid_method: 'PIX' }),
-      row({ id: U(6), amount: 60, status: 'PAID', paid_on: '2026-10-31', paid_method: 'PIX' }),
-      row({ id: U(7), amount: 70, status: 'CANCELED' }),
-      row({ id: U(8), amount: 80, kind: 'RECEIVABLE', category: 'OTHER', due_date: '2026-11-20' }),
-    ];
-    const s = summarize(list, 'PAYABLE', '2026-11-30');
-    expect(s).toEqual({ openCents: 10100, overdueCents: 1010, overdueCount: 1, todayCents: 2020, nextSevenCents: 3030, settledMonthCents: 5000 });
-    expect(summarize(list, 'RECEIVABLE', '2026-11-30').openCents).toBe(8000);
-  });
-
-  it('ordena abertos por vencimento, depois baixados e cancelados', () => {
-    const sorted = sortTitles([
-      row({ id: U(1), status: 'CANCELED' }), row({ id: U(2), due_date: '2026-12-20' }), row({ id: U(3), status: 'PAID', paid_on: '2026-11-01', paid_method: 'PIX' }), row({ id: U(4), due_date: '2026-12-01' }),
-    ]);
-    expect(sorted.map((t) => t.id)).toEqual([U(4), U(2), U(3), U(1)]);
   });
 });
 
@@ -163,27 +143,73 @@ describe('chamadas à nuvem', () => {
     expect(await settleTitle(CFG, { title_id: U(1), paid_on: '2026-11-30', method: 'PIX', staff_id: U(3), manager_pin: '1' }, reply(503, 'x'))).toMatchObject({ ok: false, refused: false });
     expect(await settleTitle(CFG, { title_id: U(1), paid_on: '2026-11-30', method: 'PIX', staff_id: U(3), manager_pin: '1' }, reply(401, { message: 'JWT expired' }))).toMatchObject({ ok: false, refused: false });
     const down: FetchLike = async () => { throw new Error('Failed to fetch'); };
-    expect(await listTitles(CFG, down)).toEqual({ ok: false, refused: false, message: 'Sem resposta da nuvem.' });
+    expect(await listPage(CFG, { ...READER, kind: 'PAYABLE', filter: 'OPEN', after: null }, down)).toEqual({ ok: false, refused: false, message: 'Sem resposta da nuvem.' });
   });
 
-  it('a lista conta o que não entendeu, junta as páginas mesmo com teto menor do servidor e avisa do limite', async () => {
-    const paged = (all: unknown[], cap: number, calls: string[] = []): FetchLike => async (url) => {
-      calls.push(String(url));
-      const u = new URL(String(url));
-      const offset = Number(u.searchParams.get('offset') ?? 0);
-      const limit = Math.min(Number(u.searchParams.get('limit') ?? 0), cap);
-      return { ok: true, status: 200, text: async () => JSON.stringify(all.slice(offset, offset + limit)) };
+  it('o resumo vem do banco e só vale com os seis totais em centavos', async () => {
+    const ok = { today: '2026-11-30', open_cents: 100, overdue_cents: 10, overdue_count: 1, today_cents: 20, next_seven_cents: 30, settled_month_cents: 40 };
+    expect(await fetchSummary(CFG, { ...READER, kind: 'PAYABLE' }, reply(200, ok))).toEqual({
+      ok: true, value: { today: '2026-11-30', openCents: 100, overdueCents: 10, overdueCount: 1, todayCents: 20, nextSevenCents: 30, settledMonthCents: 40 },
+    });
+    for (const bad of [{ open_cents: null }, { open_cents: 1.5 }, { overdue_count: -1 }, { today: '2026-02-30' }, { settled_month_cents: '40' }]) {
+      expect(await fetchSummary(CFG, { ...READER, kind: 'PAYABLE' }, reply(200, { ...ok, ...bad })), JSON.stringify(bad)).toMatchObject({ ok: false, refused: false });
+    }
+    expect(await fetchSummary(CFG, { ...READER, kind: 'PAYABLE' }, reply(200, { error: 'TCHEFOOD_PIN_RECUSADO' }))).toMatchObject({ ok: false, refused: true, code: 'TCHEFOOD_PIN_RECUSADO' });
+  });
+
+  it('a lista vem por cursor, conta o que não entendeu e repassa o cursor sem mexer', async () => {
+    const page = { today: '2026-11-30', rows: [row(), { id: 'x' }], next: { rank: 0, due: '2026-12-10', id: U(1) } };
+    const sent: Array<Record<string, unknown>> = [];
+    const spy: FetchLike = async (url, init) => {
+      sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return reply(200, page)(url, init);
     };
-    const r = await listTitles(CFG, paged([row(), { id: 'x' }], 1000));
-    expect(r).toEqual({ ok: true, value: { titles: [row()], skipped: 1, truncated: false } });
-    const some = Array.from({ length: 1350 }, (_, i) => ({ ...row(), id: U(100 + i), group_id: U(100 + i) }));
-    const calls: string[] = [];
-    const capped = await listTitles(CFG, paged(some, 500, calls));
-    expect(capped.ok && capped.value.titles.length).toBe(1350);
-    expect(capped.ok && capped.value.truncated).toBe(false);
-    expect(calls.every((c) => c.includes('order=due_date,installment_no,id'))).toBe(true);
-    const many = Array.from({ length: 2500 }, (_, i) => ({ ...row(), id: U(100 + i), group_id: U(100 + i) }));
-    const big = await listTitles(CFG, paged(many, 1000));
-    expect(big.ok && big.value.truncated).toBe(true);
+    const r = await listPage(CFG, { ...READER, kind: 'PAYABLE', filter: 'OVERDUE', after: { rank: 0, due: '2026-12-01', id: U(5) } }, spy);
+    expect(r).toEqual({ ok: true, value: { today: '2026-11-30', titles: [row()], skipped: 1, next: { rank: 0, due: '2026-12-10', id: U(1) } } });
+    expect(sent[0]).toMatchObject({ p_kind: 'PAYABLE', p_filter: 'OVERDUE', p_limit: 50, p_after: { rank: 0, due: '2026-12-01', id: U(5) }, p_performed_by: READER.staff_id, p_manager_pin: READER.manager_pin });
+    expect(await listPage(CFG, { ...READER, kind: 'PAYABLE', filter: 'ALL', after: null }, reply(200, { ...page, next: null }))).toMatchObject({ ok: true, value: { next: null } });
+    for (const bad of [{ rows: 'x' }, { today: 'ontem' }, { next: { rank: 'a', due: '2026-12-10', id: U(1) } }, { next: { rank: 0, due: '2026-13-10', id: U(1) } }]) {
+      expect(await listPage(CFG, { ...READER, kind: 'PAYABLE', filter: 'ALL', after: null }, reply(200, { ...page, ...bad })), JSON.stringify(bad)).toMatchObject({ ok: false, refused: false });
+    }
+  });
+
+  it('a conferência do lançamento só aceita linhas do mesmo group_id', async () => {
+    expect(await findGroup(CFG, { ...READER, group_id: U(2) }, reply(200, []))).toEqual({ ok: true, value: [] });
+    const found = await findGroup(CFG, { ...READER, group_id: U(2) }, reply(200, [row()]));
+    expect(found.ok && found.value.map((t) => t.id)).toEqual([U(1)]);
+    expect(await findGroup(CFG, { ...READER, group_id: U(7) }, reply(200, [row()]))).toMatchObject({ ok: false, refused: false });
+    expect(await findGroup(CFG, { ...READER, group_id: U(2) }, reply(200, [{ id: 'x' }]))).toMatchObject({ ok: false, refused: false });
+  });
+});
+
+describe('lançamento sem resposta guardado no aparelho', () => {
+  const intent = (over: Partial<FinPendingIntent> = {}): FinPendingIntent => ({
+    v: 1, tenant_id: U(9), staff_id: U(3), group_id: U(2), kind: 'PAYABLE', description: 'Aluguel', category: 'RENT', party_name: null,
+    supplier_id: null, installments: [{ due_date: '2026-12-10', amount: 100 }], saved_at: '2026-11-30T12:00:00Z', ...over,
+  });
+
+  it('grava, lê de volta e limpa; não guarda PIN', () => {
+    localStorage.clear();
+    expect(savePending(intent())).toBe(true);
+    expect(loadPending(U(9))).toEqual(intent());
+    expect(JSON.stringify(Object.values(localStorage))).not.toMatch(/pin/i);
+    expect(loadPending(U(8))).toBeNull(); // outra loja não vê
+    clearPending(U(9));
+    expect(loadPending(U(9))).toBeNull();
+  });
+
+  it('dado estragado ou de outra versão vira "nada pendente", sem quebrar a tela', () => {
+    for (const bad of ['', '{', 'null', '[]', JSON.stringify({ ...intent(), v: 2 }), JSON.stringify({ ...intent(), kind: 'X' }), JSON.stringify({ ...intent(), installments: [] }),
+      JSON.stringify({ ...intent(), installments: [{ due_date: '2026-02-30', amount: 10 }] }), JSON.stringify({ ...intent(), installments: [{ due_date: '2026-12-10', amount: 'x' }] }),
+      JSON.stringify({ ...intent(), tenant_id: U(1) })]) {
+      localStorage.setItem(`tchefood.fin.pending.${U(9)}`, bad);
+      expect(loadPending(U(9)), bad).toBeNull();
+    }
+  });
+
+  it('sem armazenamento do navegador, salvar devolve false (a tela avisa e não envia)', () => {
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('cheio'); });
+    expect(savePending(intent())).toBe(false);
+    spy.mockRestore();
   });
 });

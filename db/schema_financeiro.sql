@@ -6,8 +6,9 @@
 -- Regras:
 --  1. Um título é uma parcela de uma conta a pagar (PAYABLE) ou a receber (RECEIVABLE).
 --     Um lançamento parcelado gera N títulos com o mesmo group_id (1 a 60 parcelas).
---  2. O aparelho NÃO grava direto na tabela: só lê (RLS por loja). Criar, dar baixa e
---     cancelar são funções do servidor, e só gerente ou proprietário da loja as usa.
+--  2. O aparelho NÃO lê nem grava direto na tabela (sem política e sem permissão: nem o caixa
+--     nem a service role mexem nela). Ler (resumo e lista), criar, dar baixa e cancelar são
+--     funções do servidor, e só gerente ou proprietário da loja as usa, com o PIN de gerente.
 --  3. Lançar, dar baixa (pagar ou receber) e cancelar exigem o PIN de gerente, conferido aqui
 --     com o bloqueio de 3 erros (tchefood_check_pin): o aparelho só diz quem é o operador, e
 --     quem prova é o PIN. Cada lançamento, baixa e cancelamento deixa um registro em
@@ -77,13 +78,14 @@ BEGIN
             EXECUTE format('REVOKE ALL ON fin_titles FROM %I', v_role);
         END IF;
     END LOOP;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-        GRANT SELECT ON fin_titles TO authenticated;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'fin_titles' AND policyname = 'fin_titles_tenant_read') THEN
-        CREATE POLICY fin_titles_tenant_read ON fin_titles FOR SELECT USING (tenant_id = tchefood_tenant());
+    -- Nem a service role escreve direto: baixa e cancelamento só pelas funções (PIN e auditoria).
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+        REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON fin_titles FROM service_role;
     END IF;
 END $$;
+-- A leitura do aparelho também sai pelas funções (resumo, lista e conferência do lançamento),
+-- que conferem o PIN do gerente: sem política, a tabela não devolve linha ao aparelho.
+DROP POLICY IF EXISTS fin_titles_tenant_read ON fin_titles;
 
 -- -----------------------------------------------------------------------------
 -- Hoje em Brasília (um ponto só, para os testes poderem fixar o dia).
@@ -186,16 +188,17 @@ BEGIN
     SELECT array_agg(t ORDER BY t.installment_no) INTO v_existing FROM fin_titles t WHERE t.group_id = p_group_id;
     IF v_existing IS NOT NULL THEN
         -- Reenvio: só vale com os mesmos termos; o mesmo id com outros termos não é reenvio.
-        IF (v_existing[1]).tenant_id <> v_tenant OR (v_existing[1]).kind <> p_kind OR (v_existing[1]).description <> v_desc
-           OR (v_existing[1]).category <> p_category OR array_length(v_existing, 1) <> v_count
+        IF (v_existing[1]).tenant_id <> v_tenant OR (v_existing[1]).kind IS DISTINCT FROM p_kind OR (v_existing[1]).description IS DISTINCT FROM v_desc
+           OR (v_existing[1]).category IS DISTINCT FROM p_category OR array_length(v_existing, 1) <> v_count
            OR (v_existing[1]).party_name IS DISTINCT FROM v_party
            OR (v_existing[1]).supplier_id IS DISTINCT FROM p_supplier_id
            OR (v_existing[1]).purchase_invoice_id IS DISTINCT FROM p_purchase_invoice_id THEN
             RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: já existe outro lançamento com este identificador.';
         END IF;
         FOR i IN 1..v_count LOOP
-            IF (v_existing[i]).due_date <> (p_installments->(i - 1)->>'due_date')::date
-               OR (v_existing[i]).amount <> (p_installments->(i - 1)->>'amount')::numeric THEN
+            IF to_char((v_existing[i]).due_date, 'YYYY-MM-DD') IS DISTINCT FROM (p_installments->(i - 1)->>'due_date')
+               OR (v_existing[i]).amount IS DISTINCT FROM (CASE WHEN jsonb_typeof(p_installments->(i - 1)->'amount') = 'number'
+                                                               THEN (p_installments->(i - 1)->>'amount')::numeric END) THEN
                 RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: já existe outro lançamento com este identificador.';
             END IF;
         END LOOP;
@@ -206,7 +209,9 @@ BEGIN
     -- Confere todas as parcelas antes de pedir o PIN: PIN errado só conta quando o lançamento é válido.
     FOR v_item IN SELECT * FROM jsonb_array_elements(p_installments) LOOP
         v_no := v_no + 1;
-        IF jsonb_typeof(v_item) <> 'object' OR jsonb_typeof(v_item->'due_date') <> 'string' OR jsonb_typeof(v_item->'amount') <> 'number' THEN
+        -- IS DISTINCT FROM: campo ausente dá jsonb_typeof NULL, e NULL <> 'x' não recusaria nada.
+        IF jsonb_typeof(v_item) IS DISTINCT FROM 'object' OR jsonb_typeof(v_item->'due_date') IS DISTINCT FROM 'string'
+           OR jsonb_typeof(v_item->'amount') IS DISTINCT FROM 'number' THEN
             RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: parcela % sem vencimento ou sem valor.', v_no;
         END IF;
         BEGIN
@@ -215,7 +220,7 @@ BEGIN
             RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: vencimento da parcela % inválido.', v_no;
         END;
         v_amount := (v_item->>'amount')::numeric;
-        IF v_amount <= 0 OR v_amount > 10000000 OR v_amount <> round(v_amount, 2) THEN
+        IF v_amount IS NULL OR v_amount <= 0 OR v_amount > 10000000 OR v_amount <> round(v_amount, 2) THEN
             RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: valor da parcela % inválido (maior que zero, até 10 milhões, com centavos).', v_no;
         END IF;
         IF v_due < v_today - 1825 OR v_due > v_today + 1825 THEN
@@ -234,6 +239,7 @@ BEGIN
         RETURN jsonb_build_object('error', 'TCHEFOOD_PIN_RECUSADO');
     END IF;
 
+    PERFORM set_config('tchefood.fin_rpc', 'on', true);
     v_no := 0;
     FOR v_item IN SELECT * FROM jsonb_array_elements(p_installments) LOOP
         v_no := v_no + 1;
@@ -309,6 +315,7 @@ BEGIN
         RETURN jsonb_build_object('error', 'TCHEFOOD_PIN_RECUSADO');
     END IF;
 
+    PERFORM set_config('tchefood.fin_rpc', 'on', true);
     UPDATE fin_titles SET status = 'PAID', paid_on = p_paid_on, paid_method = p_method, settled_by_user_id = v_actor.id,
                           authorized_by_manager_id = v_manager.id, settled_at = clock_timestamp()
      WHERE id = v_title.id
@@ -373,6 +380,7 @@ BEGIN
         RETURN jsonb_build_object('error', 'TCHEFOOD_PIN_RECUSADO');
     END IF;
 
+    PERFORM set_config('tchefood.fin_rpc', 'on', true);
     UPDATE fin_titles SET status = 'CANCELED', cancel_reason = v_reason, settled_by_user_id = v_actor.id,
                           authorized_by_manager_id = v_manager.id, settled_at = clock_timestamp()
      WHERE id = v_title.id
@@ -394,6 +402,10 @@ RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: título não se apaga; cancele com o PIN do gerente.';
+    END IF;
+    -- Lançar, baixar e cancelar só pelas funções do financeiro (PIN do gerente e auditoria): elas ligam esta marca.
+    IF coalesce(current_setting('tchefood.fin_rpc', true), '') <> 'on' THEN
+        RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: o título só muda pelas funções do financeiro, com o PIN do gerente.';
     END IF;
     IF TG_OP = 'UPDATE' THEN
         IF OLD.status <> 'OPEN' THEN
@@ -420,6 +432,147 @@ DROP TRIGGER IF EXISTS trg_fin_titles_guard ON fin_titles;
 CREATE TRIGGER trg_fin_titles_guard BEFORE INSERT OR UPDATE OR DELETE ON fin_titles
     FOR EACH ROW EXECUTE FUNCTION tchefood_fin_titles_guard();
 
+-- -----------------------------------------------------------------------------
+-- Leitura (resumo, lista e conferência de um lançamento): gerente ou proprietário com o PIN de gerente.
+-- O aparelho não lê a tabela direto; PIN que não confere devolve {"error":"TCHEFOOD_PIN_RECUSADO"}
+-- (com a mesma trava de 3 erros em 60 s). Os totais saem do banco inteiro, não de uma página.
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION tchefood_fin_read_ok(p_tenant UUID, p_user UUID, p_pin VARCHAR, p_action VARCHAR) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+    v_manager staff_users%ROWTYPE;
+BEGIN
+    IF p_tenant IS NULL THEN
+        RAISE EXCEPTION 'TCHEFOOD_AUTH: token sem loja (tenant_id).';
+    END IF;
+    IF p_user IS NULL THEN
+        RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: leitura sem operador.';
+    END IF;
+    PERFORM tchefood_fin_actor(p_tenant, p_user);
+    v_manager := tchefood_check_pin(p_tenant, ARRAY[p_pin], ARRAY['MANAGER', 'OWNER']::user_role[], NULL, p_user, p_action, 'manager');
+    RETURN v_manager.id IS NOT NULL;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION tchefood_fin_overview(p_performed_by UUID, p_manager_pin VARCHAR, p_kind VARCHAR) RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+    v_tenant UUID := tchefood_tenant();
+    v_today DATE := tchefood_fin_today();
+    v_out JSONB;
+BEGIN
+    IF p_kind IS NULL OR p_kind NOT IN ('PAYABLE', 'RECEIVABLE') THEN
+        RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: tipo de lançamento inválido.';
+    END IF;
+    IF NOT tchefood_fin_read_ok(v_tenant, p_performed_by, p_manager_pin, 'FIN_READ') THEN
+        RETURN jsonb_build_object('error', 'TCHEFOOD_PIN_RECUSADO');
+    END IF;
+    SELECT jsonb_build_object(
+        'today', v_today,
+        'open_cents', COALESCE(sum(round(t.amount * 100)) FILTER (WHERE t.status = 'OPEN'), 0)::bigint,
+        'overdue_cents', COALESCE(sum(round(t.amount * 100)) FILTER (WHERE t.status = 'OPEN' AND t.due_date < v_today), 0)::bigint,
+        'overdue_count', count(*) FILTER (WHERE t.status = 'OPEN' AND t.due_date < v_today),
+        'today_cents', COALESCE(sum(round(t.amount * 100)) FILTER (WHERE t.status = 'OPEN' AND t.due_date = v_today), 0)::bigint,
+        'next_seven_cents', COALESCE(sum(round(t.amount * 100)) FILTER (WHERE t.status = 'OPEN' AND t.due_date > v_today AND t.due_date <= v_today + 7), 0)::bigint,
+        'settled_month_cents', COALESCE(sum(round(t.amount * 100)) FILTER (WHERE t.status = 'PAID' AND t.paid_on >= date_trunc('month', v_today)::date
+                                                                           AND t.paid_on < (date_trunc('month', v_today) + INTERVAL '1 month')::date), 0)::bigint
+    ) INTO v_out
+      FROM fin_titles t WHERE t.tenant_id = v_tenant AND t.kind = p_kind;
+    RETURN v_out;
+END;
+$$;
+
+-- Lista paginada por cursor (rank do estado, vencimento, id): inserir título no meio não repete nem pula linha.
+-- p_after: null na primeira página; depois, o "next" da resposta anterior.
+CREATE OR REPLACE FUNCTION tchefood_fin_list(
+    p_performed_by UUID,
+    p_manager_pin VARCHAR,
+    p_kind VARCHAR,
+    p_filter VARCHAR,
+    p_after JSONB,
+    p_limit INT
+) RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+    v_tenant UUID := tchefood_tenant();
+    v_today DATE := tchefood_fin_today();
+    v_limit INT := LEAST(GREATEST(COALESCE(p_limit, 50), 1), 200);
+    v_c_rank INT := -1;
+    v_c_due DATE := DATE '0001-01-01';
+    v_c_id UUID := '00000000-0000-0000-0000-000000000000';
+    v_rows JSONB;
+    v_next JSONB := NULL;
+    v_more BOOLEAN;
+    v_cursor JSONB;
+BEGIN
+    IF p_kind IS NULL OR p_kind NOT IN ('PAYABLE', 'RECEIVABLE') THEN
+        RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: tipo de lançamento inválido.';
+    END IF;
+    IF p_filter IS NULL OR p_filter NOT IN ('OPEN', 'OVERDUE', 'PAID', 'CANCELED', 'ALL') THEN
+        RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: filtro inválido.';
+    END IF;
+    IF p_after IS NOT NULL AND jsonb_typeof(p_after) <> 'null' THEN
+        BEGIN
+            v_c_rank := (p_after->>'rank')::int;
+            v_c_due := (p_after->>'due')::date;
+            v_c_id := (p_after->>'id')::uuid;
+        EXCEPTION WHEN others THEN
+            RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: cursor da lista inválido.';
+        END;
+        IF v_c_rank IS NULL OR v_c_due IS NULL OR v_c_id IS NULL OR v_c_rank NOT BETWEEN 0 AND 2 THEN
+            RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: cursor da lista inválido.';
+        END IF;
+    END IF;
+    IF NOT tchefood_fin_read_ok(v_tenant, p_performed_by, p_manager_pin, 'FIN_READ') THEN
+        RETURN jsonb_build_object('error', 'TCHEFOOD_PIN_RECUSADO');
+    END IF;
+
+    WITH page AS (
+        SELECT (CASE t.status WHEN 'OPEN' THEN 0 WHEN 'PAID' THEN 1 ELSE 2 END) AS rk, t.due_date AS due, t.id AS tid, to_jsonb(t) AS body
+          FROM fin_titles t
+         WHERE t.tenant_id = v_tenant AND t.kind = p_kind
+           AND CASE p_filter
+                 WHEN 'OPEN' THEN t.status = 'OPEN'
+                 WHEN 'OVERDUE' THEN t.status = 'OPEN' AND t.due_date < v_today
+                 WHEN 'PAID' THEN t.status = 'PAID'
+                 WHEN 'CANCELED' THEN t.status = 'CANCELED'
+                 ELSE TRUE
+               END
+           AND ((CASE t.status WHEN 'OPEN' THEN 0 WHEN 'PAID' THEN 1 ELSE 2 END), t.due_date, t.id) > (v_c_rank, v_c_due, v_c_id)
+         ORDER BY 1, 2, 3
+         LIMIT v_limit + 1
+    ), numbered AS (
+        SELECT p.*, row_number() OVER (ORDER BY p.rk, p.due, p.tid) AS n FROM page p
+    )
+    SELECT COALESCE(jsonb_agg(n.body ORDER BY n.n) FILTER (WHERE n.n <= v_limit), '[]'::jsonb),
+           count(*) > v_limit,
+           (array_agg(jsonb_build_object('rank', n.rk, 'due', n.due, 'id', n.tid) ORDER BY n.n) FILTER (WHERE n.n = v_limit))[1]
+      INTO v_rows, v_more, v_cursor
+      FROM numbered n;
+    IF v_more THEN
+        v_next := v_cursor;
+    END IF;
+    RETURN jsonb_build_object('today', v_today, 'rows', v_rows, 'next', v_next);
+END;
+$$;
+
+-- Os lançamentos de um group_id: o aparelho confere o que ficou sem resposta antes de lançar de novo.
+CREATE OR REPLACE FUNCTION tchefood_fin_group(p_performed_by UUID, p_manager_pin VARCHAR, p_group_id UUID) RETURNS JSONB
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+    v_tenant UUID := tchefood_tenant();
+BEGIN
+    IF p_group_id IS NULL THEN
+        RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: lançamento sem identificador.';
+    END IF;
+    IF NOT tchefood_fin_read_ok(v_tenant, p_performed_by, p_manager_pin, 'FIN_READ') THEN
+        RETURN jsonb_build_object('error', 'TCHEFOOD_PIN_RECUSADO');
+    END IF;
+    RETURN COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY t.installment_no) FROM fin_titles t
+                      WHERE t.tenant_id = v_tenant AND t.group_id = p_group_id), '[]'::jsonb);
+END;
+$$;
+
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
@@ -432,5 +585,12 @@ BEGIN
         GRANT EXECUTE ON FUNCTION tchefood_fin_settle(UUID, DATE, VARCHAR, UUID, VARCHAR) TO authenticated;
         REVOKE ALL ON FUNCTION tchefood_fin_cancel(UUID, TEXT, UUID, VARCHAR) FROM PUBLIC, anon;
         GRANT EXECUTE ON FUNCTION tchefood_fin_cancel(UUID, TEXT, UUID, VARCHAR) TO authenticated;
+        REVOKE ALL ON FUNCTION tchefood_fin_read_ok(UUID, UUID, VARCHAR, VARCHAR) FROM PUBLIC, anon, authenticated;
+        REVOKE ALL ON FUNCTION tchefood_fin_overview(UUID, VARCHAR, VARCHAR) FROM PUBLIC, anon;
+        GRANT EXECUTE ON FUNCTION tchefood_fin_overview(UUID, VARCHAR, VARCHAR) TO authenticated;
+        REVOKE ALL ON FUNCTION tchefood_fin_list(UUID, VARCHAR, VARCHAR, VARCHAR, JSONB, INT) FROM PUBLIC, anon;
+        GRANT EXECUTE ON FUNCTION tchefood_fin_list(UUID, VARCHAR, VARCHAR, VARCHAR, JSONB, INT) TO authenticated;
+        REVOKE ALL ON FUNCTION tchefood_fin_group(UUID, VARCHAR, UUID) FROM PUBLIC, anon;
+        GRANT EXECUTE ON FUNCTION tchefood_fin_group(UUID, VARCHAR, UUID) TO authenticated;
     END IF;
 END $$;
