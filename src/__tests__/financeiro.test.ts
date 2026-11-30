@@ -166,11 +166,24 @@ describe('chamadas à nuvem', () => {
     expect(await listTitles(CFG, down)).toEqual({ ok: false, refused: false, message: 'Sem resposta da nuvem.' });
   });
 
-  it('a lista conta o que não entendeu e avisa do limite', async () => {
-    const r = await listTitles(CFG, reply(200, [row(), { id: 'x' }]));
+  it('a lista conta o que não entendeu, junta as páginas mesmo com teto menor do servidor e avisa do limite', async () => {
+    const paged = (all: unknown[], cap: number, calls: string[] = []): FetchLike => async (url) => {
+      calls.push(String(url));
+      const u = new URL(String(url));
+      const offset = Number(u.searchParams.get('offset') ?? 0);
+      const limit = Math.min(Number(u.searchParams.get('limit') ?? 0), cap);
+      return { ok: true, status: 200, text: async () => JSON.stringify(all.slice(offset, offset + limit)) };
+    };
+    const r = await listTitles(CFG, paged([row(), { id: 'x' }], 1000));
     expect(r).toEqual({ ok: true, value: { titles: [row()], skipped: 1, truncated: false } });
-    const many = Array.from({ length: 2000 }, (_, i) => ({ ...row(), id: U(100 + i), group_id: U(100 + i) }));
-    const big = await listTitles(CFG, reply(200, many));
+    const some = Array.from({ length: 1350 }, (_, i) => ({ ...row(), id: U(100 + i), group_id: U(100 + i) }));
+    const calls: string[] = [];
+    const capped = await listTitles(CFG, paged(some, 500, calls));
+    expect(capped.ok && capped.value.titles.length).toBe(1350);
+    expect(capped.ok && capped.value.truncated).toBe(false);
+    expect(calls.every((c) => c.includes('order=due_date,installment_no,id'))).toBe(true);
+    const many = Array.from({ length: 2500 }, (_, i) => ({ ...row(), id: U(100 + i), group_id: U(100 + i) }));
+    const big = await listTitles(CFG, paged(many, 1000));
     expect(big.ok && big.value.truncated).toBe(true);
   });
 });

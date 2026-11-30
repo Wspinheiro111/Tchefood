@@ -401,12 +401,25 @@ export interface FinList {
   truncated: boolean;
 }
 
-/** Lista os títulos da loja (a RLS da nuvem filtra pela loja do token), do vencimento mais antigo. */
+/** Linhas por pedido; a nuvem pode devolver menos que isso (teto do servidor), então o avanço conta o que veio. */
+const FIN_PAGE_SIZE = 1000;
+
+/** Lista os títulos da loja (a RLS da nuvem filtra pela loja do token), do vencimento mais antigo, página a página. */
 export async function listTitles(cfg: SyncConfig, fetchFn: FetchLike): Promise<FinResult<FinList>> {
-  const r = await call(cfg, fetchFn, `fin_titles?select=*&order=due_date,installment_no&limit=${FIN_LIST_LIMIT}`, { method: 'GET' });
-  if (!r.ok) return r;
-  if (!Array.isArray(r.value)) return { ok: false, refused: false, message: 'Resposta inválida da nuvem.' };
-  const rows = r.value.map(parseTitleRow);
+  const raw: unknown[] = [];
+  let truncated = false;
+  for (;;) {
+    const r = await call(cfg, fetchFn, `fin_titles?select=*&order=due_date,installment_no,id&limit=${FIN_PAGE_SIZE}&offset=${raw.length}`, { method: 'GET' });
+    if (!r.ok) return r;
+    if (!Array.isArray(r.value)) return { ok: false, refused: false, message: 'Resposta inválida da nuvem.' };
+    if (r.value.length === 0) break;
+    raw.push(...r.value);
+    if (raw.length >= FIN_LIST_LIMIT) {
+      truncated = true;
+      break;
+    }
+  }
+  const rows = raw.map(parseTitleRow);
   const titles = rows.filter((x): x is FinTitle => x !== null);
-  return { ok: true, value: { titles, skipped: rows.length - titles.length, truncated: r.value.length >= FIN_LIST_LIMIT } };
+  return { ok: true, value: { titles, skipped: rows.length - titles.length, truncated } };
 }

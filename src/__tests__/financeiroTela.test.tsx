@@ -41,7 +41,8 @@ beforeEach(() => {
     const body = init.body ? (JSON.parse(init.body) as Record<string, unknown>) : null;
     calls.push({ url, body });
     const custom = nextReply(url, body);
-    const r = custom ?? (init.method === 'GET' ? { status: 200, body: titles } : { status: 200, body: null });
+    const offset = Number(new URL(url).searchParams.get('offset') ?? 0);
+    const r = custom ?? (init.method === 'GET' ? { status: 200, body: titles.slice(offset) } : { status: 200, body: null });
     return { ok: r.status < 300, status: r.status, text: async () => JSON.stringify(r.body) };
   });
 });
