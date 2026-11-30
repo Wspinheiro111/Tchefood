@@ -29,6 +29,8 @@ public class StoneLedgerTest {
     static final class MemStore implements StoneLedger.Store {
         String data = "";
         boolean failWrites;
+        /** SharedPreferences pode passar a ler o novo conteúdo mesmo quando commit() devolve false (P1-75-33). */
+        boolean mutateOnFail;
 
         @Override
         public String read() {
@@ -37,7 +39,10 @@ public class StoneLedgerTest {
 
         @Override
         public boolean write(String all) {
-            if (failWrites) return false;
+            if (failWrites) {
+                if (mutateOnFail) data = all;
+                return false;
+            }
             data = all;
             return true;
         }
@@ -591,11 +596,66 @@ public class StoneLedgerTest {
         assertFalse(ledger.markDelivered("A", rev));
         assertEquals(1, ledger.unresolved(3, STALE).size());
         assertEquals(rev, ledger.get("A").rev);
-        assertFalse(ledger.hasUnsavedData());
+        // O estado anterior é a fonte de verdade até uma gravação confirmar (P1-75-33 r8).
+        assertTrue(ledger.hasUnsavedData());
         assertEquals(1, new StoneLedger(store).unresolved(4, STALE).size());
         store.failWrites = false;
         assertTrue(ledger.markDelivered("A", rev));
         assertEquals(0, ledger.unresolved(5, STALE).size());
+    }
+
+    /** P1-75-33 (r8): a gravação do ack falha MAS o armazenamento passa a ler o novo estado: a pendência continua visível e nada novo abre. */
+    @Test
+    public void failedAckThatMutatedTheStorageStillKeepsThePendingAndBlocksNewCharges() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "first"), 2);
+        long rev = ledger.get("A").rev;
+        store.failWrites = true;
+        store.mutateOnFail = true;
+        assertFalse(ledger.markDelivered("A", rev));
+        // O que o disco "leria" já diz entregue, mas o livro segue pelo estado anterior.
+        assertTrue(store.data.contains("state=delivered"));
+        assertEquals(1, ledger.unresolved(3, STALE).size());
+        assertTrue(ledger.hasUnsavedData());
+        // Nenhuma cobrança nova enquanto o armazenamento estiver inconsistente.
+        assertEquals(StoneLedger.Kind.STORAGE_FAILED, ledger.begin("B", 500, "credit", 222, 4, STALE, "", "").kind);
+        // Reiniciar o app com o armazenamento ainda ruim lê o estado ruim; a cura é a próxima gravação boa.
+        store.failWrites = false;
+        assertEquals(1, ledger.unresolved(5, STALE).size());
+        assertFalse(ledger.hasUnsavedData());
+        assertEquals(1, new StoneLedger(store).unresolved(6, STALE).size());
+        assertTrue(ledger.markDelivered("A", rev));
+        assertEquals(0, ledger.unresolved(7, STALE).size());
+    }
+
+    /** P2-75-32 (r8): com as impressões saturadas, retransmissão antiga não vira "outro retorno distinto"; só o gerente encerra. */
+    @Test
+    public void saturatedFingerprintsNeverClaimADistinctReturnAndRequireTheManager() {
+        StoneLedger.Entry a = start("A", 1000, 111, 1);
+        ledger.receive(ret(a.orderId, "first"), 2);
+        for (int i = 1; i <= StoneLedger.MAX_FINGERPRINTS + 5; i++) ledger.receive(ret(a.orderId, "c" + i), 2 + i);
+        StoneLedger.Entry before = ledger.get("A");
+        assertEquals(StoneLedger.MAX_FINGERPRINTS, before.fingerprints.size());
+        assertTrue(before.fpSaturated);
+        int droppedBefore = before.conflictsDropped;
+        // Reinicia e retransmite um retorno antigo cuja impressão não coube.
+        StoneLedger reopened = new StoneLedger(store);
+        assertTrue(reopened.get("A").fpSaturated);
+        long rev = reopened.get("A").rev;
+        StoneLedger.Receive r = reopened.receive(ret(a.orderId, "c" + (StoneLedger.MAX_FINGERPRINTS + 3)), 99999);
+        assertEquals(StoneLedger.Match.CONFLICT, r.match);
+        assertEquals(droppedBefore, reopened.get("A").conflictsDropped);
+        assertTrue(reopened.get("A").fpSaturated);
+        // Repetir a retransmissão não faz a versão subir de novo nem afirma novidade.
+        long rev2 = reopened.get("A").rev;
+        reopened.receive(ret(a.orderId, "c" + (StoneLedger.MAX_FINGERPRINTS + 3)), 100000);
+        assertEquals(rev2, reopened.get("A").rev);
+        assertEquals(droppedBefore, reopened.get("A").conflictsDropped);
+        // O ack comum é recusado; o gerente encerra com nota e o histórico fica.
+        assertFalse(reopened.markDelivered("A", rev2));
+        assertTrue(reopened.markResolved("A", rev2, "conferido no extrato da adquirente"));
+        assertEquals(0, reopened.unresolved(100001, STALE).size());
+        assertTrue(rev <= rev2);
     }
 
     /** P1-75-27: depois do limite o ack comum é recusado, mas o gerente encerra com nota e o histórico fica. */

@@ -305,8 +305,8 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
   const needsClaim = useTcheStore((s) => requirePaymentClaim(s));
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const clear = () => {
-    clearReviewHold(hold.order_id, reviewHoldKey(hold));
+  const clear = (authorized = false) => {
+    clearReviewHold(hold.order_id, reviewHoldKey(hold), { authorized });
     onCleared();
   };
   const key = hold.idempotency_key;
@@ -341,7 +341,7 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
           claimKey={key}
           title="Não foi cobrado: liberar a reserva"
           summary={<span>{label} · {formatBRL(hold.amount)}</span>}
-          onReleased={clear}
+          onReleased={() => clear(true)}
         />
       )}
     </>

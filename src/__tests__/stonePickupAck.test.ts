@@ -7,6 +7,21 @@ vi.mock('../store/useTcheStore', async (orig) => ({
   awaitPersisted: async () => persisted.ok,
 }));
 
+// A reserva financeira (claim) é observada: nos desfechos travados NUNCA se libera (noCharge) a reserva da cobrança.
+const claimCalls = { noCharge: 0, settle: 0 };
+vi.mock('../lib/payments/claimFlow', async (orig) => {
+  const real = await orig<typeof import('../lib/payments/claimFlow')>();
+  return {
+    ...real,
+    startPaymentClaim: async (...a: Parameters<typeof real.startPaymentClaim>) => {
+      const r = await real.startPaymentClaim(...a);
+      if (!r.ok) return r;
+      const h = r.handle;
+      return { ...r, handle: { ...h, noCharge: (w: string) => { claimCalls.noCharge++; h.noCharge(w); }, settle: () => { claimCalls.settle++; h.settle(); } } };
+    },
+  };
+});
+
 import { useTcheStore, type PickupLine } from '../store/useTcheStore';
 import { chargePickupOrder } from '../lib/pickupCharge';
 import { clearReviewHold, getReviewHold } from '../lib/payments/reviewHolds';
@@ -40,7 +55,7 @@ function bridge(kind: 'approved' | 'declined', ackOk: boolean, ledger?: () => un
   return acks;
 }
 
-beforeEach(() => { persisted.ok = true; st().resetDemo(); expect(st().login('4444').ok).toBe(true); });
+beforeEach(() => { claimCalls.noCharge = 0; claimCalls.settle = 0; persisted.ok = true; st().resetDemo(); expect(st().login('4444').ok).toBe(true); });
 afterEach(() => { delete g.window; });
 
 async function newOrder() {
@@ -63,6 +78,7 @@ describe('retirada: ack da Stone recusado', () => {
     bridge('approved', false);
     const r = await chargePickupOrder({ orderId: o.id, method: 'CREDIT', chassis: 'STONE', kitchenPreview: false });
     expect(r.status).toBe('MANUAL_REVIEW');
+    expect(claimCalls.noCharge).toBe(0); // a reserva da cobrança não foi liberada
     const hold = getReviewHold(o.id);
     expect(hold?.code).toBe('STONE_RESULT_CHANGED');
     expect(hold?.evidence).toMatchObject({ conflito1_atk: 'OUTRO' });
@@ -74,6 +90,7 @@ describe('retirada: ack da Stone recusado', () => {
     bridge('declined', false);
     const r = await chargePickupOrder({ orderId: o.id, method: 'CREDIT', chassis: 'STONE', kitchenPreview: false });
     expect(r.status).toBe('MANUAL_REVIEW');
+    expect(claimCalls.noCharge).toBe(0); // a reserva da cobrança não foi liberada
     expect(getReviewHold(o.id)?.code).toBe('STONE_RESULT_CHANGED');
     clearReviewHold(o.id);
   });
@@ -92,6 +109,7 @@ describe('retirada: ack da Stone recusado', () => {
     bridge('declined', false, () => []);
     const r = await chargePickupOrder({ orderId: o.id, method: 'CREDIT', chassis: 'STONE', kitchenPreview: false });
     expect(r.status).toBe('MANUAL_REVIEW');
+    expect(claimCalls.noCharge).toBe(0); // a reserva da cobrança não foi liberada
     expect(getReviewHold(o.id)?.code).toBe('STONE_RESULT_CHANGED');
     clearReviewHold(o.id);
   });
@@ -102,6 +120,7 @@ describe('retirada: ack da Stone recusado', () => {
     (g.window!.StoneBridge as Record<string, unknown>).unresolved = undefined;
     const r = await chargePickupOrder({ orderId: o.id, method: 'CREDIT', chassis: 'STONE', kitchenPreview: false });
     expect(r.status).toBe('MANUAL_REVIEW');
+    expect(claimCalls.noCharge).toBe(0); // a reserva da cobrança não foi liberada
     expect(getReviewHold(o.id)?.evidence).toMatchObject({ ledger_read: 'no_bridge' });
     clearReviewHold(o.id);
   });
@@ -112,6 +131,7 @@ describe('retirada: ack da Stone recusado', () => {
     persisted.ok = false;
     const r = await chargePickupOrder({ orderId: o.id, method: 'CREDIT', chassis: 'STONE', kitchenPreview: false });
     expect(r.status).toBe('MANUAL_REVIEW');
+    expect(claimCalls.noCharge).toBe(0); // a reserva da cobrança não foi liberada
     expect(getReviewHold(o.id)?.code).toBe('STONE_RESULT_CHANGED');
     clearReviewHold(o.id);
   });

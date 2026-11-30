@@ -2977,7 +2977,7 @@ export const useTcheStore = create<TcheState>()(
           // Sobe por tchefood_authorize_manager, depois do pagamento: o servidor confere o
           // PIN e que o pagamento com este NSU já está na conta.
           set((s) => ({ auditLogs: [log, ...s.auditLogs], outbox: [...s.outbox, managerAuthEvent(log, auth.managerPin)] }));
-          clearReviewHold(order.id, reviewHoldKey(hold));
+          clearReviewHold(order.id, reviewHoldKey(hold), { authorized: true });
           return pay;
         },
 
@@ -3023,7 +3023,7 @@ export const useTcheStore = create<TcheState>()(
           });
           // Registro só deste aparelho: o do servidor é o de tchefood_authorize_claim_refunded (server_audit_id).
           set((s) => ({ auditLogs: [log, ...s.auditLogs] }));
-          clearReviewHold(orderId, reviewHoldKey(hold));
+          clearReviewHold(orderId, reviewHoldKey(hold), { authorized: true });
           return { ok: true, data: log };
         },
 

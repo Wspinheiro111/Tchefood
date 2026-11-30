@@ -24,7 +24,7 @@ import {
 } from './terminalGuard';
 import { UniversalEscPosBuilder } from '../../services/printer/escposBuilder';
 import { MercadoPagoPointDriver } from './mercadoPagoPointDriver';
-import { onReviewHoldCleared, reviewHoldsUnsaved, type ReviewHold } from './reviewHolds';
+import { onReviewHoldCleared, reviewHoldsUnsaved, setReviewHold, type ReviewHold } from './reviewHolds';
 
 type ReviewHoldInput = Omit<ReviewHold, 'created_at'>;
 
@@ -370,6 +370,8 @@ export interface StoneUnresolvedItem extends StoneDeepLinkRaw {
   conflicts?: Array<Record<string, unknown>>;
   /** Retornos distintos que passaram do limite do livro e não ficaram guardados (o ack definitivo é recusado). */
   conflicts_dropped?: number | string;
+  /** O livro não guardou todas as impressões digitais: não distingue retransmissão de retorno novo (o ack definitivo é recusado). */
+  fingerprints_saturated?: boolean | string;
   /** Serial lido do aparelho pela ponte no momento da leitura. */
   terminal_serial?: string | null;
 }
@@ -411,23 +413,51 @@ export function ackStoneUnresolved(id: string, rev: string | number): boolean {
  * trava (PIN e conferência com a adquirente feitos pela tela que a libera), a ponte encerra a pendência por uma resolução
  * excepcional com nota, SEM apagar o histórico (P1-75-27). Sem isso a recuperação reapresentaria a trava depois de liberada.
  */
-export function resolveStoneDroppedConflict(hold: { idempotency_key?: string | null; code?: string; order_id: string }): boolean {
+export type StoneResolution = 'resolved' | 'absent' | 'refused';
+
+export function stoneResolutionOutcome(hold: { idempotency_key?: string | null; code?: string; order_id: string; evidence?: Record<string, string> | null }): StoneResolution {
   const key = hold.idempotency_key ?? '';
-  if (!key) return false;
   const bridge = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
-  if (!bridge?.resolve) return false;
+  if (!key || !bridge?.resolve) return 'absent';
   const read = readStoneUnresolved();
-  const item = read.items.find((i) => i.idempotency_key === key && Number(i.conflicts_dropped ?? 0) > 0);
-  if (!item) return false;
+  if (read.status !== 'ok') return 'refused';
+  const item = read.items.find((i) => i.idempotency_key === key && stoneNeedsManager(i));
+  if (!item) return 'absent';
+  // A resolução vale só para a versão que o gerente examinou: o identificador e a versão ficam na evidência da trava
+  // (gravada quando a trava nasceu). Sem elas, ou com o livro em outra versão (retorno novo depois da conferência), a
+  // ponte não é chamada e a pendência volta a pedir conferência (P0-75-34).
+  const ledgerId = hold.evidence?.ledger_id ?? '';
+  const reviewedRev = hold.evidence?.ledger_rev ?? '';
+  if (!ledgerId || !reviewedRev || item.id !== ledgerId || String(item.rev ?? '') !== reviewedRev) return 'refused';
   try {
-    return bridge.resolve(item.id, String(item.rev ?? ''), `Gerente liberou a trava ${hold.code ?? ''} da comanda ${hold.order_id} depois de conferir com a adquirente`) === true;
+    const ok = bridge.resolve(item.id, reviewedRev, `Gerente liberou a trava ${hold.code ?? ''} da comanda ${hold.order_id} depois de conferir com a adquirente`) === true;
+    return ok ? 'resolved' : 'refused';
   } catch {
-    return false;
+    return 'refused';
   }
 }
 
-onReviewHoldCleared((h) => {
-  if (h.acquirer === 'STONE' && Number(h.evidence?.conflitos_descartados ?? 0) > 0) resolveStoneDroppedConflict(h);
+export function resolveStoneDroppedConflict(hold: { idempotency_key?: string | null; code?: string; order_id: string; evidence?: Record<string, string> | null }): boolean {
+  return stoneResolutionOutcome(hold) === 'resolved';
+}
+
+/** Evidência que o livro não guardou por inteiro (retornos passaram do limite ou impressões saturadas): só o gerente encerra. */
+function stoneNeedsManager(i: Partial<StoneUnresolvedItem>): boolean {
+  return Number(i.conflicts_dropped ?? 0) > 0 || i.fingerprints_saturated === true || i.fingerprints_saturated === 'true';
+}
+
+onReviewHoldCleared((h, opts) => {
+  if (h.acquirer !== 'STONE') return;
+  if (!(Number(h.evidence?.conflitos_descartados ?? 0) > 0 || h.evidence?.impressoes_saturadas === 'true')) return;
+  // Só a liberação autorizada pelo gerente aciona a resolução excepcional; uma limpeza genérica não encerra a pendência
+  // nativa (ela volta a pedir conferência na recuperação).
+  if (!opts.authorized) return;
+  if (stoneResolutionOutcome(h) !== 'refused') return;
+  // A ponte recusou (livro mudou depois da conferência, ou resolução sem sucesso): a trava NÃO sai de vez. Volta com a
+  // evidência atual, para o gerente conferir a versão nova (P0-75-34, P2-75-09).
+  const read = readStoneUnresolved();
+  const current = read.status === 'ok' ? read.items.find((i) => i.idempotency_key === h.idempotency_key) : undefined;
+  setReviewHold({ ...h, evidence: { ...(h.evidence ?? {}), ...(current ? stoneEvidence(current) : {}) } });
 });
 
 /**
@@ -517,6 +547,10 @@ export function stoneEvidence(item: Partial<StoneUnresolvedItem>): Record<string
   if (item.state !== undefined) ev.ledger_state = String(item.state);
   if (item.storage_failed) ev.storage_failed = item.storage_failed;
   if (item.conflicts_dropped !== undefined && Number(item.conflicts_dropped) > 0) ev.conflitos_descartados = String(item.conflicts_dropped);
+  if (item.fingerprints_saturated === true || item.fingerprints_saturated === 'true') ev.impressoes_saturadas = 'true';
+  // Versão do livro que o gerente vai examinar: a resolução excepcional só vale para ela (P0-75-34).
+  if (item.id) ev.ledger_id = String(item.id);
+  if (item.rev !== undefined && item.rev !== null) ev.ledger_rev = String(item.rev);
   return ev;
 }
 
@@ -553,7 +587,7 @@ export interface StoneRecoveryDeps {
  * conflito, sem resultado ou ambíguo nunca confere: vira trava de conferência.
  */
 export function stonePaymentMatches(item: StoneUnresolvedItem, p: StonePaymentView): boolean {
-  if (item.state !== 'result' || (item.conflicts ?? []).length > 0 || Number(item.conflicts_dropped ?? 0) > 0) return false;
+  if (item.state !== 'result' || (item.conflicts ?? []).length > 0 || stoneNeedsManager(item)) return false;
   // Identidade da operação original: a mesma comanda, a mesma adquirente e a mesma maquininha (P1-75-25).
   if (p.order_id !== undefined && item.order_ref && p.order_id !== item.order_ref) return false;
   if (p.acquirer !== undefined && p.acquirer !== 'STONE') return false;

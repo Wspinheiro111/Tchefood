@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { setReviewHold, clearReviewHold } from '../lib/payments/reviewHolds';
+import { setReviewHold, clearReviewHold, getReviewHold } from '../lib/payments/reviewHolds';
 import { acknowledgeStoneChargeChecked, stonePaymentMatches, StonePosDriver, stoneEvidence, type ChargeRequest, type StoneUnresolvedItem } from '../lib/payments/drivers';
 import type { StoneDeepLinkRaw } from '../lib/payments/terminalGuard';
 
@@ -106,17 +106,79 @@ describe('P1-75-25: a recuperação confere comanda, adquirente e maquininha', (
   it('conflitos descartados nunca conferem', () => expect(stonePaymentMatches({ ...item, conflicts_dropped: 1 }, pay)).toBe(false));
 });
 
-describe('P1-75-27: liberar a trava com retornos descartados encerra a pendência na ponte', () => {
-  it('chama resolve da ponte com a versão e uma nota; trava sem descartados não chama', () => {
+describe('P0-75-34 / P2-75-09: resolução excepcional só da versão que o gerente conferiu, e só com autorização', () => {
+  const holdBase = { order_id: 'o-d', amount: 1, reason: 'x', code: 'STONE_RECOVERED_CONFLICT', method: 'CREDIT' as const, acquirer: 'STONE' as const, terminal_id: null, terminal_serial: null, idempotency_key: 'KD', item_ids: [] };
+  const item = (rev: number) => ({ id: 'r9', request_id: 'r9', state: 'conflict', rev, idempotency_key: 'KD', conflicts_dropped: 3 });
+  function bridge(rev: () => number, resolveOk = true) {
     const calls: string[] = [];
-    g.window = { StoneBridge: { unresolved: () => JSON.stringify([{ id: 'r9', request_id: 'r9', state: 'conflict', rev: 4, idempotency_key: 'KD', conflicts_dropped: 3 }]), resolve: (id: string, rev: string, note: string) => { calls.push(`${id}@${rev}:${note}`); return true; } } };
-    const base = { order_id: 'o-d', amount: 1, reason: 'x', code: 'STONE_RECOVERED_CONFLICT', method: 'CREDIT' as const, acquirer: 'STONE' as const, terminal_id: null, terminal_serial: null, idempotency_key: 'KD', item_ids: [] };
-    setReviewHold({ ...base, evidence: { conflitos_descartados: '3' } });
-    clearReviewHold('o-d', 'KD');
+    g.window = { StoneBridge: { unresolved: () => JSON.stringify([item(rev())]), resolve: (id: string, r: string, note: string) => { calls.push(`${id}@${r}:${note}`); return resolveOk; } } };
+    return calls;
+  }
+  const evidenceAt = (rev: number) => stoneEvidence(item(rev) as unknown as Partial<StoneUnresolvedItem>);
+
+  it('a evidência da trava guarda o identificador e a versão do livro que o gerente vai conferir', () => {
+    expect(evidenceAt(4)).toMatchObject({ ledger_id: 'r9', ledger_rev: '4', conflitos_descartados: '3' });
+  });
+
+  it('liberação autorizada da mesma versão: a ponte resolve exatamente a versão conferida', () => {
+    const calls = bridge(() => 4);
+    setReviewHold({ ...holdBase, evidence: evidenceAt(4) });
+    clearReviewHold('o-d', 'KD', { authorized: true });
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatch(/^r9@4:Gerente liberou a trava/);
-    setReviewHold({ ...base, idempotency_key: 'KE', evidence: { atk: '1' } });
-    clearReviewHold('o-d', 'KE');
+    expect(getReviewHold('o-d')).toBeNull();
+  });
+
+  it('o livro foi para a versão 5 depois da conferência da 4: a ponte NÃO é chamada e a trava volta com a evidência nova', () => {
+    const calls = bridge(() => 5);
+    setReviewHold({ ...holdBase, evidence: evidenceAt(4) });
+    clearReviewHold('o-d', 'KD', { authorized: true });
+    expect(calls).toHaveLength(0);
+    const back = getReviewHold('o-d');
+    expect(back?.evidence).toMatchObject({ ledger_id: 'r9', ledger_rev: '5' });
+    clearReviewHold('o-d');
+  });
+
+  it('a ponte recusa a resolução: a trava NÃO sai de vez', () => {
+    const calls = bridge(() => 4, false);
+    setReviewHold({ ...holdBase, evidence: evidenceAt(4) });
+    clearReviewHold('o-d', 'KD', { authorized: true });
     expect(calls).toHaveLength(1);
+    expect(getReviewHold('o-d')?.code).toBe('STONE_RECOVERED_CONFLICT');
+    clearReviewHold('o-d');
+  });
+
+  it('liberação genérica, sem autorização do gerente: nenhuma resolução excepcional', () => {
+    const calls = bridge(() => 4);
+    setReviewHold({ ...holdBase, evidence: evidenceAt(4) });
+    clearReviewHold('o-d', 'KD');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('trava antiga, sem identificador e versão na evidência: não resolve e volta com a versão atual para conferir', () => {
+    const calls = bridge(() => 4);
+    setReviewHold({ ...holdBase, evidence: { conflitos_descartados: '3' } });
+    clearReviewHold('o-d', 'KD', { authorized: true });
+    expect(calls).toHaveLength(0);
+    expect(getReviewHold('o-d')?.evidence).toMatchObject({ ledger_rev: '4' });
+    clearReviewHold('o-d');
+  });
+
+  it('trava sem retornos descartados nem impressões saturadas nunca aciona a ponte', () => {
+    const calls = bridge(() => 4);
+    setReviewHold({ ...holdBase, idempotency_key: 'KE', evidence: { atk: '1' } });
+    clearReviewHold('o-d', 'KE', { authorized: true });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('impressões saturadas também exigem a resolução do gerente e a versão conferida', () => {
+    const calls: string[] = [];
+    g.window = { StoneBridge: { unresolved: () => JSON.stringify([{ id: 'r9', request_id: 'r9', state: 'conflict', rev: 7, idempotency_key: 'KD', fingerprints_saturated: true }]), resolve: (id: string, r: string) => { calls.push(`${id}@${r}`); return true; } } };
+    const ev = stoneEvidence({ id: 'r9', state: 'conflict', rev: 7, fingerprints_saturated: true });
+    expect(ev).toMatchObject({ impressoes_saturadas: 'true', ledger_rev: '7' });
+    setReviewHold({ ...holdBase, evidence: ev });
+    clearReviewHold('o-d', 'KD', { authorized: true });
+    expect(calls).toEqual(['r9@7']);
+    expect(stonePaymentMatches({ id: 'r', request_id: 'r', state: 'result', fingerprints_saturated: true } as StoneUnresolvedItem, { status: 'APPROVED', amount: 1, method: 'DEBIT', nsu: '1', authorization_code: '1', order_id: 'o1', acquirer: 'STONE', terminal_serial: 'S1' })).toBe(false);
   });
 });

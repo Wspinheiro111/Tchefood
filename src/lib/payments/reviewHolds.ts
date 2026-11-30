@@ -286,13 +286,18 @@ export function setReviewHold(hold: Omit<ReviewHold, 'created_at'> & { created_a
  * Tira a trava do pagamento `key` (reviewHoldKey). Sem `key`: tira todas as travas da comanda (só para
  * limpeza e testes; as telas sempre dizem qual trava resolveram).
  */
-const clearedListeners = new Set<(h: ReviewHold) => void>();
+const clearedListeners = new Set<(h: ReviewHold, opts: ClearOptions) => void>();
+
+/** `authorized`: a liberação passou pela autorização do gerente (PIN conferido). Só ela pode acionar a resolução excepcional da Stone. */
+export interface ClearOptions {
+  authorized?: boolean;
+}
 /** Quem precisa saber que uma trava foi liberada (ex.: a ponte da Stone encerra a pendência que ela segurava). */
-export function onReviewHoldCleared(fn: (h: ReviewHold) => void): void {
+export function onReviewHoldCleared(fn: (h: ReviewHold, opts: ClearOptions) => void): void {
   clearedListeners.add(fn);
 }
 
-export function clearReviewHold(orderId: string, key?: string) {
+export function clearReviewHold(orderId: string, key?: string, opts: ClearOptions = {}) {
   load();
   const removed: Array<[string, null]> = [];
   const cleared: ReviewHold[] = [];
@@ -317,7 +322,7 @@ export function clearReviewHold(orderId: string, key?: string) {
   for (const h of cleared) {
     for (const fn of clearedListeners) {
       try {
-        fn(h);
+        fn(h, opts);
       } catch {
         // Quem escuta falhar nunca impede a liberação da trava.
       }

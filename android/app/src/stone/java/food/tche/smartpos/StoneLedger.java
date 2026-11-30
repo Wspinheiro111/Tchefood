@@ -102,6 +102,8 @@ final class StoneLedger {
         final List<Map<String, String>> conflicts = new ArrayList<>();
         /** Retornos distintos que passaram do limite e não puderam ficar guardados (só a impressão digital resta). */
         int conflictsDropped;
+        /** Alguma impressão digital não coube (limite): o livro não distingue mais retransmissão de retorno novo (P2-75-32). */
+        boolean fpSaturated;
         /** Impressões digitais (SHA-256) de todo retorno já recebido para esta cobrança: sobrevivem à poda do resultado cru. */
         final java.util.LinkedHashSet<String> fingerprints = new java.util.LinkedHashSet<>();
         /** Resolução excepcional (gerente, depois de conferir com a adquirente): quando e por quê. O histórico de conflitos fica. */
@@ -122,6 +124,7 @@ final class StoneLedger {
         final Map<String, String> result;
         final List<Map<String, String>> conflicts;
         final int conflictsDropped;
+        final boolean fpSaturated;
         /** O disco não gravou a última mudança: este é o único exemplar da evidência. */
         final boolean storageFailed;
 
@@ -140,6 +143,7 @@ final class StoneLedger {
             for (Map<String, String> c : e.conflicts) cs.add(java.util.Collections.unmodifiableMap(new LinkedHashMap<>(c)));
             this.conflicts = java.util.Collections.unmodifiableList(cs);
             this.conflictsDropped = e.conflictsDropped;
+            this.fpSaturated = e.fpSaturated;
             this.storageFailed = storageFailed;
         }
     }
@@ -298,6 +302,17 @@ final class StoneLedger {
             for (Map<String, String> c : hit.conflicts) {
                 if (c.equals(params)) return new Receive(Match.DUPLICATE, new Snapshot(hit, false), true);
             }
+            if (hit.fingerprints.size() >= MAX_FINGERPRINTS) {
+                // Saturado: este retorno pode ser retransmissão antiga ou retorno novo, o livro não sabe. Nunca afirma que é
+                // "outro retorno distinto" (não conta como descartado); fica marcado e só o gerente encerra (P2-75-32).
+                if (CONFLICT.equals(hit.state) && hit.fpSaturated) return new Receive(Match.CONFLICT, new Snapshot(hit, unsavedCache != null), true);
+                hit.fpSaturated = true;
+                if (hit.conflicts.size() < MAX_CONFLICTS) hit.conflicts.add(new LinkedHashMap<>(params));
+                hit.state = CONFLICT;
+                hit.rev++;
+                boolean sat = save(all);
+                return new Receive(Match.CONFLICT, new Snapshot(hit, !sat), sat);
+            }
             if (hit.conflicts.size() >= MAX_CONFLICTS) {
                 // O primeiro e o mais recente ficam; o do meio sai e isso é marcado (nunca some em silêncio).
                 hit.conflicts.remove(1);
@@ -350,10 +365,9 @@ final class StoneLedger {
         if (e == null) return false;
         if (e.rev != expectedRev) return false;
         // Evidência que não coube no livro: o ack comum não vale; só a resolução excepcional encerra.
-        if (!forced && CONFLICT.equals(e.state) && e.conflictsDropped > 0) return false;
+        if (!forced && CONFLICT.equals(e.state) && (e.conflictsDropped > 0 || e.fpSaturated)) return false;
         String oldState = e.state;
         String oldResolution = e.resolution;
-        boolean hadUnsaved = unsavedCache != null;
         if (RESULT.equals(e.state) || UNMATCHED.equals(e.state) || CONFLICT.equals(e.state)) e.state = DELIVERED;
         else if (LOST.equals(e.state)) e.state = LOST_ACKED; // ainda não chegou resposta: o retorno tardio não pode ser descartado
         else return true; // já entregue/conferido: nada a mudar
@@ -363,8 +377,10 @@ final class StoneLedger {
         e.rev--;
         e.state = oldState;
         e.resolution = oldResolution;
-        // A memória volta a ser igual ao disco: só continua "não gravado" o que já estava assim antes.
-        unsavedCache = hadUnsaved ? all : null;
+        // O estado anterior vira a fonte de verdade em memória até uma gravação confirmar: o SharedPreferences pode ter mudado
+        // o que lê mesmo com commit() falso, então reler dele poderia esconder a pendência (P1-75-33). Enquanto não gravar,
+        // a pendência continua visível, marcada como não gravada, e nenhuma cobrança nova abre (begin).
+        unsavedCache = all;
         return false;
     }
 
@@ -388,6 +404,7 @@ final class StoneLedger {
 
     private static void remember(Entry e, String fp) {
         if (e.fingerprints.size() < MAX_FINGERPRINTS) e.fingerprints.add(fp);
+        else if (!e.fingerprints.contains(fp)) e.fpSaturated = true;
     }
 
     /** Impressão digital estável (SHA-256) do retorno já filtrado: mesmos campos e valores, qualquer ordem. */
@@ -483,6 +500,7 @@ final class StoneLedger {
                     case "opened": e.opened = "1".equals(v); break;
                     case "rev": e.rev = Math.max(1, parseLong(v)); break;
                     case "kres": e.resolution = v; break;
+                    case "ksat": e.fpSaturated = "1".equals(v); break;
                     case "kdrop": e.conflictsDropped = (int) Math.max(0, parseLong(v)); break;
                     case "fps": for (String f : v.split(",")) if (!f.isEmpty()) e.fingerprints.add(f); break;
                     default:
@@ -516,6 +534,7 @@ final class StoneLedger {
             put(sb, "opened", e.opened ? "1" : "0");
             put(sb, "rev", Long.toString(e.rev));
             if (e.conflictsDropped > 0) put(sb, "kdrop", Integer.toString(e.conflictsDropped));
+            if (e.fpSaturated) put(sb, "ksat", "1");
             if (!e.resolution.isEmpty()) put(sb, "kres", e.resolution);
             if (!e.fingerprints.isEmpty()) put(sb, "fps", String.join(",", e.fingerprints));
             for (Map.Entry<String, String> r : e.result.entrySet()) put(sb, "r." + r.getKey(), r.getValue() == null ? "" : r.getValue());
