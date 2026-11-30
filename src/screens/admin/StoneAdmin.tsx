@@ -42,18 +42,30 @@ export function StoneAdmin() {
 
 function StoneRow({ terminal, canEdit }: { terminal: PosTerminal; canEdit: boolean }) {
   const save = useTcheStore((s) => s.saveStoneTerminal);
-  // Edição em andamento: null = o campo mostra sempre o nome atual do cadastro (acompanha o que outro aparelho mudou).
-  // `base` é o nome que estava no cadastro quando a pessoa começou a digitar (para avisar de alteração concorrente).
-  const [edit, setEdit] = useState<{ text: string; base: string } | null>(null);
+  // Edição do nome que a pessoa digitou. Só conta como edição PENDENTE enquanto difere do nome que estava no cadastro
+  // quando ela começou (`base`), com a mesma normalização do salvamento (trim). Edição desfeita (voltou ao nome de
+  // partida) deixa de contar: se o cadastro mudar por fora, o campo acompanha, sem aviso e sem habilitar Salvar.
+  const [typed, setTyped] = useState<{ text: string; base: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const edit = typed && (typed.text.trim() !== typed.base || typed.base === terminal.name) ? typed : null;
   const name = edit?.text ?? terminal.name;
-  const concurrent = edit !== null && edit.base !== terminal.name;
-  const apply = (draft: { name: string; active: boolean }) => {
-    const r = save({ id: terminal.id, name: draft.name, serial_number: terminal.serial_number, active: draft.active });
-    if (!r.ok) return setError(r.error);
+  const changed = edit !== null && name.trim() !== terminal.name;
+  const concurrent = changed && edit.base !== terminal.name;
+  const failed = (message: string) => setError(message);
+  // Salvar o nome e ligar/desligar são operações separadas: só o salvamento do nome encerra a edição do nome.
+  const saveName = () => {
+    const r = save({ id: terminal.id, name, serial_number: terminal.serial_number, active: terminal.online });
+    if (!r.ok) return failed(r.error);
     setError(null);
-    setEdit(null);
-    toast.success(draft.active ? `${r.data.name}: salva.` : `${r.data.name}: desativada no caixa.`);
+    setTyped(null);
+    toast.success(`${r.data.name}: salva.`);
+  };
+  const setActive = (active: boolean) => {
+    // Usa o nome do cadastro: a edição pendente continua no campo, para a pessoa salvar (ou não) depois.
+    const r = save({ id: terminal.id, name: terminal.name, serial_number: terminal.serial_number, active });
+    if (!r.ok) return failed(r.error);
+    setError(null);
+    toast.success(active ? `${r.data.name}: ativa no caixa.` : `${r.data.name}: desativada no caixa.`);
   };
   return (
     <li className={`rounded-xl border-2 p-3 ${terminal.online ? 'border-verde bg-verde/10' : 'border-slate-300 bg-base'}`} data-testid={`stone-${terminal.serial_number}`}>
@@ -64,10 +76,10 @@ function StoneRow({ terminal, canEdit }: { terminal: PosTerminal; canEdit: boole
       <div className="mb-1 break-all font-mono text-xs text-slate-600">{terminal.serial_number}</div>
       {canEdit && (
         <div className="mt-2 grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
-          <Field label="Nome no caixa"><TextInput value={name} maxLength={50} onChange={(e) => setEdit({ text: e.target.value, base: edit?.base ?? terminal.name })} /></Field>
-          <Btn variant="secondary" disabled={edit === null || name.trim() === terminal.name} onClick={() => apply({ name, active: terminal.online })}>Salvar nome</Btn>
+          <Field label="Nome no caixa"><TextInput value={name} maxLength={50} onChange={(e) => setTyped({ text: e.target.value, base: edit?.base ?? terminal.name })} /></Field>
+          <Btn variant="secondary" disabled={!changed} onClick={saveName}>Salvar nome</Btn>
           {concurrent && <p role="alert" className="text-sm font-semibold text-brasa sm:col-span-2" data-testid="stone-name-conflict">O nome foi alterado em outro aparelho para "{terminal.name}". Salvar troca esse nome pelo que você digitou.</p>}
-          <div className="sm:col-span-2"><Toggle checked={terminal.online} label="Ativa no caixa" disabled={!terminal.online && !STONE_CLOUD_DRIVER_READY} onChange={(v) => apply({ name: terminal.name, active: v })} /></div>
+          <div className="sm:col-span-2"><Toggle checked={terminal.online} label="Ativa no caixa" disabled={!terminal.online && !STONE_CLOUD_DRIVER_READY} onChange={setActive} /></div>
         </div>
       )}
       <FormError error={error} />

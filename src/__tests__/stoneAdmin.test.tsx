@@ -165,6 +165,57 @@ describe('tela Stone nuvem', () => {
     expect(events().map((e) => (e as { terminal_edit_fields?: string[] }).terminal_edit_fields)).toEqual([['name']]);
   });
 
+  it('P2-03: desativar com o nome em edição preserva o texto digitado; sobe só `online`, e salvar depois sobe só `name`', () => {
+    withCloud();
+    expect(st().login('8888').ok).toBe(true);
+    const demo = st().terminals.find((t) => t.serial_number === 'STONE-01')!;
+    expect(demo.online).toBe(true);
+    render(<StoneAdmin />);
+    const row = () => screen.getByTestId('stone-STONE-01');
+    fireEvent.change(within(row()).getByDisplayValue(demo.name), { target: { value: 'Stone Frente' } });
+    useTcheStore.setState({ outbox: [] } as never);
+    fireEvent.click(within(row()).getByRole('switch', { name: /Ativa no caixa/ }));
+    const after = () => st().terminals.find((t) => t.id === demo.id)!;
+    expect(after().online).toBe(false);
+    expect(after().name).toBe(demo.name);
+    expect((within(row()).getByDisplayValue('Stone Frente') as HTMLInputElement).value).toBe('Stone Frente');
+    expect(events().map((e) => (e as { terminal_edit_fields?: string[] }).terminal_edit_fields)).toEqual([['online']]);
+    const saveBtn = within(row()).getByRole('button', { name: 'Salvar nome' }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.click(saveBtn);
+    expect(after().name).toBe('Stone Frente');
+    expect(after().online).toBe(false);
+    expect(events().map((e) => (e as { terminal_edit_fields?: string[] }).terminal_edit_fields)).toEqual([['online'], ['name']]);
+  });
+
+  it('P2-04: edição desfeita não é edição pendente: o campo acompanha a renomeação de outro aparelho, sem aviso, sem Salvar e sem evento', () => {
+    withCloud();
+    expect(st().login('8888').ok).toBe(true);
+    const r = st().saveStoneTerminal({ name: 'Stone Caixa', serial_number: 'ABC12345', active: false });
+    if (!r.ok) throw new Error('falhou');
+    render(<StoneAdmin />);
+    const row = () => screen.getByTestId('stone-ABC12345');
+    const input = () => within(row()).getByRole('textbox') as HTMLInputElement;
+    const saveBtn = () => within(row()).getByRole('button', { name: 'Salvar nome' }) as HTMLButtonElement;
+    fireEvent.change(input(), { target: { value: 'Stone Frente' } });
+    expect(saveBtn().disabled).toBe(false);
+    // Desfaz (com espaço sobrando: o salvamento também corta).
+    fireEvent.change(input(), { target: { value: 'Stone Caixa ' } });
+    expect(saveBtn().disabled).toBe(true);
+    useTcheStore.setState({ outbox: [] } as never);
+    act(() => useTcheStore.setState((s) => ({ terminals: s.terminals.map((t) => (t.id === r.data.id ? { ...t, name: 'Stone Balcão' } : t)) })));
+    expect(input().value).toBe('Stone Balcão');
+    expect(screen.queryByTestId('stone-name-conflict')).toBeNull();
+    expect(saveBtn().disabled).toBe(true);
+    expect(events()).toHaveLength(0);
+    // E continua dando para editar a partir do nome novo (o espaço no fim não some enquanto se digita).
+    fireEvent.change(input(), { target: { value: 'Stone Balcão ' } });
+    expect(input().value).toBe('Stone Balcão ');
+    fireEvent.change(input(), { target: { value: 'Stone Balcão 2' } });
+    expect(saveBtn().disabled).toBe(false);
+    expect(screen.queryByTestId('stone-name-conflict')).toBeNull();
+  });
+
   it('cadastro com série inválida mostra o erro e não cria', () => {
     withCloud();
     expect(st().login('8888').ok).toBe(true);
