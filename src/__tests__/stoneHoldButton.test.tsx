@@ -805,6 +805,18 @@ describe('rodada 14: painel do valor retido da Stone (StoneRetainedPanel)', () =
     render(<StoneRetainedPanel orderId={ORDER} label="Mesa 1" />);
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.queryByText(STONE_RETAINED_TITLE)).toBeNull();
+    cleanup();
+    // APK da Stone sem maquininha cadastrada: a cobrança embarcada não usa o cadastro, o aviso tem de aparecer.
+    const w = window as unknown as { StoneBridge?: unknown };
+    const before = w.StoneBridge;
+    w.StoneBridge = { pay: () => true };
+    try {
+      render(<StoneRetainedPanel orderId={ORDER} label="Mesa 1" />);
+      expect(await screen.findByText(STONE_RETAINED_TITLE)).toBeTruthy();
+    } finally {
+      cleanup();
+      w.StoneBridge = before;
+    }
   });
 });
 

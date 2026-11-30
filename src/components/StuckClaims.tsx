@@ -267,9 +267,14 @@ export const STONE_RETAINED_TEXT =
 export const STONE_RETAINED_PENDING = 'A maquininha enviou um retorno desta cobrança: resolva no aparelho que cobrou (estorno com o PIN do gerente).';
 const RETAINED_POLL_MS = 10_000;
 
-/** Valores retidos de cobranças da Stone nativa desta conta, lidos do servidor. Só em loja na nuvem com maquininha Stone. */
+/** O APK da Stone cobra pela ponte embarcada sem maquininha cadastrada: a ponte presente já basta para haver valor retido. */
+function hasStoneBridge(): boolean {
+  return typeof window !== 'undefined' && typeof (window as unknown as { StoneBridge?: { pay?: unknown } }).StoneBridge?.pay === 'function';
+}
+
+/** Valores retidos de cobranças da Stone nativa desta conta, lidos do servidor. Só em loja na nuvem com maquininha Stone (cadastrada ou o próprio aparelho). */
 export function useStoneRetained(orderId: string): { items: StoneRetained[]; refresh: () => void } {
-  const active = useTcheStore((s) => requirePaymentClaim(s) && s.terminals.some((t) => t.acquirer === 'STONE'));
+  const active = useTcheStore((s) => requirePaymentClaim(s) && (s.terminals.some((t) => t.acquirer === 'STONE') || hasStoneBridge()));
   const [items, setItems] = useState<StoneRetained[]>([]);
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
