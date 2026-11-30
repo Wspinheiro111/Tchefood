@@ -194,7 +194,7 @@ export function NfceViewer({ orderId, onClose }: { orderId: string; onClose: () 
           <ThermalPaper job={{ title: 'DANFE', lines: danfe.top }} qr={doc.qr_url} footer={danfe.bottom} />
         </div>
       ) : (
-        <pre className="scroll-thin max-h-[55vh] overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] leading-4 text-emerald-800">{json}</pre>
+        <pre className="scroll-thin max-h-[55vh] overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-3 text-[9px] leading-4 text-emerald-800">{json}</pre>
       )}
     </Sheet>
   );

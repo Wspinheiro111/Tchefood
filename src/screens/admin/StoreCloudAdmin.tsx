@@ -785,7 +785,7 @@ function RejectedPaymentRecovery({ eventId, result, busy, managerOnly }: { event
           onClick={() => {
             const r = withdrawRejectedPayment(eventId, { managerPin: pin, reason });
             if (r.ok) {
-              toast.alert(`⚠️ ${r.message}`);
+              toast.alert(`${r.message}`);
               void syncOnce();
             } else toast.error(r.error);
             setPin('');

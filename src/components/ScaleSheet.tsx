@@ -17,7 +17,7 @@ const TARE_PRESETS = [
 ];
 
 /**
- * ⚖️ Lançar Buffet a Quilo: lê a balança (Toledo/Filizola pela serial ou o
+ * Lançar Buffet a Quilo: lê a balança (Toledo/Filizola pela serial ou o
  * simulador), desconta a tara do prato e manda o prato pesado para a bandeja.
  */
 export function ScaleSheet({ orderId, open, onClose }: { orderId: string; open: boolean; onClose: () => void }) {
@@ -103,7 +103,7 @@ export function ScaleSheet({ orderId, open, onClose }: { orderId: string; open: 
     if (!product || gross === null) return;
     const r = addWeighed(orderId, product.id, gross, tare, source);
     if (!r.ok) return toast.error(r.error);
-    toast.success(`⚖️ ${r.data.quantity.toFixed(3).replace('.', ',')} kg de ${product.name} na bandeja (${formatBRL(total)}).`);
+    toast.success(`${r.data.quantity.toFixed(3).replace('.', ',')} kg de ${product.name} na bandeja (${formatBRL(total)}).`);
     onClose();
   };
 
@@ -128,7 +128,7 @@ export function ScaleSheet({ orderId, open, onClose }: { orderId: string; open: 
 
       {/* Visor digital da balança: fica escuro de propósito, imita o LCD do aparelho. */}
       <div className="mb-3 rounded-2xl border-4 border-slate-300 bg-black p-3 text-right font-mono">
-        <div className="flex justify-between text-[11px] font-bold uppercase text-slate-500">
+        <div className="flex justify-between text-[9px] font-bold uppercase text-slate-500">
           <span>{source === 'MANUAL' && gross !== null ? 'Digitado' : 'Toledo · Filizola'}</span>
           <span className={display.tone === 'ok' ? 'text-emerald-500' : display.tone === 'error' ? 'text-rose-500' : 'text-amber-500'}>
             {display.tone === 'ok' ? '● ESTÁVEL' : display.tone === 'error' ? '● ERRO' : busy ? '● PESANDO' : '○ AGUARDANDO'}

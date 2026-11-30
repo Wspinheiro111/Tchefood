@@ -24,7 +24,7 @@ export function LoginScreen({ onHelp }: { onHelp?: () => void } = {}) {
   };
 
   return (
-    <div className="flex min-h-full flex-col items-center justify-center bg-gradient-to-b from-base to-surface px-4 py-8">
+    <div className="flex min-h-full flex-col items-center justify-center bg-surface px-4 py-8">
       <div className="mb-6 flex flex-col items-center text-center">
         <h1 className="mb-2">
           <BrandLogo effect className="h-20 w-auto max-w-[min(90vw,360px)] sm:h-24" />

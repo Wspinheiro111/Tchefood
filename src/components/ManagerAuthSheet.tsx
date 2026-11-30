@@ -109,7 +109,7 @@ export function ManagerAuthSheet<T>({ open, onClose, title, summary, confirmLabe
     setBusy(false);
     if (gen !== openGen.current) {
       // Resposta de uma abertura anterior: só avisa, sem fechar nem escrever no modal de agora.
-      if (res.ok) toast.alert(successMessage ?? '🔔 Registrado em audit_logs e alerta enviado ao WhatsApp do proprietário.');
+      if (res.ok) toast.alert(successMessage ?? 'Registrado em audit_logs e alerta enviado ao WhatsApp do proprietário.');
       else toast.error(res.error);
       return;
     }
@@ -120,7 +120,7 @@ export function ManagerAuthSheet<T>({ open, onClose, title, summary, confirmLabe
       vibrate([80, 40, 80]);
       return;
     }
-    toast.alert(successMessage ?? '🔔 Registrado em audit_logs e alerta enviado ao WhatsApp do proprietário.');
+    toast.alert(successMessage ?? 'Registrado em audit_logs e alerta enviado ao WhatsApp do proprietário.');
     onSuccess(res.data);
     onClose();
   };
@@ -149,7 +149,7 @@ export function ManagerAuthSheet<T>({ open, onClose, title, summary, confirmLabe
           <button
             key={r}
             onClick={() => setReason(r)}
-            className={`min-h-touch rounded-full px-3 text-sm font-medium ${reason === r ? 'bg-ouro text-slate-950' : 'bg-slate-200 text-slate-800'}`}
+            className={`min-h-touch rounded px-3 text-sm font-medium ${reason === r ? 'bg-ouro text-slate-950' : 'bg-slate-200 text-slate-800'}`}
           >
             {r}
           </button>
@@ -162,7 +162,7 @@ export function ManagerAuthSheet<T>({ open, onClose, title, summary, confirmLabe
         onChange={(e) => setReason(e.target.value.slice(0, MAX_REASON_LENGTH))}
         rows={2}
         placeholder="Descreva o motivo…"
-        className="mb-4 w-full rounded-xl border border-slate-300 bg-base p-3 text-[1rem] text-slate-900 outline-none focus:border-ouro"
+        className="mb-4 w-full rounded-xl border border-slate-300 bg-base p-3 text-[0.8rem] text-slate-900 outline-none focus:border-ouro"
       />
 
       <p className="mb-2 text-center text-sm font-semibold text-slate-700">PIN do Gerente</p>

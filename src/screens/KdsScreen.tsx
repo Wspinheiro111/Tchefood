@@ -10,9 +10,9 @@ import { FULFILLMENT_LABEL, formatPickupNumber } from '../lib/kiosk';
 type Filter = 'ALL' | 'GRILL' | 'KITCHEN' | 'BAR';
 const FILTERS: Array<{ key: Filter; label: string; icon: typeof Flame }> = [
   { key: 'ALL', label: 'Todos', icon: LayoutGrid },
-  { key: 'GRILL', label: '🔥 Parrilla', icon: Flame },
-  { key: 'KITCHEN', label: '🍳 Cozinha', icon: ChefHat },
-  { key: 'BAR', label: '🍺 Bar / Copa', icon: GlassWater },
+  { key: 'GRILL', label: 'Parrilla', icon: Flame },
+  { key: 'KITCHEN', label: 'Cozinha', icon: ChefHat },
+  { key: 'BAR', label: 'Bar / Copa', icon: GlassWater },
 ];
 
 const NEXT_LABEL: Partial<Record<ItemStatus, string>> = {
@@ -93,7 +93,7 @@ export function KdsScreen() {
   useEffect(() => {
     if (pendingCount > prev.current) {
       if (sound) playDispatchChime();
-      toast.alert(`🔔 ${pendingCount - prev.current} novo(s) item(ns) na produção`);
+      toast.alert(`${pendingCount - prev.current} novo(s) item(ns) na produção`);
     }
     prev.current = pendingCount;
   }, [pendingCount, sound]);
@@ -141,7 +141,7 @@ export function KdsScreen() {
     const r = advanceItems(ids);
     if (!r.ok) return toast.error(r.error);
     if (fromStatus === 'PREPARING' && sound) playDispatchChime();
-    if (fromStatus === 'PREPARING') toast.success(pickup ? '✅ Pronto! Quando o pedido todo ficar pronto, a senha é chamada no painel.' : '✅ Pronto! Garçom avisado no mapa de mesas.');
+    if (fromStatus === 'PREPARING') toast.success(pickup ? 'Pronto! Quando o pedido todo ficar pronto, a senha é chamada no painel.' : 'Pronto! Garçom avisado no mapa de mesas.');
   };
 
   const counts = useMemo(() => {
@@ -165,12 +165,12 @@ export function KdsScreen() {
       <div className="scroll-thin -mx-3 mb-3 flex gap-2 overflow-x-auto px-3">
         {FILTERS.map((f) => (
           <button key={f.key} onClick={() => setFilter(f.key)} className={`flex min-h-touch-lg shrink-0 items-center gap-2 rounded-xl px-5 text-lg font-bold ${filter === f.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
-            {f.label} <span className="rounded-full bg-black/10 px-2 text-sm">{counts[f.key]}</span>
+            {f.label} <span className="rounded bg-black/10 px-2 text-sm">{counts[f.key]}</span>
           </button>
         ))}
         {canSoldOut && (
           <button onClick={() => setSoldOutOpen(true)} className="ml-auto flex min-h-touch-lg shrink-0 items-center gap-2 rounded-xl bg-surface px-5 text-lg font-bold text-rose-600">
-            <Ban className="h-5 w-5" /> Esgotados <span className="rounded-full bg-black/10 px-2 text-sm">{soldOutCount}</span>
+            <Ban className="h-5 w-5" /> Esgotados <span className="rounded bg-black/10 px-2 text-sm">{soldOutCount}</span>
           </button>
         )}
       </div>
@@ -219,7 +219,7 @@ export function KdsScreen() {
                     {t.pickup.fromKiosk ? <MonitorSmartphone className="h-3 w-3" /> : <ShoppingBag className="h-3 w-3" />} {t.pickup.fromKiosk ? 'Totem' : `Caixa: ${t.waiterName}`} · pago
                   </Badge>
                 ) : t.fromQr ? (
-                  <Badge className="bg-sky-500 text-white"><Smartphone className="h-3 w-3" /> 📱 Pedido via QR Code</Badge>
+                  <Badge className="bg-sky-500 text-white"><Smartphone className="h-3 w-3" /> Pedido via QR Code</Badge>
                 ) : (
                   <span className="font-semibold">Garçom: {t.fromQr ? '-' : t.waiterName}</span>
                 )}
@@ -278,7 +278,7 @@ function SoldOutSheet({ filter, onClose }: { filter: Filter; onClose: () => void
     .sort((a, b) => Number(a.available) - Number(b.available) || a.name.localeCompare(b.name, 'pt-BR'));
   return (
     <Sheet open onClose={onClose} title="Marcar esgotado">
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar produto" className="mb-3 min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 text-[1rem] text-slate-900 outline-none focus:border-ouro" />
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar produto" className="mb-3 min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 text-[0.8rem] text-slate-900 outline-none focus:border-ouro" />
       <div className="divide-y divide-slate-200 rounded-xl bg-base">
         {list.map((p) => (
           <div key={p.id} className="flex items-center gap-3 p-3">

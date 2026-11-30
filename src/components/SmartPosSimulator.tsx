@@ -18,8 +18,8 @@ import printLogoUrl from '../assets/brand/logo-print.png';
 import { playDeniedBuzz, playDispatchChime, playTap } from '../lib/sound';
 
 const CHASSIS_STYLE: Record<Chassis, { body: string; accent: string; brand: string; text: string; key: string }> = {
-  STONE: { body: 'bg-gradient-to-b from-emerald-500 to-emerald-700', accent: 'bg-stone', brand: 'stone', text: 'text-emerald-950', key: 'bg-emerald-50' },
-  PAGBANK: { body: 'bg-gradient-to-b from-yellow-300 to-yellow-500', accent: 'bg-pagbank', brand: 'PagBank', text: 'text-yellow-950', key: 'bg-yellow-50' },
+  STONE: { body: 'bg-emerald-600', accent: 'bg-stone', brand: 'stone', text: 'text-emerald-950', key: 'bg-emerald-50' },
+  PAGBANK: { body: 'bg-yellow-400', accent: 'bg-pagbank', brand: 'PagBank', text: 'text-yellow-950', key: 'bg-yellow-50' },
 };
 
 type Step = 'card' | 'reading' | 'pin' | 'decide' | 'processing' | 'pix';
@@ -30,13 +30,13 @@ export function ThermalPaper({ job, onTear, qr, footer }: { job: Pick<PrintJob, 
     <div className="flex flex-col items-center">
       <div className="animate-print receipt rounded-b-md px-2 pb-2 pt-3 shadow-lg">
         {job.headline && <div className="mb-1 max-w-[190px] break-words text-center font-mono text-2xl font-black uppercase leading-tight">{job.headline}</div>}
-        <pre className="whitespace-pre text-left text-[9.5px] leading-[12px]">{job.lines.join('\n')}</pre>
+        <pre className="whitespace-pre text-left text-[9px] leading-[12px]">{job.lines.join('\n')}</pre>
         {qr && (
           <div className="mt-2 flex justify-center">
             <QrCode value={qr} size={120} />
           </div>
         )}
-        {footer && <pre className="whitespace-pre text-left text-[9.5px] leading-[12px]">{footer.join('\n')}</pre>}
+        {footer && <pre className="whitespace-pre text-left text-[9px] leading-[12px]">{footer.join('\n')}</pre>}
         {/* Logo oficial impressa ao final de todo cupom (GS v 0 na bobina ESC/POS, PNG no PlugPag). */}
         <div className="mt-2 flex justify-center">
           <img src={printLogoUrl} alt="Tchê Food" className="w-[180px]" style={{ imageRendering: 'pixelated' }} />
@@ -156,7 +156,7 @@ export function SmartPosSimulator() {
           {job && <ThermalPaper key={job.id} job={job} onTear={() => bus.dismissPrint(job.id)} qr={job.qr} footer={job.footer} />}
         </div>
 
-        <div className={`w-full rounded-[2.2rem] p-4 pt-6 shadow-2xl ${style.body}`}>
+        <div className={`w-full rounded-lg p-4 pt-6 shadow-2xl ${style.body}`}>
           <div className={`mb-2 flex items-center justify-between px-2 text-xs font-black ${style.text}`}>
             <span className="text-lg lowercase tracking-tight">{style.brand}</span>
             <span>{chassis === 'PAGBANK' ? 'Moderninha Smart' : 'POS Android'}</span>
@@ -164,7 +164,7 @@ export function SmartPosSimulator() {
 
           {/* Visor 5.5" */}
           <div className="min-h-[360px] overflow-hidden rounded-2xl text-left border-4 border-slate-200 bg-white text-slate-900">
-            <div className="flex items-center justify-between bg-slate-50 px-3 py-1 text-[10px] text-slate-500">
+            <div className="flex items-center justify-between bg-slate-50 px-3 py-1 text-[9px] text-slate-500">
               <span>{serial}</span>
               <span className="flex items-center gap-1"><Signal className="h-3 w-3" /><Wifi className="h-3 w-3" /><BatteryMedium className="h-3 w-3" /> {pending?.terminal?.battery_level ?? 88}%</span>
             </div>
@@ -179,7 +179,7 @@ export function SmartPosSimulator() {
 
             {pending && (
               <div className="flex min-h-[330px] flex-col p-3">
-                <div className="mb-1 text-center text-[11px] text-slate-500">
+                <div className="mb-1 text-center text-[9px] text-slate-500">
                   {pending.mode === 'TEF_POS_WIRELESS' ? `TEF POS Sem Fio · recebido via ${chassis === 'STONE' ? 'Stone Connect' : 'PagBank Connect'}` : 'SmartPOS Embarcado'}
                 </div>
                 <div className="text-center text-xs text-slate-700">{pending.request.table_label} · {pending.request.description}</div>

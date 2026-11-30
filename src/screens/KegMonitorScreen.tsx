@@ -11,13 +11,13 @@ const WASTE_REASONS = ['Sangria do barril', 'Espuma / colarinho', 'Troca de barr
 
 /** Cilindro do barril: nível real (com leitura) ou estimado pelo caixa. */
 function KegCylinder({ st }: { st: KegStatus }) {
-  const color = st.alert === 'CRITICAL' ? 'from-rose-500 to-rose-700' : st.alert === 'WARN' ? 'from-amber-300 to-amber-500' : 'from-amber-200 to-amber-400';
+  const color = st.alert === 'CRITICAL' ? 'bg-rose-600' : st.alert === 'WARN' ? 'bg-amber-400' : 'bg-amber-300';
   return (
-    <div className="relative h-44 w-24 shrink-0 overflow-hidden rounded-[28px] border-4 border-slate-300 bg-slate-50" aria-label={`Nível ${st.levelPct}%`}>
-      <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t ${color} transition-all duration-700`} style={{ height: `${st.levelPct}%` }}>
+    <div className="relative h-44 w-24 shrink-0 overflow-hidden rounded-lg border-4 border-slate-300 bg-slate-50" aria-label={`Nível ${st.levelPct}%`}>
+      <div className={`absolute inset-x-0 bottom-0 ${color} transition-all duration-700`} style={{ height: `${st.levelPct}%` }}>
         <div className="h-2 bg-white/70" />
       </div>
-      <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center text-2xl font-black text-white drop-shadow">{st.levelPct}%</div>
+      <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center text-2xl font-black text-white">{st.levelPct}%</div>
     </div>
   );
 }
@@ -176,7 +176,7 @@ function ReadingSheet({ tap, onClose }: { tap: KegTap | null; onClose: () => voi
     const r = useTcheStore.getState().recordKegReading(tap.id, parseLiters(liters));
     if (!r.ok) return toast.error(r.error);
     const st = kegStatus(r.data);
-    if (st.alert === 'CRITICAL') toast.alert(`🚨 Torneira ${tap.tap_number}: ${st.message}`);
+    if (st.alert === 'CRITICAL') toast.alert(`Torneira ${tap.tap_number}: ${st.message}`);
     else toast.success(`Leitura registrada: aproveitamento ${st.efficiencyPct?.toLocaleString('pt-BR') ?? '—'}%.`);
     setLiters('');
     onClose();
@@ -213,7 +213,7 @@ function ChangeKegSheet({ tap, onClose, canSee }: { tap: KegTap | null; onClose:
         summary={<span>Torneira {tap.tap_number}: {tap.beer_name} → {keg.beer_name} ({formatLiters(keg.total_capacity_ml)})</span>}
         confirmLabel="Engatar barril novo"
         onSubmit={(managerPin, reason) => useTcheStore.getState().tapNewKeg(tap.id, keg, { managerPin, reason })}
-        onSuccess={() => { setAuth(false); toast.success(`🍺 Barril novo engatado na torneira ${tap.tap_number}.`); onClose(); }}
+        onSuccess={() => { setAuth(false); toast.success(`Barril novo engatado na torneira ${tap.tap_number}.`); onClose(); }}
       />
     </>
   );

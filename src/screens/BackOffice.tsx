@@ -101,8 +101,8 @@ export function BackOffice({ onExit, onOpenCheckout }: { onExit?: (view: BackOff
         {tabs.map((t) => (
           <button key={t.key} onClick={() => setTab(t.key)} className={`flex min-h-touch shrink-0 items-center gap-2 rounded-xl px-4 font-bold ${tab === t.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
             <t.icon className="h-4 w-4" /> {t.label}
-            {t.key === 'audit' && alerts > 0 && <span className="rounded-full bg-brasa px-2 text-xs text-white">{alerts}</span>}
-            {t.key === 'chopp' && kegAlerts > 0 && <span className="rounded-full bg-rose-600 px-2 text-xs text-white">{kegAlerts}</span>}
+            {t.key === 'audit' && alerts > 0 && <span className="rounded bg-brasa px-2 text-xs text-white">{alerts}</span>}
+            {t.key === 'chopp' && kegAlerts > 0 && <span className="rounded bg-rose-600 px-2 text-xs text-white">{kegAlerts}</span>}
           </button>
         ))}
       </div>
@@ -412,7 +412,7 @@ function AuditCenter() {
               </dl>
             </div>
             <div className="rounded-2xl bg-[#0b141a] p-3">
-              <div className="mb-2 flex items-center gap-2 text-xs text-emerald-600"><MessageCircle className="h-4 w-4" /> WhatsApp do Proprietário {l.whatsapp_alert_sent ? '· enviado ✓✓' : '· sem alerta'}</div>
+              <div className="mb-2 flex items-center gap-2 text-xs text-emerald-600"><MessageCircle className="h-4 w-4" /> WhatsApp do Proprietário {l.whatsapp_alert_sent ? '· enviado ' : '· sem alerta'}</div>
               <div className="whitespace-pre-wrap rounded-lg rounded-tl-none bg-[#005c4b] p-2 text-xs text-white">{whatsappAlertText(l, staff, tables, orders)}</div>
             </div>
           </article>

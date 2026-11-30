@@ -36,7 +36,7 @@ export function searchArticles(articles: ReadonlyArray<HelpArticle>, query: stri
 }
 
 function Mark({ on }: { on: boolean }) {
-  return on ? <span aria-label="sim" className="font-bold text-verde">✓</span> : <span aria-label="não" className="text-slate-300">—</span>;
+  return on ? <span aria-label="sim" className="font-bold text-verde"></span> : <span aria-label="não" className="text-slate-300">—</span>;
 }
 
 function MatrixTable({ head, rows }: { head: string[]; rows: Array<{ label: string; note?: string; cells: boolean[] }> }) {
@@ -207,7 +207,7 @@ export function HelpCenter({ user, onClose }: { user?: Pick<StaffUser, 'role'> |
                 type="button"
                 aria-pressed={audience === a}
                 onClick={() => setAudience(a)}
-                className={`min-h-[40px] rounded-full border px-3 text-sm font-semibold ${audience === a ? 'border-brasa bg-brasa text-white' : 'border-slate-300 bg-white text-slate-700'}`}
+                className={`min-h-[40px] rounded border px-3 text-sm font-semibold ${audience === a ? 'border-brasa bg-brasa text-white' : 'border-slate-300 bg-white text-slate-700'}`}
               >
                 {a === 'ALL' ? 'Todos' : AUDIENCE_LABEL[a]}
               </button>

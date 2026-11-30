@@ -104,7 +104,7 @@ export function WinbackPanel() {
             </div>
           );
         })}
-        {visible.length === 0 && <p className="py-4 text-center text-sm text-slate-500">{lapsed.length ? 'Todos os clientes sumidos já foram chamados.' : 'Nenhum cliente sumido. 🎉'}</p>}
+        {visible.length === 0 && <p className="py-4 text-center text-sm text-slate-500">{lapsed.length ? 'Todos os clientes sumidos já foram chamados.' : 'Nenhum cliente sumido. '}</p>}
       </div>
       {lapsed.length > pending.length && (
         <button className="text-sm font-bold text-slate-500 underline" onClick={() => setShowContacted((v) => !v)}>

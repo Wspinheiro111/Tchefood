@@ -419,7 +419,7 @@ function DeliveryCard({ d, order, label, courierName, selected, onToggle, onRead
         ) : (
           <span className={`rounded px-1.5 py-0.5 font-bold ${waitingPayment ? 'bg-rose-100 text-rose-700' : 'bg-stone/20 text-verde'}`}>{waitingPayment ? 'Aguardando pagamento' : 'Pago'}</span>
         )}
-        {courierName && <span className="rounded bg-base px-1.5 py-0.5">🛵 {courierName}</span>}
+        {courierName && <span className="rounded bg-base px-1.5 py-0.5">{courierName}</span>}
       </div>
       <div className="mt-2 flex gap-2">
         {d.status === 'PREPARING' && <Btn variant="success" disabled={waitingPayment} onClick={onReady}><CheckCircle2 className="h-4 w-4" /> Pronto</Btn>}

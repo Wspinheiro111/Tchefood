@@ -13,10 +13,10 @@ import { printDispatchedItems } from '../components/PrintSimulator';
 import { ScaleSheet } from '../components/ScaleSheet';
 
 export const SECTOR_LABEL: Record<ProductionSector, string> = {
-  GRILL: '🔥 Parrilla',
-  KITCHEN: '🍳 Cozinha',
-  BAR: '🍺 Bar',
-  DESSERT: '🍮 Sobremesa',
+  GRILL: 'Parrilla',
+  KITCHEN: 'Cozinha',
+  BAR: 'Bar',
+  DESSERT: 'Sobremesa',
   NONE: 'Sem preparo',
 };
 
@@ -54,7 +54,7 @@ export function OrderScreen({ orderId, onBack, onCheckout }: { orderId: string; 
     <div className="mx-auto flex min-h-full max-w-5xl flex-col">
       {/* Abaixo do topo fixo do App (cabeçalho + faixa de contas paradas, que muda de altura):
           --equipe-topo é medido no App (auditoria interna, rodada 8 do PR #54). */}
-      <div className="sticky top-[var(--equipe-topo,56px)] z-20 border-b border-slate-200 bg-base/95 px-3 py-2 backdrop-blur">
+      <div className="sticky top-[var(--equipe-topo,56px)] z-20 border-b border-slate-200 bg-base/95 px-3 py-2">
         <div className="flex items-center gap-2">
           <button aria-label="Voltar" onClick={onBack} className="grid h-12 w-12 place-items-center rounded-xl bg-surface active:bg-slate-200">
             <ArrowLeft className="h-6 w-6" />
@@ -144,7 +144,7 @@ function MenuPanel({ orderId }: { orderId: string }) {
       </div>
       {hasWeighable && (
         <Btn block size="lg" variant="gold" className="mb-3" onClick={() => setScaleOpen(true)}>
-          <Scale className="h-5 w-5" /> ⚖️ Lançar Buffet a Quilo (Balança)
+          <Scale className="h-5 w-5" /> Lançar Buffet a Quilo (Balança)
         </Btn>
       )}
       {!query && (
@@ -153,7 +153,7 @@ function MenuPanel({ orderId }: { orderId: string }) {
             <button
               key={c.id}
               onClick={() => setCat(c.id)}
-              className={`flex min-h-touch shrink-0 items-center gap-2 rounded-full px-4 font-semibold ${cat === c.id ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}
+              className={`flex min-h-touch shrink-0 items-center gap-2 rounded px-4 font-semibold ${cat === c.id ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}
             >
               <CategoryIcon name={c.icon_name} className="h-4 w-4" /> {c.name}
             </button>
@@ -216,7 +216,7 @@ function DispatchTray({ orderId }: { orderId: string }) {
     vibrate([40, 30, 40]);
     // Prato pesado já foi servido no buffet: não vai para a produção.
     printDispatchedItems(r.data.items.filter((i) => i.weight_gross_grams === null));
-    toast.success(`✅ ${r.data.count} item(ns) enviados: ${r.data.sectors.map((s) => SECTOR_LABEL[s]).join(' · ')}`);
+    toast.success(`${r.data.count} item(ns) enviados: ${r.data.sectors.map((s) => SECTOR_LABEL[s]).join(' · ')}`);
     setExpanded(false);
   };
 
@@ -240,7 +240,7 @@ function DispatchTray({ orderId }: { orderId: string }) {
                   <div className="text-xs text-slate-500">{SECTOR_LABEL[t.sector]} · {formatBRL(computeItemTotal(t.quantity, t.unit_price, t.modifiers_unit_price))}</div>
                 </div>
                 {t.weight ? (
-                  <span className="rounded-lg bg-emerald-50 px-2 py-1 text-sm font-bold tabular-nums text-emerald-700">⚖️ {formatQty(t.quantity, 'KG')}{t.weight.source === 'MANUAL' ? ' · digitado' : ''}</span>
+                  <span className="rounded-lg bg-emerald-50 px-2 py-1 text-sm font-bold tabular-nums text-emerald-700">{formatQty(t.quantity, 'KG')}{t.weight.source === 'MANUAL' ? ' · digitado' : ''}</span>
                 ) : (
                   <>
                     <button aria-label="Menos" onClick={() => updateQty(t.tray_id, t.quantity - 1)} className="grid h-11 w-11 place-items-center rounded-lg bg-slate-200"><Minus className="h-5 w-5" /></button>

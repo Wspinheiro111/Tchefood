@@ -53,9 +53,9 @@ export function QrMenuScreen() {
       </div>
 
       <div className="order-1 mx-auto w-full max-w-[380px] lg:order-2">
-        <div className="rounded-[2.5rem] border-[10px] border-slate-200 bg-white shadow-2xl">
+        <div className="rounded-lg border-[10px] border-slate-200 bg-white shadow-2xl">
           <div className="mx-auto mb-1 h-5 w-28 rounded-b-xl bg-black" />
-          <div className="h-[720px] overflow-hidden rounded-[1.8rem] bg-slate-50 text-slate-900">
+          <div className="h-[720px] overflow-hidden rounded-lg bg-slate-50 text-slate-900">
             {table ? <CustomerPhone key={table.id} tableId={table.id} /> : null}
           </div>
         </div>
@@ -121,7 +121,7 @@ function CustomerPhone({ tableId }: { tableId: string }) {
     }
     if (s.soundEnabled) playDispatchChime();
     printDispatchedItems(r.data.items);
-    toast.success(`📱 Pedido enviado para a cozinha da ${table.label}!`);
+    toast.success(`Pedido enviado para a cozinha da ${table.label}!`);
     setCart([]);
     setTab('bill');
   };
@@ -129,12 +129,12 @@ function CustomerPhone({ tableId }: { tableId: string }) {
   const callBill = () => {
     const r = s.qrRequestBill(tableId);
     if (!r.ok) return toast.error(r.error);
-    toast.alert(`🧾 ${table.label} pediu a conta / maquininha. Garçom avisado no mapa.`);
+    toast.alert(`${table.label} pediu a conta / maquininha. Garçom avisado no mapa.`);
   };
 
   return (
     <div className="relative flex h-full flex-col">
-      <div className="bg-gradient-to-r from-rose-600 to-amber-500 px-4 pb-3 pt-4 text-white">
+      <div className="bg-brasa px-4 pb-3 pt-4 text-white">
         <div className="text-xs opacity-90">{s.tenant.name}</div>
         <div className="flex items-center justify-between">
           <div className="text-2xl font-black">{table.label}</div>
@@ -150,7 +150,7 @@ function CustomerPhone({ tableId }: { tableId: string }) {
         <>
           <div className="flex gap-2 overflow-x-auto px-3 py-2">
             {liveCategories.filter((c) => s.products.some((p) => p.active && p.category_id === c.id && !p.sold_by_weight)).map((c) => (
-              <button key={c.id} onClick={() => setCat(c.id)} className={`flex shrink-0 flex-col items-center gap-1 rounded-xl px-3 py-2 text-[11px] font-bold ${cat === c.id ? 'bg-rose-600 text-white' : 'bg-white text-slate-700 shadow'}`}>
+              <button key={c.id} onClick={() => setCat(c.id)} className={`flex shrink-0 flex-col items-center gap-1 rounded-xl px-3 py-2 text-[9px] font-bold ${cat === c.id ? 'bg-rose-600 text-white' : 'bg-white text-slate-700 shadow'}`}>
                 <CategoryIcon name={c.icon_name} className="h-6 w-6" />
                 {c.name}
               </button>
@@ -167,7 +167,7 @@ function CustomerPhone({ tableId }: { tableId: string }) {
               };
               return (
                 <button key={p.id} disabled={!p.available} onClick={open} className="flex w-full items-center gap-3 rounded-2xl bg-white p-3 text-left shadow disabled:opacity-40">
-                  <span className="relative grid h-16 w-16 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-amber-100 to-rose-100 text-rose-600">
+                  <span className="relative grid h-16 w-16 shrink-0 place-items-center rounded-xl bg-rose-50 text-rose-600">
                     <CategoryIcon name={catIcon} className="h-8 w-8" />
                     {has3d && (
                       <span className="absolute -bottom-1 -right-1 flex items-center gap-0.5 rounded-md bg-rose-600 px-1 py-0.5 text-[9px] font-black text-white shadow">

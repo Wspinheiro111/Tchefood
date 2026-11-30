@@ -283,7 +283,7 @@ function Card({ title, badge, children, className = '' }: { title: string; badge
     <section className={`rounded-2xl border border-slate-200 bg-base p-4 ${className}`}>
       <div className="mb-3 flex items-center justify-between gap-2">
         <h3 className="text-xs font-black uppercase tracking-wider text-slate-600">{title}</h3>
-        {badge && <span className="rounded-full bg-surface px-2 py-0.5 text-xs font-bold text-slate-600">{badge}</span>}
+        {badge && <span className="rounded bg-surface px-2 py-0.5 text-xs font-bold text-slate-600">{badge}</span>}
       </div>
       {children}
     </section>
@@ -349,7 +349,7 @@ function RatingCard({ r, badge }: { r: ReviewSummary; badge: string }) {
                 const qty = r.distribution[n - 1] ?? 0;
                 return (
                   <li key={n} className="grid grid-cols-[1.5rem_1fr_2rem] items-center gap-2">
-                    <span className="font-bold">{n}★</span>
+                    <span className="font-bold">{n}</span>
                     <Bar pct={(qty / r.count) * 100} tone={n >= 4 ? 'bg-verde' : n === 3 ? 'bg-amarelo' : 'bg-brasa'} />
                     <span className="text-right tabular-nums">{qty}</span>
                   </li>
@@ -362,7 +362,7 @@ function RatingCard({ r, badge }: { r: ReviewSummary; badge: string }) {
               <div className="mb-1 text-xs font-black uppercase text-slate-500">O que reclamaram</div>
               <ul className="space-y-1 text-sm">
                 {r.complaints.map((c) => (
-                  <li key={c.id}><b>{c.score}★</b> “{c.comment}” <span className="text-xs text-slate-500">{new Date(c.created_at).toLocaleDateString('pt-BR')}</span></li>
+                  <li key={c.id}><b>{c.score}</b> “{c.comment}” <span className="text-xs text-slate-500">{new Date(c.created_at).toLocaleDateString('pt-BR')}</span></li>
                 ))}
               </ul>
             </div>
@@ -436,7 +436,7 @@ function DayCard({ period, overview, now }: { period: DashboardPeriod; overview:
       <div className="flex flex-wrap items-baseline gap-3">
         <div className="text-4xl font-black tabular-nums">{formatBRL(overview.sales)}</div>
         {overview.changePct !== null && (
-          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-sm font-bold ${up ? 'bg-emerald-50 text-verde' : 'bg-rose-50 text-rose-700'}`}>
+          <span className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-sm font-bold ${up ? 'bg-emerald-50 text-verde' : 'bg-rose-50 text-rose-700'}`}>
             {up ? <ArrowUpRight className="h-4 w-4" aria-hidden /> : <ArrowDownRight className="h-4 w-4" aria-hidden />}
             {up ? '+' : ''}
             {pctLabel(overview.changePct)} {compareLabel}
