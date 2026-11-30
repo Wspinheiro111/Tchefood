@@ -164,12 +164,12 @@ export function KdsScreen() {
     <div className="px-3 pb-10 pt-3">
       <div className="scroll-thin -mx-3 mb-3 flex gap-2 overflow-x-auto px-3">
         {FILTERS.map((f) => (
-          <button key={f.key} onClick={() => setFilter(f.key)} className={`flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl px-3.5 text-[0.7rem] font-bold ${filter === f.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
+          <button key={f.key} onClick={() => setFilter(f.key)} className={`flex min-h-[40px] touch:min-h-touch-lg shrink-0 items-center gap-2 rounded-xl px-3.5 text-[0.7rem] font-bold ${filter === f.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
             {f.label} <span className="rounded bg-black/10 px-2 text-[0.65rem]">{counts[f.key]}</span>
           </button>
         ))}
         {canSoldOut && (
-          <button onClick={() => setSoldOutOpen(true)} className="ml-auto flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl bg-surface px-3.5 text-[0.7rem] font-bold text-rose-600">
+          <button onClick={() => setSoldOutOpen(true)} className="ml-auto flex min-h-[40px] touch:min-h-touch-lg shrink-0 items-center gap-2 rounded-xl bg-surface px-3.5 text-[0.7rem] font-bold text-rose-600">
             <Ban className="h-4 w-4" /> Esgotados <span className="rounded bg-black/10 px-2 text-[0.65rem]">{soldOutCount}</span>
           </button>
         )}
@@ -245,7 +245,7 @@ export function KdsScreen() {
                         ))}
                       </div>
                       {NEXT_LABEL[i.status] && (
-                        <button onClick={() => bump([i.id], i.status, Boolean(t.pickup))} className={`mt-2 min-h-[36px] w-full rounded-lg text-[0.7rem] font-bold ${NEXT_STYLE[i.status]}`}>
+                        <button onClick={() => bump([i.id], i.status, Boolean(t.pickup))} className={`mt-2 min-h-[36px] touch:min-h-touch w-full rounded-lg text-[0.7rem] font-bold ${NEXT_STYLE[i.status]}`}>
                           {nextLabel(i.status, Boolean(t.pickup))}
                         </button>
                       )}
@@ -254,7 +254,7 @@ export function KdsScreen() {
                 })}
               </ul>
               {t.items.length > 1 && NEXT_LABEL[lowest] && (
-                <button onClick={() => bump(lowestIds, lowest, Boolean(t.pickup))} className={`min-h-[40px] rounded-xl text-[0.7rem] font-black ${NEXT_STYLE[lowest]}`}>
+                <button onClick={() => bump(lowestIds, lowest, Boolean(t.pickup))} className={`min-h-[40px] touch:min-h-touch-lg rounded-xl text-[0.7rem] font-black ${NEXT_STYLE[lowest]}`}>
                   {nextLabel(lowest, Boolean(t.pickup))} · pedido completo ({lowestIds.length})
                 </button>
               )}
@@ -278,7 +278,7 @@ function SoldOutSheet({ filter, onClose }: { filter: Filter; onClose: () => void
     .sort((a, b) => Number(a.available) - Number(b.available) || a.name.localeCompare(b.name, 'pt-BR'));
   return (
     <Sheet open onClose={onClose} title="Marcar esgotado">
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar produto" className="mb-3 min-h-[36px] w-full rounded-xl border border-slate-300 bg-base px-3 text-[1rem] text-slate-900 outline-none focus:border-ouro" />
+      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar produto" className="mb-3 min-h-[36px] touch:min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 text-[1rem] text-slate-900 outline-none focus:border-ouro" />
       <div className="divide-y divide-slate-200 rounded-xl bg-base">
         {list.map((p) => (
           <div key={p.id} className="flex items-center gap-3 p-3">
