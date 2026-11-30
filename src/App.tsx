@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { BarChart3, Beer, Bike, ChefHat, CloudOff, HelpCircle, LayoutGrid, LogOut, MonitorPlay, QrCode as QrIcon, RefreshCw, ShoppingBag, Smartphone, Ticket, Wallet } from 'lucide-react';
 import { BrandLogo, BrandMark } from './components/Brand';
-import { selectCurrentUser, useTcheStore } from './store/useTcheStore';
+import { awaitPersisted, selectCurrentUser, useTcheStore } from './store/useTcheStore';
 import { useOnline } from './lib/useOnline';
 import { OfflineCloudBanner } from './components/OfflineCloudBanner';
-import { useTerminalBus } from './lib/payments/drivers';
+import { recoverStoneUnresolved, useTerminalBus } from './lib/payments/drivers';
+import { STONE_RETURN_NOT_COVERED, syncStoneCentral } from './lib/payments/stoneCentral';
+import { getReviewHoldByKey, setReviewHold } from './lib/payments/reviewHolds';
 import { LoginScreen } from './screens/LoginScreen';
 import { HelpCenter } from './screens/HelpCenter';
 import { TableMap } from './screens/TableMap';
@@ -100,6 +102,47 @@ function AppBody() {
     setClaimAlertHandler((text) => toast.alert(`⚠️ ${text}`));
     return () => setClaimAlertHandler(null);
   }, []);
+
+  // Maquininha Stone nativa: o que a ponte guardou sem desfecho gravado (reinício no meio da cobrança, retorno tardio)
+  // vira trava de conferência da comanda; sem comanda, avisa o operador. Nada é apagado antes de gravar a trava.
+  useEffect(() => {
+    if (!hydrated) return;
+    let lastOrphans = 0;
+    let lastUnreadable = false;
+    let running = false;
+    const check = async () => {
+      if (running) return;
+      running = true;
+      try {
+        const { recovered, orphans, unreadable } = await recoverStoneUnresolved({
+          hold: (h) => { setReviewHold(h); },
+          // O pagamento inteiro (não só a chave): a recuperação só confirma o que bate em tudo com o retorno da Stone.
+          findPayment: (k) => {
+            const p = useTcheStore.getState().payments.find((x) => x.idempotency_key === k);
+            return p ? { status: p.status, amount: p.amount, method: p.method, nsu: p.nsu, authorization_code: p.authorization_code, order_id: p.order_id, acquirer: p.acquirer, terminal_serial: p.terminal_serial } : null;
+          },
+          existingHold: (k) => getReviewHoldByKey(k),
+          durable: awaitPersisted,
+        });
+        if (unreadable && !lastUnreadable) toast.alert('⚠️ Não consegui ler as cobranças pendentes da Stone. Confira o extrato da maquininha antes de cobrar.');
+        lastUnreadable = unreadable;
+        if (recovered > 0) toast.alert(`⚠️ ${recovered} cobrança(s) da Stone sem desfecho gravado. Confira o comprovante e resolva na conta marcada.`);
+        if (orphans.length > 0 && orphans.length !== lastOrphans) toast.alert(`⚠️ ${orphans.length} retorno(s) da Stone sem comanda guardados. Confira o extrato da maquininha.`);
+        lastOrphans = orphans.length;
+        // Rodada 13: o servidor fica sabendo da versão pendente de cada trava da Stone (ninguém libera a reserva em outro
+        // aparelho; retorno tardio depois da liberação volta a reservar o valor).
+        const { uncovered } = await syncStoneCentral();
+        if (uncovered.length > 0) toast.alert(`⚠️ ${STONE_RETURN_NOT_COVERED}`);
+      } catch {
+        // Falha inesperada nesta rodada: as pendências continuam na ponte e a próxima rodada tenta de novo.
+      } finally {
+        running = false;
+      }
+    };
+    void check();
+    const t = setInterval(() => void check(), 30_000);
+    return () => clearInterval(t);
+  }, [hydrated]);
 
   // Perfil Cozinha entra direto no KDS.
   useEffect(() => {

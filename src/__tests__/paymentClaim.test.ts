@@ -396,4 +396,16 @@ describe('prazo da reserva (r6 P0-02)', () => {
     const timed = await releasePaymentClaimManager('k-1', '9999', 'Não houve cobrança', deps(reply(400, JSON.stringify({ code: 'TF011', message: msg, details: 'releasable_at=2026-11-14T17:32:05Z' }))).d);
     expect(timed).toEqual({ ok: false, active: true, error: 'Reserva em andamento (outro aparelho): ainda não pode ser liberada. O gerente pode liberar a partir de 14:32:05 (horário de Brasília).' });
   });
+
+  it('TF014 (PR #75 r13): retorno da Stone relatado e sem resolução: nem o gerente nem o segredo liberam; a liberação pendente continua tentando', async () => {
+    const refused = reply(400, '{"code":"TF014","message":"retorno pendente","details":"stone_return_pending seen_rev=3 settled_rev=1"}');
+    expect(await releasePaymentClaimManager('k-1', '9999', 'Não houve cobrança', deps(refused).d)).toEqual({ ok: false, stoneReturn: true, error: CLAIM_ERRORS.TF014 });
+    expect(await releasePaymentClaim('k-1', 'Não foi cobrado', TOKEN, deps(refused).d)).toEqual({ ok: false, transient: true, stoneReturn: true, error: CLAIM_ERRORS.TF014 });
+    // Na fila de liberações pendentes não vira recusa de vez: depois de a trava resolver a pendência, a liberação passa.
+    beginLocalClaim('k-1', 'o1', TOKEN);
+    await releaseClaimAfterNoCharge('k-1', 'o1', 'Maquininha recusou', TOKEN, { ...deps(refused).d, sleep: async () => undefined });
+    expect(pendingRelease('k-1')).toMatchObject({ final: false });
+    expect(await retryPendingClaimReleases(deps(released).d, Date.now() + 60_000, true)).toBe(1);
+    expect(pendingRelease('k-1')).toBeNull();
+  });
 });

@@ -31,7 +31,8 @@ describe('claimLedger: uma chave por entrada', () => {
     ledger.beginLocalClaim('K-B', 'o2', TOKEN_B);
     ledger.addPendingRelease({ key: 'K-R', order_id: 'o2', reason: 'r', release_token: TOKEN_B });
     ledger.endLocalClaim('K-B');
-    expect(set.mock.calls.map((c) => c[0])).toEqual(['tchefood.paymentClaims.v2:c:K-B', 'tchefood.paymentClaims.v2:r:K-R']);
+    // A terceira gravação é o segredo da reserva que terminou, numa chave só dela (PR #75, Codex em 23868da).
+    expect(set.mock.calls.map((c) => c[0])).toEqual(['tchefood.paymentClaims.v2:c:K-B', 'tchefood.paymentClaims.v2:r:K-R', 'tchefood.claimEndedToken.v1:K-B']);
     expect(del.mock.calls.map((c) => c[0])).toEqual(['tchefood.paymentClaims.v2:c:K-B']);
     expect(JSON.parse(localStorage.getItem('tchefood.paymentClaims.v2:c:K-A')!)).toMatchObject({ key: 'K-A', release_token: TOKEN_A, state: 'charging' });
   });

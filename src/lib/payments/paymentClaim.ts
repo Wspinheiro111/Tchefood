@@ -50,6 +50,7 @@ export const CLAIM_ERRORS: Record<string, string> = {
   TF009: 'A chave deste pagamento já está em uso por outra cobrança. Nada foi recebido; tente de novo.',
   TF010: CLAIM_REQUIRED_ERROR,
   TF011: 'Reserva em andamento (outro aparelho): ainda não pode ser liberada.',
+  TF014: 'A maquininha Stone devolveu um retorno desta cobrança que ainda não foi resolvido no aparelho que cobrou. A reserva continua: resolva a pendência na conta, no aparelho da maquininha.',
 };
 
 /** TF011 numa reserva que este aparelho fez: o prazo dela foi renovado pela cobrança daqui. */
@@ -295,7 +296,7 @@ export type ReleaseResult =
   /** notFound: o servidor não tem a reserva (TF005). */
   | { ok: true; notFound?: true }
   /** transient: sem resposta do servidor (vale tentar de novo); noToken: só o gerente libera (lista de reservas). */
-  | { ok: false; transient: boolean; noToken?: true; error: string };
+  | { ok: false; transient: boolean; noToken?: true; stoneReturn?: true; error: string };
 
 /** Sem o segredo da reserva neste aparelho: a liberação só sai pelo gerente. */
 export const RELEASE_NEEDS_MANAGER = 'Este aparelho não tem o código desta reserva: só o gerente libera, em "Liberar reserva".';
@@ -315,6 +316,9 @@ export async function releasePaymentClaim(key: string, reason: string, releaseTo
     // TF005: não há reserva com a chave (nada a liberar). TF007: já virou pagamento (não reserva mais à toa).
     if (out.kind === 'refused' && out.code === 'TF005') return { ok: true, notFound: true };
     if (out.kind === 'refused' && out.code === 'TF007') return { ok: true };
+    // TF014: retorno da Stone relatado e ainda sem resolução neste aparelho. Não é recusa de vez: depois de a pendência
+    // ser resolvida na conta (trava), a liberação passa; até lá a reserva protege o saldo em todos os aparelhos.
+    if (out.kind === 'refused' && out.code === 'TF014') return { ok: false, transient: true, stoneReturn: true, error: CLAIM_ERRORS.TF014! };
     // Recusa sem SQLSTATE (HTML de portal, proxy): não prova nada; fica com o segredo e tenta de novo.
     if (out.kind === 'refused' && !out.code) return { ok: false, transient: true, error: 'O servidor não confirmou a liberação da reserva. Tentando de novo.' };
     if (out.kind === 'refused') return { ok: false, transient: false, error: `O servidor não liberou a reserva: ${out.message}` };
@@ -406,8 +410,11 @@ export async function retryPendingClaimReleases(deps: ClaimDeps = defaultClaimDe
 export type ManagerReleaseResult =
   /** notFound: o servidor não tem a reserva (TF005): nada foi conferido lá; quem chama confere o PIN aqui. */
   | { ok: true; notFound?: true }
-  /** pin: PIN de gerente recusado ou bloqueado (a função devolveu NULL). active: cobrança ainda rodando (TF011). */
-  | { ok: false; pin?: true; active?: true; error: string };
+  /**
+   * pin: PIN de gerente recusado ou bloqueado (a função devolveu NULL). active: cobrança ainda rodando (TF011).
+   * stoneReturn: retorno da Stone relatado e ainda não resolvido no aparelho que cobrou (TF014).
+   */
+  | { ok: false; pin?: true; active?: true; stoneReturn?: true; error: string };
 
 /**
  * Liberação pelo gerente (tchefood_release_payment_claim_manager): reserva presa de outro aparelho, ou a
@@ -437,6 +444,8 @@ export async function releasePaymentClaimManager(key: string, managerPin: string
         const lead = localClaim(key) ? CLAIM_ACTIVE_HERE : CLAIM_ERRORS.TF011!;
         return { ok: false, active: true, error: at ? `${lead} O gerente pode liberar a partir de ${at} (horário de Brasília).` : lead };
       }
+      // TF014: o aparelho que cobrou relatou um retorno da Stone ainda sem resolução. Ninguém libera, nem o gerente.
+      if (out.code === 'TF014') return { ok: false, stoneReturn: true, error: CLAIM_ERRORS.TF014! };
       // Auditoria interna 2 (P2-8): recusa desconhecida não mostra a mensagem crua do PostgREST.
       return { ok: false, error: `${MANAGER_RELEASE_REFUSED}${out.code ? ` (código ${out.code})` : ''}` };
     }
@@ -514,12 +523,17 @@ export interface ClaimRefundedMetadata {
 export const CLAIM_CONSUMED_NO_REFUND =
   'Esta reserva já virou pagamento no servidor (o pagamento entrou): não há estorno a confirmar aqui. Confira a conta com o gerente.';
 
+/** TF007 stale_revision: o servidor já conhece um retorno mais novo que o conferido pelo gerente. */
+export const STONE_REFUND_STALE = 'A maquininha Stone enviou um retorno mais novo desta cobrança: confira a versão atual da pendência antes de confirmar o estorno.';
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * "Estornei / devolvi" no servidor (tchefood_authorize_claim_refunded): PIN de gerente e motivo (10+)
  * conferidos lá, que grava o audit_log e devolve o id dele (NULL = PIN errado ou bloqueado). Idempotente por
  * chave com o PIN certo. Só reserva já liberada (TF007 se ainda aberta, TF005 se não existe).
+ * `native` (Stone nativa, auditoria #75 P0-75-40): a operação e a versão do livro que o gerente conferiu. O servidor
+ * grava o estorno ligado a elas (tchefood_authorize_stone_refund): o estorno de uma versão não encerra outra mais nova.
  */
 export async function authorizeClaimRefunded(
   key: string,
@@ -527,6 +541,7 @@ export async function authorizeClaimRefunded(
   reason: string,
   metadata: ClaimRefundedMetadata,
   deps: ClaimDeps = defaultClaimDeps(),
+  native?: { id: string; rev: number } | null,
 ): Promise<ClaimRefundedResult> {
   if (reason.trim().length < MANAGER_RELEASE_MIN_REASON) return { ok: false, error: `Informe o motivo (mínimo ${MANAGER_RELEASE_MIN_REASON} caracteres).` };
   if (!/^\d{4,8}$/.test(managerPin)) return { ok: false, pin: true, error: 'Digite o PIN do gerente.' };
@@ -539,11 +554,13 @@ export async function authorizeClaimRefunded(
     if (!staff) return { ok: false, error: 'Sessão expirada. Entre com o seu PIN.' };
     const session = await within(deps.config(), deps);
     if (!session.done || !session.value) return { ok: false, offline: true, error: CLAIM_OFFLINE_ERROR };
-    const out = await callRpc(session.value, 'tchefood_authorize_claim_refunded', {
+    const out = await callRpc(session.value, native ? 'tchefood_authorize_stone_refund' : 'tchefood_authorize_claim_refunded', {
       p_key: key, p_staff: staff, p_manager_pin: managerPin, p_reason: reason.trim().slice(0, 500), p_metadata: meta,
+      ...(native ? { p_native_id: native.id, p_rev: native.rev } : {}),
     }, deps);
     if (out.kind === 'offline') return { ok: false, offline: true, error: CLAIM_OFFLINE_ERROR };
     if (out.kind === 'refused') {
+      if (out.code === 'TF007' && (out.details ?? '').startsWith('stale_revision')) return { ok: false, error: STONE_REFUND_STALE };
       if (out.code === 'TF007' && out.details === 'claim_consumed') return { ok: false, consumed: true, error: CLAIM_CONSUMED_NO_REFUND };
       if (out.code === 'TF007') return { ok: false, notReleased: true, error: 'A reserva deste pagamento ainda está aberta no servidor: libere-a antes de confirmar o estorno.' };
       if (out.code === 'TF005') return { ok: false, notFound: true, error: 'A reserva deste pagamento não foi encontrada no servidor.' };

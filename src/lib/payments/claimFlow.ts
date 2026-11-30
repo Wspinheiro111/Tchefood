@@ -22,7 +22,9 @@ import {
   authorizeClaimRefunded, CLAIM_HEARTBEAT_MS, CLAIM_OFFLINE_ERROR, claimPayment, reclaimPayment, releaseClaimAfterNoCharge, releasePaymentClaim,
   requirePaymentClaim, touchPaymentClaim, type ClaimAcquirer, type ClaimDeps, type ClaimInput, type ClaimResult,
 } from './paymentClaim';
-import { getReviewHoldByKey, reviewHoldKey, setReviewHold, type ReviewHold } from './reviewHolds';
+import { reportStoneSettled, stoneCentralTarget } from './stoneCentral';
+import { clearReviewHold, getReviewHoldByKey, reviewHoldKey, setReviewHold, type ReviewHold } from './reviewHolds';
+import { stoneExaminedOf, stoneRefusalMessage } from './drivers';
 
 export const CLAIM_RELEASED_DURING_CHARGE = 'A reserva foi liberada pelo gerente durante a cobrança: confira e estorne na maquininha';
 export const CLAIM_RELEASED_BEFORE_PUSH = 'Reserva liberada pelo gerente antes do pagamento chegar ao servidor: confira e estorne';
@@ -251,26 +253,58 @@ export async function confirmClaimRefunded(
 ): Promise<ActionResult<AuditLog>> {
   const store = useTcheStore.getState();
   const holdKey = reviewHoldKey(hold);
-  if (!requirePaymentClaim(store)) return store.resolveRefundedClaimHold(hold.order_id, auth, holdKey);
+  // Stone nativa: a versão da pendência que o gerente viu nesta trava. Antes de o servidor registrar o estorno, a trava
+  // tem de poder sair para essa versão (senão o servidor registraria e a trava ficaria).
+  const examined = stoneExaminedOf(hold);
+  if (!clearReviewHold(hold.order_id, holdKey, { authorized: true, examined, dryRun: true })) return { ok: false, error: stoneRefusalMessage() };
+  if (!requirePaymentClaim(store)) return store.resolveRefundedClaimHold(hold.order_id, auth, holdKey, undefined, examined);
   const key = hold.idempotency_key;
   if (!key) return { ok: false, error: 'Trava sem a chave da reserva: o gerente confere pela lista de reservas.' };
   const paymentId = store.payments.find((p) => p.idempotency_key === key)?.id;
   const meta = { refund_kind: hold.refund === 'CASH' ? ('cash' as const) : ('card' as const), ...(paymentId ? { payment_local_id: paymentId } : {}) };
-  let r = await authorizeClaimRefunded(key, auth.managerPin, auth.reason, meta, deps);
+  // Stone nativa (rodada 14, P0-75-40): o estorno vai ligado à operação e à versão que o gerente conferiu nesta trava.
+  const target = stoneCentralTarget(getReviewHoldByKey(holdKey) ?? hold);
+  const native = target ? { id: examined?.ledger_id ?? target.nativeId, rev: examined ? Number(examined.ledger_rev) : target.rev } : null;
+  // Sem operação nativa da Stone, a chamada é a de sempre (PagBank, Mercado Pago, Stone Connect, maquininha separada).
+  const nativeArg: [{ id: string; rev: number }] | [] = native ? [native] : [];
+  let r = await authorizeClaimRefunded(key, auth.managerPin, auth.reason, meta, deps, ...nativeArg);
   // TF007 claim_consumed (já virou pagamento) não passa por aqui: não libera nem tenta de novo, só avisa.
-  if (!r.ok && r.notReleased && hold.code === 'PAYMENT_REJECTED') {
-    const rel = await releasePaymentClaim(key, 'Pagamento recusado pelo servidor: estornado ou devolvido ao cliente', localClaim(key)?.release_token, deps);
+  // Stone nativa com a recusa já registrada nesta chave e aprovação contraditória depois (Codex em 6eb94b9): a tela manteve
+  // a reserva ABERTA de propósito e a trava virou de estorno; a reserva sai aqui, pelo mesmo caminho.
+  const declinedThenApproved = native !== null && hold.code === 'CLAIM_RELEASED' && store.payments.some((p) => p.idempotency_key === key && p.status === 'DECLINED');
+  if (!r.ok && r.notReleased && (hold.code === 'PAYMENT_REJECTED' || declinedThenApproved)) {
+    // A reserva ainda está aberta e vai ser liberada agora: antes, a pendência nativa da Stone (se houver) é ENCERRADA na
+    // versão conferida. Pendência que só o gerente encerra: o PIN é conferido aqui antes (o servidor ainda não o aceitou).
+    const plain = clearReviewHold(hold.order_id, holdKey, { authorized: false, examined, dryRun: true });
+    if (!plain) {
+      const pin = useTcheStore.getState().verifyManagerPin(auth, { orderId: hold.order_id, action: 'CLAIM_RELEASED_REFUNDED' });
+      if (!pin.ok) return { ok: false, error: pin.error };
+    }
+    if (!clearReviewHold(hold.order_id, holdKey, { authorized: !plain, examined, prepareOnly: true })) return { ok: false, error: stoneRefusalMessage() };
+    // O servidor fica sabendo da versão encerrada antes de liberar (liberada, o valor fica retido até o estorno desta versão).
+    const reported = await reportStoneSettled(hold, deps);
+    if (!reported.ok) return { ok: false, error: reported.error };
+    const why = declinedThenApproved ? 'Recusa registrada e aprovação da Stone depois: estornado na maquininha' : 'Pagamento recusado pelo servidor: estornado ou devolvido ao cliente';
+    const rel = await releasePaymentClaim(key, why, localClaim(key)?.release_token, deps);
     if (!rel.ok) return { ok: false, error: rel.noToken ? REFUND_NEEDS_MANAGER_RELEASE : rel.error };
-    r = await authorizeClaimRefunded(key, auth.managerPin, auth.reason, meta, deps);
+    r = await authorizeClaimRefunded(key, auth.managerPin, auth.reason, meta, deps, ...nativeArg);
   }
   // O servidor não tem esta reserva (TF005): tira a trava só com o PIN e o motivo daqui (audit local marcado).
   if (!r.ok && r.notFound) {
-    const local = useTcheStore.getState().resolveRefundedClaimHold(hold.order_id, auth, holdKey, { claimMissing: true });
+    const local = useTcheStore.getState().resolveRefundedClaimHold(hold.order_id, auth, holdKey, { claimMissing: true }, examined);
     if (local.ok) endLocalClaim(key);
     return local;
   }
   if (!r.ok) return { ok: false, error: r.error };
-  const res = useTcheStore.getState().resolveRefundedClaimHold(hold.order_id, auth, holdKey, { auditId: r.auditId });
+  // O estorno desta versão está registrado no servidor. A versão da pendência é encerrada no livro e o servidor fica
+  // sabendo ANTES de a trava sair: é isso que faz o valor deixar de ficar retido para os outros aparelhos. Sem a
+  // confirmação a trava fica (o reenvio repete tudo sem gravar nada de novo).
+  if (native) {
+    if (!clearReviewHold(hold.order_id, holdKey, { authorized: true, examined, prepareOnly: true })) return { ok: false, error: stoneRefusalMessage() };
+    const reported = await reportStoneSettled(hold, deps);
+    if (!reported.ok) return { ok: false, error: reported.error };
+  }
+  const res = useTcheStore.getState().resolveRefundedClaimHold(hold.order_id, auth, holdKey, { auditId: r.auditId }, examined);
   if (res.ok) endLocalClaim(key);
   return res;
 }
