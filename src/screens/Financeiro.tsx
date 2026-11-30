@@ -226,6 +226,9 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
     setNext(page.value.next);
   };
 
+  // Retornos que chegam depois (conferência, baixa, cancelamento) recarregam a visão de AGORA, não a que estava aberta ao começar.
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
   const refreshPending = () => setPending(loadPending(tenantId));
   // O formulário só vale para o lançamento para o qual foi aberto: se outra aba resolveu ou trocou a pendência, ele fecha
   // e o gerente precisa conferir a pendência que ficou.
@@ -259,7 +262,7 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
         </div>
       </div>
 
-      {pending && <PendingBanner key={`${pending.tenant_id}:${pending.group_id}`} pending={pending} reader={reader} onResolved={() => { refreshPending(); void reload(); }} onRetry={() => { setSheetFor(pending.group_id); setNewOpen(true); }} />}
+      {pending && <PendingBanner key={`${pending.tenant_id}:${pending.group_id}`} pending={pending} reader={reader} onResolved={() => { refreshPending(); void reloadRef.current(); }} onRetry={() => { setSheetFor(pending.group_id); setNewOpen(true); }} />}
       {loadError && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{loadError}</p>}
       {notice && <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">{notice}</p>}
 
@@ -329,11 +332,11 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
         pending={pending}
         tenantId={tenantId}
         onClose={() => { setNewOpen(false); refreshPending(); }}
-        onCreated={() => { setNewOpen(false); refreshPending(); void reload(); }}
+        onCreated={() => { setNewOpen(false); refreshPending(); void reloadRef.current(); }}
         staffId={reader.staff_id}
       />
-      <SettleSheet title={settling} today={today} onClose={() => setSettling(null)} onDone={() => { setSettling(null); void reload(); }} staffId={reader.staff_id} />
-      <CancelSheet title={canceling} onClose={() => setCanceling(null)} onDone={() => { setCanceling(null); void reload(); }} staffId={reader.staff_id} />
+      <SettleSheet title={settling} today={today} onClose={() => setSettling(null)} onDone={() => { setSettling(null); void reloadRef.current(); }} staffId={reader.staff_id} />
+      <CancelSheet title={canceling} onClose={() => setCanceling(null)} onDone={() => { setCanceling(null); void reloadRef.current(); }} staffId={reader.staff_id} />
     </div>
   );
 }

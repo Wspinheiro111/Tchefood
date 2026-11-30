@@ -18,7 +18,8 @@ let nextReply: (url: string, body: Record<string, unknown> | null) => { status: 
 vi.mock('../lib/sync/useCloudSync', async (orig) => ({
   ...(await orig<typeof import('../lib/sync/useCloudSync')>()),
   freshCloudConfig: async () => {
-    if (freshGate) await freshGate;
+    const g = freshGate;
+    if (g) { freshGate = null; await g; }
     return { url: 'https://x.supabase.co', anonKey: 'anon', accessToken: 'jwt' };
   },
 }));
@@ -520,6 +521,27 @@ describe('Financeiro (tela)', () => {
     expect(screen.queryByRole('button', { name: 'Repetir o lançamento' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Conferir na nuvem' })).toBeTruthy();
     expect(createCalls()).toHaveLength(0);
+  });
+
+  it('conferência que termina depois de trocar para A receber recarrega a visão atual, não a antiga', async () => {
+    await openFinanceiro();
+    const tenant = useTcheStore.getState().tenant.id;
+    const P = { v: 1, tenant_id: tenant, staff_id: 'own', group_id: T(971), kind: 'PAYABLE', description: 'Pendência P', category: 'RENT', party_name: null, supplier_id: null, installments: [{ due_date: '2026-12-10', amount: 50 }], saved_at: '2026-11-30T12:00:00Z' };
+    const kP = `tchefood.fin.pending.${tenant}.${P.group_id}`;
+    localStorage.setItem(kP, JSON.stringify(P));
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: kP })); });
+    await waitFor(() => expect(screen.getByText(/Pendência P/)).toBeTruthy());
+    titles = [...titles, title({ id: T(972), group_id: P.group_id, description: 'Pendência P' })]; // a nuvem já gravou
+    let release: () => void = () => undefined;
+    freshGate = new Promise<void>((r) => { release = r; });
+    fireEvent.click(screen.getByRole('button', { name: 'Conferir na nuvem' })); // suspende na renovação da sessão
+    fireEvent.click(screen.getByRole('tab', { name: 'A receber' }));
+    await waitFor(() => expect(screen.getByText(/Nenhuma conta a receber/)).toBeTruthy());
+    release();
+    await waitFor(() => expect(screen.queryByText(/Pendência P/)).toBeNull());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByText(/Nenhuma conta a receber/)).toBeTruthy();
+    expect(screen.queryByText('Aluguel de dezembro')).toBeNull();
   });
 
   it('duas pendências: a conferência de A não vale para B quando A é resolvida em outra aba', async () => {
