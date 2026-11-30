@@ -8,7 +8,7 @@ import {
   addDays, addMonths, brasiliaToday, cancelTitle, createTitles, FIN_PIN_REFUSED, fetchSummary, findGroup, installmentsTotal, isValidDay, listPage,
   parseTitleRow, settleTitle, situationOf, splitInstallments, type FinTitle,
 } from '../lib/financeiro';
-import { clearPending, loadPending, savePending, type FinPendingIntent } from '../lib/finPending';
+import { clearPending, loadAllPending, loadPending, savePending, type FinPendingIntent } from '../lib/finPending';
 import type { FetchLike } from '../lib/sync/supabaseSync';
 
 const CFG = { url: 'https://x.supabase.co/', anonKey: 'anon', accessToken: 'jwt' };
@@ -147,11 +147,11 @@ describe('chamadas à nuvem', () => {
   });
 
   it('o resumo vem do banco e só vale com os seis totais em centavos', async () => {
-    const ok = { today: '2026-11-30', open_cents: 100, overdue_cents: 10, overdue_count: 1, today_cents: 20, next_seven_cents: 30, settled_month_cents: 40 };
+    const ok = { today: '2026-11-30', open_cents: 100, overdue_cents: 10, overdue_count: 1, today_cents: 20, next_seven_cents: 30, settled_month_cents: 40, rev: 'abc' };
     expect(await fetchSummary(CFG, { ...READER, kind: 'PAYABLE' }, reply(200, ok))).toEqual({
-      ok: true, value: { today: '2026-11-30', openCents: 100, overdueCents: 10, overdueCount: 1, todayCents: 20, nextSevenCents: 30, settledMonthCents: 40 },
+      ok: true, value: { today: '2026-11-30', openCents: 100, overdueCents: 10, overdueCount: 1, todayCents: 20, nextSevenCents: 30, settledMonthCents: 40, rev: 'abc' },
     });
-    for (const bad of [{ open_cents: null }, { open_cents: 1.5 }, { overdue_count: -1 }, { today: '2026-02-30' }, { settled_month_cents: '40' }]) {
+    for (const bad of [{ open_cents: null }, { open_cents: 1.5 }, { overdue_count: -1 }, { today: '2026-02-30' }, { settled_month_cents: '40' }, { rev: '' }, { rev: null }]) {
       expect(await fetchSummary(CFG, { ...READER, kind: 'PAYABLE' }, reply(200, { ...ok, ...bad })), JSON.stringify(bad)).toMatchObject({ ok: false, refused: false });
     }
     expect(await fetchSummary(CFG, { ...READER, kind: 'PAYABLE' }, reply(200, { error: 'TCHEFOOD_PIN_RECUSADO' }))).toMatchObject({ ok: false, refused: true, code: 'TCHEFOOD_PIN_RECUSADO' });
@@ -198,24 +198,41 @@ describe('lançamento sem resposta guardado no aparelho', () => {
     expect(loadPending(U(9))).toBeNull();
   });
 
-  it('outra aba não sobrescreve nem apaga o lançamento em dúvida de outro identificador', () => {
+  it('duas abas intercaladas: cada lançamento tem a sua chave, nenhum some nem é sobrescrito', () => {
     localStorage.clear();
-    const a = intent();
-    const b = intent({ group_id: U(77) });
+    const a = intent({ saved_at: '2026-11-30T12:00:00Z' });
+    const b = intent({ group_id: U(77), saved_at: '2026-11-30T12:00:01Z', description: 'Outra conta' });
+    // Intercalação forçada: as duas abas "leem vazio" antes de gravar; como gravar é uma operação só sobre a chave de cada uma, as duas ficam.
+    expect(loadPending(U(9))).toBeNull();
+    expect(loadPending(U(9))).toBeNull();
     expect(savePending(a)).toBe(true);
-    expect(savePending(b)).toBe(false); // não sobrescreve
-    clearPending(U(9), b.group_id); // não apaga o de A
+    expect(savePending(b)).toBe(true);
+    expect(loadAllPending(U(9)).map((x) => x.group_id)).toEqual([a.group_id, b.group_id]);
+    // A aba B resolve o dela: só a chave dela sai; a pendência da aba A continua.
+    clearPending(U(9), b.group_id);
+    expect(loadAllPending(U(9)).map((x) => x.group_id)).toEqual([a.group_id]);
+    clearPending(U(9), b.group_id); // limpar duas vezes não mexe na do outro
     expect(loadPending(U(9))?.group_id).toBe(a.group_id);
     expect(savePending(a)).toBe(true); // o mesmo lançamento pode regravar
     clearPending(U(9), a.group_id);
     expect(loadPending(U(9))).toBeNull();
+    // Nenhum PIN no armazenamento.
+    savePending(a);
+    expect(JSON.stringify(Object.values(localStorage))).not.toMatch(/pin/i);
+  });
+
+  it('o armazenamento de uma loja não aparece para outra', () => {
+    localStorage.clear();
+    savePending(intent());
+    expect(loadAllPending(U(8))).toEqual([]);
   });
 
   it('dado estragado ou de outra versão vira "nada pendente", sem quebrar a tela', () => {
     for (const bad of ['', '{', 'null', '[]', JSON.stringify({ ...intent(), v: 2 }), JSON.stringify({ ...intent(), kind: 'X' }), JSON.stringify({ ...intent(), installments: [] }),
       JSON.stringify({ ...intent(), installments: [{ due_date: '2026-02-30', amount: 10 }] }), JSON.stringify({ ...intent(), installments: [{ due_date: '2026-12-10', amount: 'x' }] }),
       JSON.stringify({ ...intent(), tenant_id: U(1) })]) {
-      localStorage.setItem(`tchefood.fin.pending.${U(9)}`, bad);
+      localStorage.clear();
+      localStorage.setItem(`tchefood.fin.pending.${U(9)}.${intent().group_id}`, bad);
       expect(loadPending(U(9)), bad).toBeNull();
     }
   });

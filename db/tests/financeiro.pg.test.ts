@@ -231,7 +231,8 @@ describe.skipIf(!target)('financeiro: contas a pagar e a receber com o banco rea
     for (const kind of ['PAYABLE', 'RECEIVABLE'] as const) {
       const q = (cond: string) => Number(sql(`SELECT COALESCE(sum(round(amount * 100)), 0)::bigint FROM fin_titles WHERE tenant_id = '${BIG}' AND kind = '${kind}' AND ${cond};`));
       const sum = await fetchSummary(CFG, { ...reader, kind }, big);
-      expect(sum.ok && sum.value).toEqual({
+      expect(sum.ok && { ...sum.value, rev: 'x' }).toEqual({
+        rev: 'x',
         today: '2026-11-30',
         openCents: q(`status = 'OPEN'`),
         overdueCents: q(`status = 'OPEN' AND due_date < '2026-11-30'`),
@@ -491,6 +492,38 @@ describe.skipIf(!target)('financeiro: contas a pagar e a receber com o banco rea
       if (titles > 0) expect(c.ok && d.ok && d.value.outcome).toBe('EXISTS');
       else expect(!c.ok && d.ok && d.value.outcome).toBe('DISCARDED');
     }
+  });
+
+  it('descartar repetido (cinco vezes, em série e ao mesmo tempo): um descarte, uma auditoria, nenhum título', async () => {
+    for (const mode of ['série', 'ao mesmo tempo'] as const) {
+      const input = baseInput({ description: `Descarte repetido ${mode}` });
+      const call = () => discardGroup(CFG, { ...READER, group_id: input.group_id }, mine);
+      const results = mode === 'série' ? [await call(), await call(), await call(), await call(), await call()] : await Promise.all([call(), call(), call(), call(), call()]);
+      expect(results.every((r) => r.ok && r.value.outcome === 'DISCARDED'), mode).toBe(true);
+      expect(sql(`SELECT count(*) FROM fin_discarded_groups WHERE group_id = '${input.group_id}';`), mode).toBe('1');
+      expect(sql(`SELECT count(*) FROM audit_logs WHERE action_type = 'FIN_GROUP_DISCARDED' AND metadata->>'group_id' = '${input.group_id}';`), mode).toBe('1');
+      expect(sql(`SELECT count(*) FROM fin_titles WHERE group_id = '${input.group_id}';`), mode).toBe('0');
+      const late = await createTitles(CFG, input, mine);
+      expect(!late.ok && late.message, mode).toMatch(/foi descartado/);
+    }
+  });
+
+  it('a marca da lista (rev) muda quando um título entra, é baixado ou cancelado', async () => {
+    const rev = async () => {
+      const r = await fetchSummary(CFG, { ...READER, kind: 'RECEIVABLE' }, mine);
+      if (!r.ok) throw new Error(r.message);
+      return r.value.rev;
+    };
+    const r0 = await rev();
+    expect(await rev()).toBe(r0); // sem mudança, a marca é a mesma
+    const [t, u] = await create({ kind: 'RECEIVABLE', category: 'EVENT', description: 'Marca da lista', installments: splitInstallments(200, 2, '2026-12-05') });
+    const r1 = await rev();
+    expect(r1).not.toBe(r0);
+    expect((await settleTitle(CFG, { title_id: t!.id, paid_on: '2026-11-30', method: 'PIX', staff_id: MANAGER, manager_pin: PIN }, mine)).ok).toBe(true);
+    const r2 = await rev();
+    expect(r2).not.toBe(r1);
+    expect((await cancelTitle(CFG, { title_id: u!.id, reason: 'cancelada para a marca', staff_id: MANAGER, manager_pin: PIN }, mine)).ok).toBe(true);
+    expect(await rev()).not.toBe(r2);
   });
 
   it('a tabela de descartes não é lida nem escrita direto pelo aparelho', () => {

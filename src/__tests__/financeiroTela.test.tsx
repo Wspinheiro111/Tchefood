@@ -59,6 +59,7 @@ function server(url: string, body: Record<string, unknown> | null): { status: nu
     return { status: 200, body: {
       today: serverToday, open_cents: c(open), overdue_cents: c(open.filter((t) => due(t) < serverToday)), overdue_count: open.filter((t) => due(t) < serverToday).length,
       today_cents: c(open.filter((t) => due(t) === serverToday)), next_seven_cents: 0, settled_month_cents: 0,
+      rev: ofKind.map((t) => `${t.id}:${t.status}`).join('|'),
     } };
   }
   const filter = String(body.p_filter);
@@ -333,24 +334,64 @@ describe('Financeiro (tela)', () => {
     expect(createCalls()).toHaveLength(1);
   });
 
-  it('dois aparelhos: parcela baixada no outro aparelho aparece uma vez só, já baixada, ao continuar a paginação', async () => {
-    titles = Array.from({ length: 120 }, (_, i) => title({ id: T(100 + i), group_id: T(300 + i), description: `Conta ${String(i).padStart(3, '0')}`, due_date: '2027-01-15', amount: 10 }));
+  const manyOpen = () => Array.from({ length: 120 }, (_, i) => title({ id: T(100 + i), group_id: T(300 + i), description: `Conta ${String(i).padStart(3, '0')}`, due_date: '2026-11-10', amount: 10 }));
+  const settledElsewhere = (id: string, status: 'PAID' | 'CANCELED') => {
+    titles = titles.map((t) => (t.id === id
+      ? { ...t, status, paid_on: status === 'PAID' ? '2026-11-30' : null, paid_method: status === 'PAID' ? 'PIX' : null, cancel_reason: status === 'CANCELED' ? 'cancelada no outro aparelho' : null,
+          settled_by_user_id: T(3), authorized_by_manager_id: T(3), settled_at: '2026-11-30T15:00:00Z' }
+      : t));
+  };
+
+  for (const [filter, change] of [['Em aberto', 'PAID'], ['Em aberto', 'CANCELED'], ['Vencidas', 'PAID'], ['Vencidas', 'CANCELED'], ['Todas', 'PAID'], ['Todas', 'CANCELED']] as const) {
+    it(`dois aparelhos: conta ${change === 'PAID' ? 'baixada' : 'cancelada'} no outro aparelho não fica aberta ao carregar mais (filtro ${filter})`, async () => {
+      titles = manyOpen();
+      setup('own');
+      render(<Financeiro />);
+      await pinKeys(OWNER_PIN);
+      await waitFor(() => expect(screen.getByText('Conta 000')).toBeTruthy());
+      fireEvent.click(screen.getByRole('button', { name: filter }));
+      await waitFor(() => expect(screen.getByRole('button', { name: filter }).getAttribute('aria-pressed')).toBe('true'));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Cancelar Conta 000' })).toBeTruthy());
+      // O outro aparelho mexe numa conta já carregada aqui.
+      settledElsewhere(T(100), change);
+      fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
+      await waitFor(() => expect(screen.getByText(/mudaram em outro aparelho/)).toBeTruthy());
+      // A lista foi refeita pelo servidor: a conta não aparece aberta (sem Pagar nem Cancelar) e nunca aparece duplicada.
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancelar Conta 000' })).toBeNull());
+      expect(screen.queryAllByText('Conta 000').length).toBeLessThanOrEqual(1);
+      expect(screen.getByLabelText('Resumo').textContent).toMatch(/1\.190,00/);
+    });
+  }
+
+  it('falha só no resumo ao carregar mais: não junta a página nem mostra total velho como atual', async () => {
+    titles = manyOpen();
     setup('own');
     render(<Financeiro />);
     await pinKeys(OWNER_PIN);
     await waitFor(() => expect(screen.getByText('Conta 000')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: 'Todas' }));
-    await waitFor(() => expect(screen.getByText('Conta 000')).toBeTruthy());
-    expect(screen.getByRole('button', { name: 'Cancelar Conta 000' })).toBeTruthy();
-    // O outro aparelho baixa a Conta 000 (ela muda de posição na lista).
-    titles = titles.map((t) => (t.id === T(100) ? { ...t, status: 'PAID', paid_on: '2026-11-30', paid_method: 'PIX', settled_by_user_id: T(3), authorized_by_manager_id: T(3), settled_at: '2026-11-30T15:00:00Z' } : t));
+    expect(screen.getByLabelText('Resumo').textContent).toMatch(/1\.200,00/);
+    nextReply = (url) => (url.includes('tchefood_fin_overview') ? { status: 503, body: 'x' } : null);
     fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
-    await waitFor(() => expect(screen.getByText('Conta 050')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: /Carregar mais/ }));
-    await waitFor(() => expect(screen.queryByRole('button', { name: /Carregar mais/ })).toBeNull());
-    expect(screen.getAllByText('Conta 000')).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: 'Cancelar Conta 000' })).toBeNull(); // sem Pagar/Cancelar: já foi baixada
-    expect(screen.getByLabelText('Resumo').textContent).toMatch(/1\.190,00/); // o resumo acompanha a página
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/conferir se as contas mudaram/));
+    expect(screen.queryByText('Conta 050')).toBeNull();
+    expect(screen.getByLabelText('Resumo').textContent).not.toMatch(/1\.200,00/);
+    // Atualizar refaz tudo quando a nuvem volta.
+    nextReply = () => null;
+    fireEvent.click(screen.getByRole('button', { name: 'Atualizar' }));
+    await waitFor(() => expect(screen.getByLabelText('Resumo').textContent).toMatch(/1\.200,00/));
+  });
+
+  it('duas abas: a pendência de uma aparece na outra e sai só quando é resolvida', async () => {
+    await openFinanceiro();
+    const other = { v: 1, tenant_id: useTcheStore.getState().tenant.id, staff_id: 'own', group_id: T(950), kind: 'PAYABLE', description: 'Da outra aba', category: 'RENT', party_name: null, supplier_id: null, installments: [{ due_date: '2026-12-10', amount: 50 }], saved_at: '2026-11-30T12:00:00Z' };
+    const k = `tchefood.fin.pending.${other.tenant_id}.${other.group_id}`;
+    localStorage.setItem(k, JSON.stringify(other));
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: k })); });
+    await waitFor(() => expect(screen.getByText(/Da outra aba/)).toBeTruthy());
+    expect((screen.getByRole('button', { name: /Novo lançamento/ }) as HTMLButtonElement).disabled).toBe(true);
+    localStorage.removeItem(k);
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: k })); });
+    await waitFor(() => expect(screen.queryByText(/Da outra aba/)).toBeNull());
   });
 
   it('repetir o lançamento invalida a conferência: sem nova conferência não oferece descartar', async () => {

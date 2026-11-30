@@ -16,7 +16,11 @@
 --  4. Baixa é do valor inteiro da parcela (baixa parcial fica para uma etapa futura). Título
 --     pago ou cancelado não muda mais. A data da baixa não pode ser futura (dia de Brasília).
 --  5. Reenvio (a resposta se perdeu): criar o mesmo group_id com os mesmos termos, ou dar
---     baixa de novo com os mesmos dados, devolve o que já está gravado, sem pedir PIN.
+--     baixa ou cancelar de novo com os mesmos dados, devolve o que já está gravado, mas só com o
+--     PIN do gerente certo (PIN errado não devolve nada) e sem gravar nem auditar de novo.
+--     Descartar um lançamento sem resposta (tchefood_fin_discard) é definitivo: se a gravação
+--     original já existe devolve as parcelas e não descarta; senão registra o identificador em
+--     fin_discarded_groups, e um envio atrasado dele é recusado.
 --  6. Dinheiro da gaveta não passa por aqui: pagar uma conta em dinheiro do caixa continua
 --     sendo uma sangria do caixa (db/schema_caixa.sql). Esta etapa só registra a baixa.
 -- =============================================================================
@@ -496,6 +500,8 @@ BEGIN
         'overdue_count', count(*) FILTER (WHERE t.status = 'OPEN' AND t.due_date < v_today),
         'today_cents', COALESCE(sum(round(t.amount * 100)) FILTER (WHERE t.status = 'OPEN' AND t.due_date = v_today), 0)::bigint,
         'next_seven_cents', COALESCE(sum(round(t.amount * 100)) FILTER (WHERE t.status = 'OPEN' AND t.due_date > v_today AND t.due_date <= v_today + 7), 0)::bigint,
+        -- Marca da lista: muda quando um título entra, é baixado ou cancelado (em qualquer aparelho).
+        'rev', md5(count(*)::text || '|' || COALESCE(max(t.created_at)::text, '') || '|' || COALESCE(max(t.settled_at)::text, '')),
         'settled_month_cents', COALESCE(sum(round(t.amount * 100)) FILTER (WHERE t.status = 'PAID' AND t.paid_on >= date_trunc('month', v_today)::date
                                                                            AND t.paid_on < (date_trunc('month', v_today) + INTERVAL '1 month')::date), 0)::bigint
     ) INTO v_out
@@ -605,6 +611,7 @@ DECLARE
     v_actor staff_users%ROWTYPE;
     v_manager staff_users%ROWTYPE;
     v_rows JSONB;
+    v_new BOOLEAN;
 BEGIN
     IF v_tenant IS NULL THEN
         RAISE EXCEPTION 'TCHEFOOD_AUTH: token sem loja (tenant_id).';
@@ -629,9 +636,14 @@ BEGIN
     END IF;
     INSERT INTO fin_discarded_groups (group_id, tenant_id, discarded_by_user_id, authorized_by_manager_id)
     VALUES (p_group_id, v_tenant, v_actor.id, v_manager.id)
-    ON CONFLICT (group_id) DO NOTHING;
-    IF NOT EXISTS (SELECT 1 FROM fin_discarded_groups d WHERE d.group_id = p_group_id AND d.tenant_id = v_tenant) THEN
-        RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: identificador de outra loja.';
+    ON CONFLICT (group_id) DO NOTHING
+    RETURNING TRUE INTO v_new;
+    IF v_new IS NOT TRUE THEN
+        -- Já descartado antes (a resposta se perdeu e o gerente repetiu): confirma sem auditar de novo.
+        IF NOT EXISTS (SELECT 1 FROM fin_discarded_groups d WHERE d.group_id = p_group_id AND d.tenant_id = v_tenant) THEN
+            RAISE EXCEPTION 'TCHEFOOD_FINANCEIRO: identificador de outra loja.';
+        END IF;
+        RETURN jsonb_build_object('status', 'DISCARDED', 'rows', '[]'::jsonb);
     END IF;
     INSERT INTO audit_logs (tenant_id, order_id, performed_by_user_id, authorized_by_manager_id, action_type, amount_impact,
                             reason, whatsapp_alert_sent, metadata)

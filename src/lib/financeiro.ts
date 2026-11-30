@@ -180,6 +180,8 @@ export interface FinSummary {
   nextSevenCents: number;
   /** Pago ou recebido no mês do dia do servidor. */
   settledMonthCents: number;
+  /** Marca da lista no servidor: se mudar, outro aparelho mexeu em algum título. */
+  rev: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -410,8 +412,8 @@ export async function fetchSummary(cfg: SyncConfig, input: FinReader & { kind: F
     openCents: cents(b.open_cents), overdueCents: cents(b.overdue_cents), overdueCount: cents(b.overdue_count),
     todayCents: cents(b.today_cents), nextSevenCents: cents(b.next_seven_cents), settledMonthCents: cents(b.settled_month_cents),
   };
-  if (!isDay(b.today) || Object.values(v).some((x) => x === null)) return { ok: false, refused: false, message: 'Resposta inválida da nuvem ao resumo.' };
-  return { ok: true, value: { today: b.today, ...(v as Record<keyof typeof v, number>) } };
+  if (!isDay(b.today) || typeof b.rev !== 'string' || b.rev.length < 1 || Object.values(v).some((x) => x === null)) return { ok: false, refused: false, message: 'Resposta inválida da nuvem ao resumo.' };
+  return { ok: true, value: { today: b.today, rev: b.rev, ...(v as Record<keyof typeof v, number>) } };
 }
 
 /** Uma página da lista (50 por vez, por cursor): quem tem milhares de títulos vai passando de página. */

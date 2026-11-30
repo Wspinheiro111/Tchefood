@@ -182,7 +182,17 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
     if (gen !== loadGen.current) return;
     setLoading(false);
     if (!page.ok) return page.refused && page.code === 'TCHEFOOD_PIN_RECUSADO' ? lockRef.current() : setLoadError(page.message);
-    if (sum.ok) setSummary(sum.value); // o resumo acompanha a página: outro aparelho pode ter baixado contas no meio
+    if (!sum.ok) {
+      // Sem o resumo não dá para saber se outro aparelho mexeu nas contas: não junta a página e não mostra total velho como atual.
+      if (sum.refused) return lockRef.current();
+      setSummary(null);
+      return setLoadError(`Não deu para conferir se as contas mudaram em outro aparelho (${sum.message}). Toque em Atualizar.`);
+    }
+    if (summary && sum.value.rev !== summary.rev) {
+      // Outro aparelho lançou, baixou ou cancelou: as contas já carregadas podem estar velhas (inclusive as que saíram do filtro). Refaz tudo.
+      return void reload().then(() => setNotice('As contas mudaram em outro aparelho; a lista foi atualizada.'));
+    }
+    setSummary(sum.value);
     // Parcela já carregada que reaparece (mudou de estado em outro aparelho): vale a versão nova, uma vez só.
     setTitles((old) => {
       const fresh = new Map(page.value.titles.map((t) => [t.id, t]));
@@ -192,6 +202,12 @@ function FinBody({ reader, tenantId, onLocked }: { reader: FinReader; tenantId: 
   };
 
   const refreshPending = () => setPending(loadPending(tenantId));
+  // Outra aba deixou (ou resolveu) um lançamento em dúvida: esta tela acompanha.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => { if (!e.key || e.key.startsWith('tchefood.fin.pending.')) setPending(loadPending(tenantId)); };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [tenantId]);
   const payable = kind === 'PAYABLE';
   return (
     <div className="space-y-4">
@@ -416,10 +432,6 @@ function NewTitleSheet({ open, kind, pending, tenantId, onClose, onCreated, staf
         supplier_id: kind === 'PAYABLE' && supplierId ? supplierId : null, installments: plan, saved_at: new Date().toISOString(),
       };
       // Guarda a intenção ANTES de enviar: se a resposta se perder, o aparelho sabe o que ficou em dúvida.
-      const other = loadPending(tenantId);
-      if (other && other.group_id !== intent.group_id) {
-        return setError('Outro lançamento ficou em dúvida neste aparelho (talvez em outra aba). Feche esta janela e confira antes de lançar.');
-      }
       if (!savePending(intent)) return setError('Este aparelho não conseguiu guardar o lançamento para conferir depois. Libere o armazenamento do navegador e tente de novo.');
       const r = await createTitles(cfg, {
         group_id: intent.group_id,
