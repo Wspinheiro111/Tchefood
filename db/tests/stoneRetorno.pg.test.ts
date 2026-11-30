@@ -276,6 +276,31 @@ describe.skipIf(!target)('PR #75 r13: o retorno da Stone nativa conhecido pelo s
     expect(claimB(order2, 100, 20000)).toMatchObject({ ok: false, sqlstate: 'TF003' });
   });
 
+  it('recusa comum (liberação SEM relato nenhum) e aprovação contraditória depois: o primeiro relato chega com a reserva já liberada e volta a reservar (Codex em 23868da)', () => {
+    const order = account(150);
+    const k = key('recusa');
+    expect(claimA(k, order).ok).toBe(true);
+    expect(release(k).ok).toBe(true);
+    expect(native(k)).toBe('');
+    expect(reserved(order)).toBe(0);
+    expect(report(k, 2, 0)).toMatchObject({ claim_status: 'released', seen_rev: 2, settled_rev: 0, pending: true, after_release: true, covered: true });
+    expect(reserved(order)).toBe(15000);
+    expect(claimB(order)).toMatchObject({ ok: false, sqlstate: 'TF003' });
+    // Só sai com o estorno atestado pelo gerente e o encerramento daquela versão.
+    expect(asDevice(reportQ(k, 2, 2))).toMatchObject({ ok: false, sqlstate: 'TF007' });
+    expect(refunded(k).ok).toBe(true);
+    expect(report(k, 2, 2)).toMatchObject({ pending: false });
+    expect(reserved(order)).toBe(0);
+    // Com o saldo já usado por B antes do relato: fica gravado como não coberto.
+    const order2 = account(150);
+    const k2 = key('recusa-b');
+    expect(claimA(k2, order2).ok).toBe(true);
+    expect(release(k2).ok).toBe(true);
+    expect(claimB(order2).ok).toBe(true);
+    expect(report(k2, 2, 0)).toMatchObject({ pending: true, after_release: true, covered: false });
+    expect(reserved(order2)).toBe(15000);
+  });
+
   it('retorno tardio depois de B já ter ocupado o saldo: fica gravado como NÃO coberto (limite documentado), sem reservar acima do saldo', () => {
     const order = account(150);
     const k = key('tarde');

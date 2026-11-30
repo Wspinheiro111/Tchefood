@@ -11,10 +11,11 @@
  * reservar o valor (coberto) ou grava que o saldo já tinha sido usado (não coberto).
  *
  * O segredo fica guardado na própria trava (`central`): a liberação apaga o registro local da reserva, e o relato do
- * retorno tardio precisa dele depois.
+ * retorno tardio precisa dele depois. Trava que já saiu: reviewHolds guarda o relato dela. Reserva que terminou sem
+ * trava (recusa comum): claimLedger guarda o segredo (endedClaimToken).
  */
 import { useTcheStore } from '../../store/useTcheStore';
-import { localClaim } from './claimLedger';
+import { endedClaimToken, localClaim } from './claimLedger';
 import { callRpc, defaultClaimDeps, requirePaymentClaim, CLAIM_OFFLINE_ERROR, type ClaimDeps } from './paymentClaim';
 import { allReviewHolds, getReviewHoldByKey, reviewHoldKey, setReviewHold, type ReviewHold } from './reviewHolds';
 import { stoneVersionOf } from './stoneHoldRelease';
@@ -87,7 +88,8 @@ export function stoneCentralTarget(hold: ReviewHold): CentralTarget | null {
   const v = stoneVersionOf(hold);
   if (!v || !/^[1-9]\d{0,8}$/.test(v.ledger_rev) || !/^[A-Za-z0-9_.:-]{1,100}$/.test(v.ledger_id)) return null;
   if (!requirePaymentClaim(useTcheStore.getState())) return null;
-  const token = hold.central?.token ?? localClaim(hold.idempotency_key)?.release_token ?? null;
+  // Por último, o segredo da reserva que já terminou aqui (recusa comum liberada sem trava, e a aprovação veio depois).
+  const token = hold.central?.token ?? localClaim(hold.idempotency_key)?.release_token ?? endedClaimToken(hold.idempotency_key);
   if (!token) return null;
   return { key: hold.idempotency_key, token, nativeId: v.ledger_id, rev: Number(v.ledger_rev) };
 }

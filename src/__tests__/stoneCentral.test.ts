@@ -71,7 +71,8 @@ describe('o que há para relatar (stoneCentralTarget)', () => {
   it('sem o que relatar: outra adquirente, sem versão do livro (Stone pela nuvem), sem o segredo, sem nuvem', () => {
     expect(stoneCentralTarget(nativeHold(4, { acquirer: 'PAGBANK' }))).toBeNull();
     expect(stoneCentralTarget(nativeHold(4, { evidence: { nsu: '1' } }))).toBeNull();
-    ledger.endLocalClaim(KEY);
+    // Aparelho que nunca teve esta reserva (ou perdeu o armazenamento): sem o segredo.
+    ledger.resetClaimLedger();
     expect(stoneCentralTarget(nativeHold())).toBeNull();
     // Com o segredo já guardado na trava, o registro local da reserva não faz falta.
     expect(stoneCentralTarget(nativeHold(4, { central: { token: TOKEN, native_id: ID, seen: 4, settled: 4 } }))).toMatchObject({ token: TOKEN });
@@ -224,6 +225,29 @@ describe('retorno depois de a trava já ter saído (Codex em f121fe0)', () => {
     }
     expect(hold()).toBeNull();
   });
+  it('recusa comum (reserva liberada sem trava nem relato) e aprovação contraditória depois: o segredo da reserva terminada ainda serve (Codex em 23868da)', async () => {
+    // A recusa comum: a reserva sai do servidor e o registro local é apagado; nunca houve trava.
+    expect(central.release()).toEqual({ ok: true });
+    ledger.endLocalClaim(KEY);
+    expect(ledger.localClaim(KEY)).toBeNull();
+    expect(central.reserved()).toBe(false);
+    // A recuperação do livro cria a trava da aprovação que chegou depois.
+    nativeHold(2);
+    expect(hold()!.central).toBeUndefined();
+    expect(stoneCentralTarget(hold()!)).toEqual({ key: KEY, token: TOKEN, nativeId: ID, rev: 2 });
+    expect(await syncStoneCentral(deps())).toMatchObject({ reported: 1, uncovered: [] });
+    expect(central.log.at(-1)).toBe('report 2/0');
+    expect(central.reserved()).toBe(true);
+    expect(hold()).toMatchObject({ code: 'CLAIM_RELEASED', reason: STONE_RETURN_COVERED, central: { token: TOKEN, seen: 2, settled: 0, covered: true } });
+  });
+  it('o segredo da reserva terminada fica gravado (vale depois de reiniciar), também quando a liberação ficou pendente; chave desconhecida não tem segredo', () => {
+    ledger.endLocalClaim(KEY);
+    expect(JSON.parse(localStorage.getItem(`tchefood.claimEndedToken.v1:${KEY}`)!).token).toBe(TOKEN);
+    ledger.addPendingRelease({ key: 'k-pend', order_id: ORDER, reason: 'x', created_at: new Date().toISOString(), last_error: null, release_token: 'ef'.repeat(32) } as never);
+    ledger.removePendingRelease('k-pend');
+    expect(ledger.endedClaimToken('k-pend')).toBe('ef'.repeat(32));
+    expect(ledger.endedClaimToken('k-nada')).toBeNull();
+  });
   it('só o segredo de trava que tinha relato é guardado; outra chave não o recebe', async () => {
     await leave();
     holds.setReviewHold({ order_id: ORDER, amount: 150, reason: 'x', code: 'TIMEOUT', method: 'CREDIT', acquirer: 'STONE', idempotency_key: 'k-outra', item_ids: [], evidence: stoneEvidence({ ...item(2), idempotency_key: 'k-outra' } as never) });
@@ -265,7 +289,7 @@ describe('relato do encerramento antes da liberação (reportStoneSettled) e con
   });
 
   it('trava sem o que relatar, ou reserva que o servidor não tem: segue como antes (ok), sem inventar proteção', async () => {
-    ledger.endLocalClaim(KEY);
+    ledger.resetClaimLedger();
     expect(await reportStoneSettled(nativeHold(), deps())).toEqual({ ok: true });
     expect(central.log).toEqual([]);
     ledger.beginLocalClaim(KEY, ORDER, TOKEN);

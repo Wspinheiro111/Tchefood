@@ -83,9 +83,12 @@ a versão nova e a trava vira estorno obrigatório. Falha em (2) ou (3): nada sa
   que cancele uma cobrança feita pelo DeepLink, então isso não se previne no servidor; só se detecta e compensa.
 - Aparelho que não tem o segredo da reserva (armazenamento apagado, ou reserva feita em outro aparelho) não consegue
   relatar: aquela cobrança fica como na rodada 12 (proteção local).
-- Só a saída de TRAVA passa por este protocolo. A recusa comum da maquininha (sem trava: a Stone respondeu "negado" e o
-  app liberou a reserva na hora) continua liberando numa chamada, sem prazo de proteção; um retorno contraditório depois
-  disso vira trava pela recuperação do livro, mas o segredo da reserva já foi apagado e o servidor não fica sabendo.
+- Só a saída de TRAVA passa pelo protocolo inteiro. A recusa comum da maquininha (sem trava: a Stone respondeu "negado" e o
+  app liberou a reserva na hora) continua liberando numa chamada, sem prazo de proteção. Um retorno contraditório depois
+  disso vira trava pela recuperação do livro e É relatado (o segredo da reserva terminada fica guardado no aparelho, os
+  500 mais novos): o valor volta a ficar reservado se o saldo ainda está livre; se outro aparelho já cobrou nesse meio
+  tempo, fica gravado como NÃO coberto (o primeiro limite desta lista). A gravação desse segredo é por melhor esforço:
+  com o armazenamento cheio ele vale só até o app fechar.
 - Aparelho A quebrado ou perdido DEPOIS de relatar um retorno pendente: ninguém mais libera aquela reserva pelo app
   (TF014), e o valor fica reservado na conta até o suporte resolver no banco. É a consequência de "não liberar o saldo
   com a situação financeira incerta"; uma liberação de emergência pelo gerente reabriria a janela.

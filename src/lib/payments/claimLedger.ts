@@ -343,9 +343,59 @@ export function settledClaims(): LocalClaim[] {
   return load().inFlight.filter((c) => c.state === 'settled');
 }
 
+/**
+ * O segredo das reservas que já terminaram neste aparelho, por chave do pagamento (Codex em 23868da, PR #75): a Stone
+ * pode mandar uma aprovação DEPOIS de a recusa comum ter liberado a reserva (sem trava nenhuma); a recuperação do livro
+ * cria a trava, e o relato ao servidor precisa do segredo que a liberação apagava daqui. Ficam os ENDED_MAX mais novos.
+ * O segredo de uma reserva terminada só serve para falar DELA ao servidor. Gravação por melhor esforço: sem ela vale a
+ * cópia em memória até o app fechar (não há trava que segure a recusa comum).
+ */
+const ENDED_PREFIX = 'tchefood.claimEndedToken.v1:';
+const ENDED_MAX = 500;
+const endedMemory = new Map<string, string>();
+
+function keepEndedToken(key: string, token: string | null | undefined): void {
+  if (!token) return;
+  endedMemory.set(key, token);
+  if (endedMemory.size > ENDED_MAX) endedMemory.delete(endedMemory.keys().next().value as string);
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(ENDED_PREFIX + key, JSON.stringify({ at: Date.now(), token }));
+    const all: Array<[string, number]> = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(ENDED_PREFIX)) continue;
+      let at = 0;
+      try {
+        at = Number((JSON.parse(localStorage.getItem(k) ?? '{}') as { at?: unknown }).at) || 0;
+      } catch {
+        at = 0;
+      }
+      all.push([k, at]);
+    }
+    all.sort((x, y) => y[1] - x[1]);
+    for (const [k] of all.slice(ENDED_MAX)) localStorage.removeItem(k);
+  } catch {
+    // Cheio ou bloqueado: fica a cópia em memória.
+  }
+}
+
+/** O segredo de uma reserva que este aparelho tomou e já terminou (liberada ou paga). null = não há. */
+export function endedClaimToken(key: string): string | null {
+  try {
+    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(ENDED_PREFIX + key);
+    const token = raw ? (JSON.parse(raw) as { token?: unknown }).token : null;
+    if (typeof token === 'string' && token) return token;
+  } catch {
+    // Leitura bloqueada ou conteúdo corrompido: a cópia em memória.
+  }
+  return endedMemory.get(key) ?? null;
+}
+
 /** A cobrança terminou (com qualquer resultado já tratado pela tela). */
 export function endLocalClaim(key: string): void {
   active.delete(key);
+  keepEndedToken(key, load().inFlight.find((c) => c.key === key)?.release_token);
   mutate((l) => {
     l.inFlight = l.inFlight.filter((c) => c.key !== key);
   });
@@ -388,6 +438,7 @@ export function addPendingRelease(
 }
 
 export function removePendingRelease(key: string): void {
+  keepEndedToken(key, load().pendingReleases.find((r) => r.key === key)?.release_token);
   mutate((l) => {
     l.pendingReleases = l.pendingReleases.filter((r) => r.key !== key);
   });
@@ -404,6 +455,7 @@ export function pendingRelease(key: string): PendingRelease | null {
 /** Só para testes. */
 export function resetClaimLedger(): void {
   active.clear();
+  endedMemory.clear();
   unsavedClaims.clear();
   unsavedReleases.clear();
   ledger = emptyLedger();
