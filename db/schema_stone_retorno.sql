@@ -497,8 +497,10 @@ $$;
 -- -----------------------------------------------------------------------------
 -- 7. O que o gerente precisa conferir: valores retidos e retornos sem cobertura desta loja
 -- -----------------------------------------------------------------------------
--- overdue = retido há mais que o prazo de alerta (só aviso). Os 200 mais antigos.
-CREATE OR REPLACE FUNCTION tchefood_list_stone_retained()
+-- overdue = retido há mais que o prazo de alerta (só aviso). p_order: só os desta conta (o filtro vem ANTES do limite:
+-- com mais de 200 valores retidos na loja, a conta que o caixa abriu ainda mostra os dela). Sem p_order, os 200 mais antigos.
+DROP FUNCTION IF EXISTS tchefood_list_stone_retained();
+CREATE OR REPLACE FUNCTION tchefood_list_stone_retained(p_order UUID DEFAULT NULL)
 RETURNS JSONB
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
     SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY r.retained_at NULLS LAST, r.idempotency_key), '[]'::jsonb) FROM (
@@ -507,6 +509,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
                (n.retained AND n.retained_at IS NOT NULL AND n.retained_at + tchefood_stone_native_alert() < clock_timestamp()) AS overdue
           FROM stone_claim_native n JOIN payment_claims pc ON pc.id = n.claim_id
          WHERE n.tenant_id = tchefood_tenant() AND pc.status = 'released'
+           AND (p_order IS NULL OR n.order_id = p_order)
            AND (n.retained OR (n.after_release AND n.seen_rev > n.settled_rev))
          ORDER BY n.retained_at NULLS LAST, n.idempotency_key LIMIT 200) r;
 $$;
@@ -521,7 +524,7 @@ DECLARE
         'tchefood_report_stone_native(VARCHAR, UUID, TEXT, VARCHAR, INT, INT)',
         'tchefood_authorize_stone_refund(VARCHAR, UUID, VARCHAR, TEXT, JSONB, VARCHAR, INT)',
         'tchefood_release_stone_risk(VARCHAR, UUID, VARCHAR, TEXT, VARCHAR, INT)',
-        'tchefood_list_stone_retained()'];
+        'tchefood_list_stone_retained(uuid)'];
 BEGIN
     FOREACH v_fn IN ARRAY v_device || ARRAY[
         'tchefood_stone_native_alert()',

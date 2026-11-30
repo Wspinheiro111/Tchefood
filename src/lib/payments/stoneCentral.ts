@@ -173,12 +173,16 @@ export interface StoneRetained {
   afterRelease: boolean;
 }
 
-/** tchefood_list_stone_retained: o que o gerente precisa conferir nesta loja. null = sem leitura. */
-export async function listStoneRetained(deps: ClaimDeps = defaultClaimDeps()): Promise<StoneRetained[] | null> {
+/**
+ * tchefood_list_stone_retained: o que o gerente precisa conferir. Com `orderId`, o servidor filtra pela conta ANTES do
+ * limite de 200 (loja com muitos valores retidos ainda mostra os da conta aberta). null = sem leitura.
+ */
+export async function listStoneRetained(orderId: string | null = null, deps: ClaimDeps = defaultClaimDeps()): Promise<StoneRetained[] | null> {
   try {
     const cfg = await deps.config().catch(() => null);
     if (!cfg) return null;
-    const out = await callRpc(cfg, 'tchefood_list_stone_retained', {}, deps);
+    const byOrder = orderId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId) ? { p_order: orderId } : {};
+    const out = await callRpc(cfg, 'tchefood_list_stone_retained', byOrder, deps);
     if (out.kind !== 'ok') return null;
     const rows: unknown = JSON.parse(out.text);
     if (!Array.isArray(rows)) return null;

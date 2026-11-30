@@ -274,6 +274,27 @@ describe.skipIf(!target)('PR #75 r13/r14: o retorno da Stone nativa conhecido pe
     expect(reserved(order)).toBe(15000);
   });
 
+  it('Codex em 5d64c76: loja com mais de 200 valores retidos mais antigos em outras contas: a lista DESTA conta ainda mostra o dela (filtro antes do limite)', () => {
+    const order = account(150);
+    const k = key('muitos');
+    expect(claimA(k, order).ok).toBe(true);
+    started(k);
+    expect(release(k).ok).toBe(true);
+    // 205 valores retidos mais antigos, de outra conta da mesma loja (cópias da reserva e do relato, direto no banco).
+    const other = account(150);
+    sql(`BEGIN; SET LOCAL session_replication_role = replica;
+      INSERT INTO payment_claims SELECT (jsonb_populate_record(pc, jsonb_build_object('id', gen_random_uuid(), 'idempotency_key', '${k}-b' || g, 'order_id', '${other}', 'release_token_hash', NULL))).* FROM payment_claims pc, generate_series(1, 205) g WHERE pc.idempotency_key = '${k}';
+      INSERT INTO stone_claim_native SELECT (jsonb_populate_record(n, jsonb_build_object('claim_id', pc.id, 'idempotency_key', pc.idempotency_key, 'order_id', pc.order_id, 'native_id', 'n-' || pc.idempotency_key, 'retained_at', n.retained_at - interval '1 hour'))).* FROM stone_claim_native n, payment_claims pc WHERE n.idempotency_key = '${k}' AND pc.idempotency_key LIKE '${k}-b%';
+      COMMIT;`);
+    const all = retainedList();
+    expect(all).toHaveLength(200);
+    expect(all.find((r) => r.idempotency_key === k)).toBeUndefined(); // a lista da loja inteira corta antes de chegar nela
+    const mine = json<Retained[]>(asDevice(`SELECT tchefood_list_stone_retained('${order}')`));
+    expect(mine.map((r) => r.idempotency_key)).toEqual([k]);
+    expect(json<Retained[]>(asDevice(`SELECT tchefood_list_stone_retained('${order}')`, OTHER))).toEqual([]);
+    sql(`BEGIN; SET LOCAL session_replication_role = replica; DELETE FROM stone_claim_native WHERE idempotency_key LIKE '${k}-b%'; DELETE FROM payment_claims WHERE idempotency_key LIKE '${k}-b%'; COMMIT;`);
+  });
+
   it('o prazo de 5 minutos é só de alerta: marca o valor retido como atrasado na lista do gerente e não muda a soma', () => {
     const order = account(150);
     const k = key('alerta');
@@ -588,7 +609,7 @@ describe.skipIf(!target)('PR #75 r13/r14: o retorno da Stone nativa conhecido pe
     expect(stoneRefund(k2, 0)).toMatch(/^[0-9a-f-]{36}$/);
     expect(detailOf(riskQ(k2, 0))).toBe('TF007|not_retained');
     expect(sql(`SELECT has_function_privilege('anon', 'tchefood_release_stone_risk(VARCHAR, UUID, VARCHAR, TEXT, VARCHAR, INT)', 'EXECUTE')`)).toBe('f');
-    expect(sql(`SELECT has_function_privilege('anon', 'tchefood_list_stone_retained()', 'EXECUTE')`)).toBe('f');
+    expect(sql(`SELECT has_function_privilege('anon', 'tchefood_list_stone_retained(uuid)', 'EXECUTE')`)).toBe('f');
   });
 
   it('resposta perdida e reenvio: relato e liberação repetidos não mudam nada; as versões nunca descem', () => {

@@ -284,7 +284,7 @@ export function useStoneRetained(orderId: string): { items: StoneRetained[]; ref
       if (reading) return;
       reading = true;
       try {
-        const list = await listStoneRetained();
+        const list = await listStoneRetained(orderId);
         // Sem leitura: fica a última lista (o servidor continua recusando o que passar do saldo livre).
         if (alive && list) setItems(list.filter((r) => r.orderId === orderId));
       } finally {

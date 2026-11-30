@@ -444,15 +444,22 @@ describe('rodada 14: liberação manual de risco e lista de valores retidos', ()
 
   it('listStoneRetained: lê a lista do servidor; resposta que não prova nada é "sem leitura" (null), nunca lista vazia', async () => {
     const row = { idempotency_key: KEY, order_id: ORDER, amount_cents: 15000, method: 'CREDIT', native_id: ID, seen_rev: 0, settled_rev: 0, pending: false, retained: true, retained_at: 'x', after_release: false, covered: false, overdue: true };
-    expect(await listStoneRetained(deps(() => ({ status: 200, text: JSON.stringify([row]) })))).toEqual([
+    expect(await listStoneRetained(null, deps(() => ({ status: 200, text: JSON.stringify([row]) })))).toEqual([
       { key: KEY, orderId: ORDER, amountCents: 15000, method: 'CREDIT', nativeId: ID, rev: 0, pending: false, retained: true, overdue: true, covered: false, afterRelease: false },
     ]);
-    expect(await listStoneRetained(deps(() => ({ status: 200, text: '[]' })))).toEqual([]);
+    expect(await listStoneRetained(null, deps(() => ({ status: 200, text: '[]' })))).toEqual([]);
+    // Codex em 5d64c76: a conta vai no pedido (o servidor filtra antes do limite de 200). Identificador que não é UUID não vai.
+    const sent: unknown[] = [];
+    const spy = (b: Record<string, unknown>) => { sent.push(b); return { status: 200, text: '[]' }; };
+    await listStoneRetained('11111111-2222-4333-8444-555555555555', deps(spy));
+    await listStoneRetained('o-local', deps(spy));
+    await listStoneRetained(null, deps(spy));
+    expect(sent).toEqual([{ p_order: '11111111-2222-4333-8444-555555555555' }, {}, {}]);
     for (const text of ['', '<html>', '{}', 'null', JSON.stringify([{ ...row, seen_rev: '0' }]), JSON.stringify([{ ...row, native_id: null }])]) {
-      expect(await listStoneRetained(deps(() => ({ status: 200, text }))), text).toBeNull();
+      expect(await listStoneRetained(null, deps(() => ({ status: 200, text }))), text).toBeNull();
     }
-    expect(await listStoneRetained(deps(() => ({ status: 503, text: '' })))).toBeNull();
-    expect(await listStoneRetained({ ...deps(), config: async () => null })).toBeNull();
+    expect(await listStoneRetained(null, deps(() => ({ status: 503, text: '' })))).toBeNull();
+    expect(await listStoneRetained(null, { ...deps(), config: async () => null })).toBeNull();
   });
 });
 

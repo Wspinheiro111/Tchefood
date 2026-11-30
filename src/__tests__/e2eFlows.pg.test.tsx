@@ -993,10 +993,10 @@ function freeValue(v: string) {
       await settleLoops();
       expect(await deviceB()).toMatchObject({ ok: false, code: 'TF003' });
       const { releaseStoneRisk, listStoneRetained } = await import('../lib/payments/stoneCentral');
-      expect((await listStoneRetained())?.filter((x) => x.key === lc.key)).toMatchObject([{ nativeId: 'r-e2e3', rev: 4, pending: false, retained: true }]);
+      expect(await listStoneRetained(id)).toMatchObject([{ key: lc.key, nativeId: 'r-e2e3', rev: 4, pending: false, retained: true }]);
       expect(await releaseStoneRisk(lc.key, 'r-e2e3', 4, MANAGER_PIN, 'Conferido no extrato da Stone')).toMatchObject({ ok: true });
       expect(Number(sql(`SELECT tchefood_point_reserved_cents('${TENANT}', '${id}', NULL)`))).toBe(0);
-      expect((await listStoneRetained())?.filter((x) => x.key === lc.key)).toEqual([]);
+      expect(await listStoneRetained(id)).toEqual([]);
     } finally {
       delete (window as unknown as Record<string, unknown>).StoneBridge;
       delete net.after.tchefood_release_payment_claim;
