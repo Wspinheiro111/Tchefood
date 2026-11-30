@@ -652,7 +652,7 @@ public class StoneLedgerTest {
         List<Map<String, String>> cs = reopened.get("A").conflicts;
         assertEquals(unknown, cs.get(cs.size() - 1));
         // A resolução da versão anterior é recusada; a conferência da nova vale.
-        assertFalse(reopened.markResolved("A", reviewed, "conferido no extrato da adquirente"));
+        assertFalse(reopened.settle("A", "", reviewed, "conferido no extrato da adquirente", true));
         assertEquals(1, reopened.unresolved(100000, STALE).size());
         // A retransmissão do que já está guardado é duplicata e não mexe na versão.
         long now = reopened.get("A").rev;
@@ -660,7 +660,7 @@ public class StoneLedgerTest {
         assertEquals(now, reopened.get("A").rev);
         // Ack comum recusado; só a resolução do gerente, da versão atual, encerra.
         assertFalse(reopened.markDelivered("A", now));
-        assertTrue(reopened.markResolved("A", now, "conferido no extrato da adquirente"));
+        assertTrue(reopened.settle("A", "", now, "conferido no extrato da adquirente", true));
         assertEquals(0, reopened.unresolved(100002, STALE).size());
     }
 
@@ -673,13 +673,13 @@ public class StoneLedgerTest {
         for (int i = 1; i <= total; i++) ledger.receive(ret(a.orderId, "c" + i), 2 + i);
         long rev = ledger.get("A").rev;
         assertFalse(ledger.markDelivered("A", rev));
-        assertFalse(ledger.markResolved("A", rev, ""));
-        assertFalse(ledger.markResolved("A", rev + 1, "conferido"));
+        assertFalse(ledger.settle("A", "", rev, "", true));
+        assertFalse(ledger.settle("A", "", rev + 1, "conferido", true));
         store.failWrites = true;
-        assertFalse(ledger.markResolved("A", rev, "conferido no extrato"));
+        assertFalse(ledger.settle("A", "", rev, "conferido no extrato", true));
         assertEquals(1, ledger.unresolved(1000, STALE).size());
         store.failWrites = false;
-        assertTrue(ledger.markResolved("A", rev, "conferido no extrato da adquirente"));
+        assertTrue(ledger.settle("A", "", rev, "conferido no extrato da adquirente", true));
         assertEquals(0, ledger.unresolved(1001, STALE).size());
         StoneLedger reopened = new StoneLedger(store);
         StoneLedger.Entry kept = reopened.get("A");
@@ -701,5 +701,217 @@ public class StoneLedgerTest {
         assertEquals(StoneLedger.Match.DUPLICATE, reopened.receive(ret(a.orderId, "c5"), 400).match);
         assertEquals(StoneLedger.Match.DUPLICATE, reopened.receive(ret(a.orderId, "c205"), 401).match);
         assertEquals(dropped, reopened.get("A").conflictsDropped);
+    }
+
+    // ---- Rodada 12: encerramento por identidade e versão (P0-75-38, P1-75-37) e markOpened transacional (P1-75-39) ----
+
+    private StoneLedger.Entry startKeyed(String req, String key, long order, long now) {
+        StoneLedger.Begin b = ledger.begin(req, 1000, "credit", order, now, STALE, key, "comanda-1");
+        assertEquals(StoneLedger.Kind.NEW, b.kind);
+        assertTrue(ledger.markOpened(req, "com.stone.pay"));
+        return b.entry;
+    }
+
+    /** O encerramento só vale para a operação com o MESMO id e a MESMA chave, na versão conferida. */
+    @Test
+    public void settleNeedsTheSameIdKeyAndVersion() {
+        StoneLedger.Entry a = startKeyed("A", "chave-A", 111, 1);
+        ledger.receive(ret(a.orderId, "x"), 2);
+        long rev = ledger.get("A").rev;
+        assertFalse(ledger.settle("A", "outra-chave", rev, "conferido", false));
+        assertFalse(ledger.settle("B", "chave-A", rev, "conferido", false));
+        assertFalse(ledger.settle("", "chave-A", rev, "conferido", false));
+        assertFalse(ledger.settle("A", "chave-A", rev - 1, "conferido", false));
+        assertFalse(ledger.settle("A", "chave-A", rev + 1, "conferido", false));
+        assertFalse(ledger.settle("A", "chave-A", rev, "  ", false));
+        assertEquals(1, ledger.unresolved(3, STALE).size());
+        assertEquals(0, ledger.status("A", "chave-A").resolvedRev);
+        assertTrue(ledger.settle("A", "chave-A", rev, "conferido no extrato", false));
+        assertEquals(0, ledger.unresolved(4, STALE).size());
+        StoneLedger.Status st = new StoneLedger(store).status("A", "chave-A");
+        assertEquals(rev, st.resolvedRev);
+        assertEquals(rev + 1, st.rev);
+        assertEquals(StoneLedger.DELIVERED, st.state);
+        assertTrue(st.durable);
+    }
+
+    /** P1-75-37: operação conhecida e com ack comum NÃO é encerramento confirmado; só settle() grava a versão encerrada. */
+    @Test
+    public void aKnownOperationWithoutSettleHasNoConfirmedResolution() {
+        StoneLedger.Entry a = startKeyed("A", "chave-A", 111, 1);
+        ledger.receive(ret(a.orderId, "x"), 2);
+        long rev = ledger.get("A").rev;
+        assertTrue(ledger.markDelivered("A", rev));
+        assertNotNull(ledger.findExisting("A", "chave-A"));
+        StoneLedger.Status st = ledger.status("A", "chave-A");
+        assertEquals(0, st.resolvedRev);
+        assertEquals(rev + 1, st.rev);
+        // A consulta pela chave (sem id) acha a mesma operação; operação desconhecida não é achada.
+        assertEquals("A", ledger.status("", "chave-A").id);
+        assertNull(ledger.status("Z", "chave-A"));
+        assertNull(ledger.status("", "chave-Z"));
+        // Depois do ack daquela versão, sem nada novo, o encerramento confirma a MESMA versão (sem mexer na versão atual).
+        assertTrue(ledger.settle("A", "chave-A", rev, "conferido no extrato", false));
+        st = ledger.status("A", "chave-A");
+        assertEquals(rev, st.resolvedRev);
+        assertEquals(rev + 1, st.rev);
+        assertTrue(ledger.settle("A", "chave-A", rev, "de novo", false)); // idempotente
+    }
+
+    /** P0-75-38: retorno tardio ENTRE o ack e o encerramento: o encerramento da versão antiga é recusado. */
+    @Test
+    public void aLateReturnBeforeSettleRefusesTheOldVersion() {
+        StoneLedger.Entry a = startKeyed("A", "chave-A", 111, 1);
+        ledger.unresolved(1 + STALE, STALE); // sem retorno: perdida
+        long rev = ledger.get("A").rev;
+        assertTrue(ledger.markDelivered("A", rev)); // o app gravou a trava
+        assertEquals(StoneLedger.Match.MATCHED, ledger.receive(ret(a.orderId, "aprovada-tarde"), 2 + STALE).match);
+        assertFalse(ledger.settle("A", "chave-A", rev, "conferido: não cobrado", true));
+        assertEquals(0, ledger.status("A", "chave-A").resolvedRev);
+        assertEquals(1, ledger.unresolved(3 + STALE, STALE).size());
+    }
+
+    /** P0-75-38: retorno tardio DEPOIS do encerramento (pedido ao servidor em andamento): a confirmação deixa de valer. */
+    @Test
+    public void aLateReturnAfterSettleIsSeenByTheConfirmation() {
+        StoneLedger.Entry a = startKeyed("A", "chave-A", 111, 1);
+        ledger.receive(ret(a.orderId, "incerto"), 2);
+        long rev = ledger.get("A").rev;
+        assertTrue(ledger.settle("A", "chave-A", rev, "conferido: não cobrado", false));
+        StoneLedger.Status ok = ledger.status("A", "chave-A");
+        assertTrue(ok.resolvedRev == rev && ok.rev == rev + 1 && ok.durable);
+        // A Stone devolve uma aprovação enquanto o servidor ainda responde.
+        assertEquals(StoneLedger.Match.CONFLICT, ledger.receive(ret(a.orderId, "aprovada-tarde"), 3).match);
+        StoneLedger.Status late = ledger.status("A", "chave-A");
+        assertEquals(StoneLedger.CONFLICT, late.state);
+        assertEquals(rev + 2, late.rev); // não é mais "a versão seguinte à encerrada"
+        assertEquals(1, ledger.unresolved(4, STALE).size());
+        // A versão antiga não encerra de novo; a nova (conferida) encerra.
+        assertFalse(ledger.settle("A", "chave-A", rev, "de novo", true));
+        assertTrue(ledger.settle("A", "chave-A", rev + 2, "conferido de novo", false));
+        assertEquals(rev + 2, ledger.status("A", "chave-A").resolvedRev);
+    }
+
+    /** Cobrança que a Stone ainda não devolveu não encerra; evidência incompleta só encerra com o gerente. */
+    @Test
+    public void settleRefusesAnOpenChargeAndNeedsTheManagerForIncompleteEvidence() {
+        StoneLedger.Entry a = startKeyed("A", "chave-A", 111, 1);
+        assertFalse(ledger.settle("A", "chave-A", ledger.get("A").rev, "conferido", true));
+        assertEquals(StoneLedger.STARTED, ledger.status("A", "chave-A").state);
+        ledger.receive(ret(a.orderId, "first"), 2);
+        for (int i = 1; i <= StoneLedger.MAX_CONFLICTS + 3; i++) ledger.receive(ret(a.orderId, "c" + i), 2 + i);
+        long rev = ledger.get("A").rev;
+        assertFalse(ledger.settle("A", "chave-A", rev, "conferido", false));
+        assertEquals(1, ledger.unresolved(1000, STALE).size());
+        assertTrue(ledger.settle("A", "chave-A", rev, "gerente conferiu no extrato", true));
+        // Já encerrada pelo gerente nesta versão: a confirmação repetida não pede o gerente de novo.
+        assertTrue(ledger.settle("A", "chave-A", rev, "confirmação", false));
+    }
+
+    /** Falha de gravação no encerramento: nada muda, a pendência continua visível e a consulta não confirma. */
+    @Test
+    public void settleIsTransactionalWhenStorageFails() {
+        StoneLedger.Entry a = startKeyed("A", "chave-A", 111, 1);
+        ledger.receive(ret(a.orderId, "x"), 2);
+        long rev = ledger.get("A").rev;
+        store.failWrites = true;
+        store.mutateOnFail = true;
+        assertFalse(ledger.settle("A", "chave-A", rev, "conferido", false));
+        StoneLedger.Status st = ledger.status("A", "chave-A");
+        assertEquals(StoneLedger.RESULT, st.state);
+        assertEquals(rev, st.rev);
+        assertEquals(0, st.resolvedRev);
+        assertFalse(st.durable);
+        assertEquals(1, ledger.unresolved(3, STALE).size());
+        // Encerrada só na memória também não confirma: o ack passa quando o disco volta, e aí a consulta diz "gravado".
+        store.failWrites = false;
+        assertTrue(ledger.settle("A", "chave-A", rev, "conferido", false));
+        assertTrue(ledger.status("A", "chave-A").durable);
+        assertEquals(rev, new StoneLedger(store).status("A", "chave-A").resolvedRev);
+    }
+
+    /** Armazenamento que falha só na gravação número `failAt` (1 = a primeira). */
+    static final class FailNthStore implements StoneLedger.Store {
+        String data = "";
+        int writes;
+        int failAt;
+        boolean mutateOnFail;
+
+        @Override
+        public String read() {
+            return data;
+        }
+
+        @Override
+        public boolean write(String all) {
+            writes++;
+            if (writes == failAt) {
+                if (mutateOnFail) data = all;
+                return false;
+            }
+            data = all;
+            return true;
+        }
+    }
+
+    /** P1-75-39: a gravação falha SÓ em markOpened: a cobrança não abre, não fica "possivelmente iniciada" e não vira pendência. */
+    @Test
+    public void storageFailureOnlyInMarkOpenedLeavesNoPendingCharge() {
+        for (boolean mutate : new boolean[] { false, true }) {
+            FailNthStore st = new FailNthStore();
+            st.failAt = 2; // 1 = begin, 2 = markOpened
+            st.mutateOnFail = mutate;
+            StoneLedger l = new StoneLedger(st);
+            StoneLedger.Begin b = l.begin("A", 1000, "credit", 111, 1, STALE, "chave-A", "comanda-1");
+            assertEquals(StoneLedger.Kind.NEW, b.kind);
+            assertFalse(l.markOpened("A", "com.stone.pay")); // quem chama NÃO abre o app da Stone
+            assertFalse(l.get("A").opened); // o livro não diz "aberta"
+            l.discardNotOpened("A"); // o que o StoneBridge faz antes de devolver TF_STORAGE
+            assertNull(l.get("A"));
+            assertNull(l.findExisting("A", "chave-A")); // não é operação iniciada: known() = false
+            assertNull(l.status("A", "chave-A"));
+            assertEquals(0, l.unresolved(1 + 10 * STALE, STALE).size()); // nenhuma pendência, nem depois do prazo
+            assertFalse(l.hasUnsavedData());
+            // A maquininha não fica ocupada e a mesma cobrança pode ser tentada de novo.
+            StoneLedger.Begin again = l.begin("A", 1000, "credit", 222, 2, STALE, "chave-A", "comanda-1");
+            assertEquals(StoneLedger.Kind.NEW, again.kind);
+            assertTrue(l.markOpened("A", "com.stone.pay"));
+        }
+    }
+
+    /** P1-75-39: o disco continua falhando depois de markOpened e o processo morre: o que ficou gravado não vira pendência. */
+    @Test
+    public void aChargeNeverOpenedLeftOnDiskIsNotAPendingChargeAfterRestart() {
+        MemStore disk = new MemStore();
+        StoneLedger l = new StoneLedger(disk);
+        assertEquals(StoneLedger.Kind.NEW, l.begin("A", 1000, "credit", 111, 1, STALE, "chave-A", "comanda-1").kind);
+        disk.failWrites = true; // daqui em diante nada grava: o disco fica com a cobrança "started", nunca aberta
+        assertFalse(l.markOpened("A", "com.stone.pay"));
+        l.discardNotOpened("A");
+        assertTrue(l.hasUnsavedData());
+        assertEquals(0, l.unresolved(2, STALE).size());
+        // Enquanto o disco não grava, nenhuma cobrança nova abre.
+        assertEquals(StoneLedger.Kind.STORAGE_FAILED, l.begin("B", 500, "debit", 222, 3, STALE, "chave-B", "comanda-1").kind);
+        // Processo novo, disco bom de novo, com o conteúdo antigo.
+        assertTrue(disk.data.contains("id=A"));
+        disk.failWrites = false;
+        StoneLedger reopened = new StoneLedger(disk);
+        assertNull(reopened.findExisting("A", "chave-A"));
+        assertNull(reopened.status("A", "chave-A"));
+        assertEquals(0, reopened.unresolved(1 + 10 * STALE, STALE).size());
+        assertFalse(disk.data.contains("id=A")); // saiu do disco na primeira leitura
+        assertEquals(StoneLedger.Kind.NEW, reopened.begin("B", 500, "debit", 222, 4, STALE, "chave-B", "comanda-1").kind);
+    }
+
+    /** O contrário continua valendo: cobrança marcada como aberta e sem retorno é pendência (pode ter sido cobrada). */
+    @Test
+    public void aChargeMarkedOpenedStillBecomesPendingAfterRestart() {
+        startKeyed("A", "chave-A", 111, 1);
+        StoneLedger reopened = new StoneLedger(store);
+        assertNotNull(reopened.findExisting("A", "chave-A"));
+        assertEquals(StoneLedger.Kind.BUSY, reopened.begin("B", 500, "debit", 222, 2, STALE, "chave-B", "comanda-1").kind);
+        List<StoneLedger.Snapshot> u = reopened.unresolved(1 + STALE, STALE);
+        assertEquals(1, u.size());
+        assertEquals(StoneLedger.LOST, u.get(0).state);
     }
 }

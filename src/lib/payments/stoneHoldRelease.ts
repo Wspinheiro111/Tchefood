@@ -1,18 +1,19 @@
 /**
- * Política ÚNICA de saída de uma trava de conferência da Stone (auditoria #75, rodadas 7 a 10). Função pura: recebe a
+ * Política ÚNICA de saída de uma trava de conferência da Stone (auditoria #75, rodadas 7 a 12). Função pura: recebe a
  * trava, o que a chamada traz (autorização do gerente e versão conferida), a leitura do livro nativo e o que a ponte
  * oferece; devolve a decisão. Quem executa (drivers.ts) só cumpre a decisão.
  *
- * Quatro perguntas, sempre na mesma ordem:
- *  1. DISPONIBILIDADE: a pendência é nativa (a trava tem evidência do livro, ou o livro lido tem um registro dela)?
- *     Se é, só uma leitura confiável do livro deixa a trava sair: ponte ausente ou livro ilegível = fica.
- *     Trava Stone SEM nada nativo (Stone Connect pela nuvem, demonstração) não depende da ponte.
+ * Cinco perguntas, sempre na mesma ordem:
+ *  1. DISPONIBILIDADE: havendo ponte, só uma leitura confiável do livro deixa a trava sair. Sem ponte, só sai a trava
+ *     que não tem nada nativo (Stone Connect pela nuvem, demonstração).
  *  2. IDENTIDADE: o registro do livro tem de ser o mesmo da trava pelo identificador E pela chave financeira.
  *  3. REVISÃO: a trava tem de mostrar a versão atual do livro, com ou sem opções na chamada; e a versão que o gerente
  *     conferiu (capturada quando a conferência começou) tem de ser essa mesma.
- *  4. AUTORIZAÇÃO: pendência excepcional (retornos descartados ou impressões saturadas) só sai com o gerente e com a
- *     resolução nativa daquela versão; sem o gerente não sai. Sumiu do livro: só vale com a confirmação explícita
- *     (pedido de resolução gravado na trava para aquela versão + o livro ainda conhece a operação).
+ *  4. AUTORIZAÇÃO: pendência excepcional (retornos descartados ou impressões saturadas) só sai com o gerente.
+ *  5. ENCERRAMENTO NATIVO (rodada 12): toda trava que o livro conhece só sai depois de o livro ENCERRAR aquela versão
+ *     (settle por identificador, chave e versão) e CONFIRMAR o encerramento (status: versão encerrada, nada depois dela,
+ *     gravado). Ausência da lista de pendências, sozinha, não confirma nada. Cobrança que a Stone ainda não devolveu
+ *     ("started") não sai. A liberação da reserva no servidor só é pedida DEPOIS deste passo (ver StuckClaims.tsx).
  */
 
 export interface StoneVersion { ledger_id: string; ledger_rev: string }
@@ -32,6 +33,20 @@ export type StoneLedgerRead =
   | { status: 'ok'; items: readonly StoneLedgerItem[] }
   | { status: 'error'; items: readonly StoneLedgerItem[] };
 
+/** Resposta de status(id, chave) da ponte: o que o livro sabe da operação (StoneLedger.Status). */
+export interface StoneLedgerStatus {
+  found: boolean;
+  id?: string;
+  idempotency_key?: string;
+  state?: string;
+  /** Versão atual do registro. */
+  rev?: number;
+  /** Versão cujo encerramento foi confirmado por settle(); 0 = nenhuma. */
+  resolved_rev?: number;
+  /** false = a última gravação do livro falhou. */
+  durable?: boolean;
+}
+
 export interface StoneReleaseInput {
   hold: { idempotency_key?: string | null; evidence?: Record<string, string> | null };
   /** A liberação passou pelo PIN do gerente. */
@@ -39,10 +54,13 @@ export interface StoneReleaseInput {
   /** Versão que o gerente conferiu, capturada quando a conferência COMEÇOU. */
   examined: StoneVersion | null;
   read: StoneLedgerRead;
-  /** A ponte tem resolve(). */
-  canResolve: boolean;
-  /** known(id, chave) da ponte: o livro ainda conhece a operação? null = a ponte não respondeu. Só é consultado se preciso. */
-  known: () => boolean | null;
+  /** A ponte tem settle() e status(). */
+  canSettle: boolean;
+  /**
+   * status(identificador da trava, chave) da ponte, já validado: o que o livro sabe da operação. null = a ponte não
+   * respondeu ou respondeu algo malformado. Só é consultado quando a pendência não está na lista lida.
+   */
+  status: () => StoneLedgerStatus | null;
 }
 
 export type StoneReleaseReason =
@@ -56,16 +74,16 @@ export type StoneReleaseReason =
   | 'manager_required'
   | 'cannot_resolve'
   | 'resolution_unconfirmed'
-  | 'consistent'
+  | 'native_open'
   | 'resolution_confirmed'
-  | 'resolve';
+  | 'settle';
 
 export type StoneReleaseDecision =
-  | { verdict: 'allow'; reason: StoneReleaseReason }
+  | { verdict: 'allow'; reason: 'not_native' | 'resolution_confirmed' }
   /** `current`: registro atual do livro (quando identificado) para a trava passar a mostrar a versão nova. */
   | { verdict: 'refuse'; reason: StoneReleaseReason; current?: StoneLedgerItem }
-  /** Só sai depois de a ponte resolver exatamente esta versão. */
-  | { verdict: 'resolve'; reason: 'resolve'; id: string; rev: string };
+  /** Só sai depois de a ponte encerrar exatamente esta versão (identificador + chave + versão) e confirmar. */
+  | { verdict: 'settle'; reason: 'settle'; id: string; rev: string; manager: boolean };
 
 const STATES: ReadonlySet<string> = new Set(['result', 'lost', 'unmatched', 'conflict']);
 
@@ -104,6 +122,29 @@ export function isStoneLedgerList(v: unknown): v is StoneLedgerItem[] {
   return new Set(v.map((i) => i.id)).size === v.length;
 }
 
+const STATUS_STATES: ReadonlySet<string> = new Set(['started', 'result', 'delivered', 'lost', 'lost_acked', 'unmatched', 'conflict']);
+
+/** Resposta de status() bem formada, como a ponte escreve. Qualquer outra coisa = a ponte não respondeu. */
+export function isStoneLedgerStatus(v: unknown): v is StoneLedgerStatus {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const s = v as Record<string, unknown>;
+  if (s.found === false) return true;
+  if (s.found !== true) return false;
+  if (typeof s.id !== 'string' || s.id.trim() === '' || typeof s.idempotency_key !== 'string') return false;
+  if (typeof s.state !== 'string' || !STATUS_STATES.has(s.state)) return false;
+  if (typeof s.rev !== 'number' || !Number.isSafeInteger(s.rev) || s.rev < 1) return false;
+  if (typeof s.resolved_rev !== 'number' || !Number.isSafeInteger(s.resolved_rev) || s.resolved_rev < 0) return false;
+  return typeof s.durable === 'boolean';
+}
+
+/** O livro CONFIRMA o encerramento desta operação nesta versão: mesma identidade, versão encerrada, nada depois, gravado. */
+export function stoneResolutionConfirmed(st: StoneLedgerStatus | null, id: string, key: string, rev: string): boolean {
+  if (!st || st.found !== true || st.id !== id || st.idempotency_key !== key) return false;
+  if (st.state !== 'delivered' && st.state !== 'lost_acked') return false;
+  if (!/^[1-9]\d{0,15}$/.test(rev)) return false;
+  return st.resolved_rev === Number(rev) && st.rev === Number(rev) + 1 && st.durable === true;
+}
+
 /** Evidência que o livro não guardou por inteiro: só o gerente encerra, pela resolução nativa. */
 export function stoneItemNeedsManager(i: Pick<StoneLedgerItem, 'conflicts_dropped' | 'fingerprints_saturated'>): boolean {
   return Number(i.conflicts_dropped ?? 0) > 0 || i.fingerprints_saturated === true || i.fingerprints_saturated === 'true';
@@ -125,33 +166,22 @@ export function sameStoneVersion(a: StoneVersion | null | undefined, b: StoneVer
   return !!a && !!b && a.ledger_id === b.ledger_id && a.ledger_rev === b.ledger_rev;
 }
 
-/** Marca gravada na trava ANTES de pedir a resolução nativa: prova local de qual versão foi mandada resolver. */
-export const STONE_RESOLUTION_MARK = 'resolucao_pedida';
-export function stoneResolutionMark(v: StoneVersion): string {
-  return `${v.ledger_id}@${v.ledger_rev}`;
-}
-
 export function decideStoneHoldRelease(input: StoneReleaseInput): StoneReleaseDecision {
-  const { hold, authorized, examined, read, canResolve } = input;
+  const { hold, authorized, examined, read, canSettle } = input;
   const key = hold.idempotency_key ?? '';
   const ledgerId = hold.evidence?.ledger_id ?? '';
   const holdVersion = stoneVersionOf(hold);
   const flagged = stoneHoldFlagged(hold);
 
-  // Registros do livro que dizem respeito a esta trava, pelo identificador OU pela chave.
-  const related = read.status === 'ok'
-    ? read.items.filter((i) => (ledgerId !== '' && i.id === ledgerId) || (key !== '' && i.idempotency_key === key))
-    : [];
-  const native = ledgerId !== '' || flagged || related.length > 0;
-
   // 1. Disponibilidade.
-  if (!native) {
-    // A ponte existe mas o livro não pôde ser lido: não dá para saber se há pendência nativa desta trava.
-    if (read.status === 'error') return { verdict: 'refuse', reason: 'ledger_unreadable' };
-    return { verdict: 'allow', reason: 'not_native' };
+  if (read.status === 'no_bridge') {
+    // Sem ponte só sai a trava que não tem nada nativo (Stone Connect pela nuvem, demonstração).
+    return ledgerId !== '' || flagged ? { verdict: 'refuse', reason: 'no_bridge' } : { verdict: 'allow', reason: 'not_native' };
   }
-  if (read.status === 'no_bridge') return { verdict: 'refuse', reason: 'no_bridge' };
   if (read.status === 'error') return { verdict: 'refuse', reason: 'ledger_unreadable' };
+
+  // Registros da lista de pendências que dizem respeito a esta trava, pelo identificador OU pela chave.
+  const related = read.items.filter((i) => (ledgerId !== '' && i.id === ledgerId) || (key !== '' && i.idempotency_key === key));
 
   // 2. Identidade: um único registro, o mesmo pelo identificador e pela chave.
   if (related.length > 1) return { verdict: 'refuse', reason: 'identity_mismatch' };
@@ -161,35 +191,44 @@ export function decideStoneHoldRelease(input: StoneReleaseInput): StoneReleaseDe
     // Retorno sem dono ("unmatched") não tem chave: aí a trava também não pode ter.
     const keyOk = (current.idempotency_key ?? '') === key;
     if (!idOk || !keyOk) return { verdict: 'refuse', reason: 'identity_mismatch' };
-  }
-
-  if (current) {
     const now: StoneVersion = { ledger_id: current.id, ledger_rev: String(current.rev) };
     // 3. Revisão: a trava mostra a versão atual do livro? (vale para qualquer chamada, com ou sem opções)
     if (!sameStoneVersion(holdVersion, now)) return { verdict: 'refuse', reason: 'hold_outdated', current };
     if (examined && !sameStoneVersion(examined, now)) return { verdict: 'refuse', reason: 'examined_outdated', current };
-    const exceptional = flagged || stoneItemNeedsManager(current);
     // 4. Autorização.
-    if (!authorized) {
-      return exceptional ? { verdict: 'refuse', reason: 'manager_required', current } : { verdict: 'allow', reason: 'consistent' };
-    }
-    if (!examined) return { verdict: 'refuse', reason: 'examined_missing', current };
-    if (!exceptional) return { verdict: 'allow', reason: 'consistent' };
-    if (!canResolve) return { verdict: 'refuse', reason: 'cannot_resolve', current };
-    return { verdict: 'resolve', reason: 'resolve', id: current.id, rev: now.ledger_rev };
+    if ((flagged || stoneItemNeedsManager(current)) && !authorized) return { verdict: 'refuse', reason: 'manager_required', current };
+    if (authorized && !examined) return { verdict: 'refuse', reason: 'examined_missing', current };
+    // 5. Encerramento nativo desta versão.
+    if (!canSettle) return { verdict: 'refuse', reason: 'cannot_resolve', current };
+    return { verdict: 'settle', reason: 'settle', id: current.id, rev: now.ledger_rev, manager: authorized };
   }
 
-  // O livro foi lido e não tem mais a pendência desta trava.
-  // 3. Revisão: a conferência (quando houve) tem de ser da versão que a trava mostra.
-  if (examined && !sameStoneVersion(examined, holdVersion)) return { verdict: 'refuse', reason: 'examined_outdated' };
-  if (!flagged) {
-    if (authorized && holdVersion && !examined) return { verdict: 'refuse', reason: 'examined_missing' };
-    return { verdict: 'allow', reason: 'consistent' };
+  // A pendência não está na lista. A trava não tem com o que perguntar ao livro (sem identificador e sem chave):
+  if (ledgerId === '' && key === '') return flagged ? { verdict: 'refuse', reason: 'resolution_unconfirmed' } : { verdict: 'allow', reason: 'not_native' };
+  // Ausência da lista não confirma nada: o livro diz o que sabe da operação.
+  const st = input.status();
+  if (st === null) return { verdict: 'refuse', reason: 'ledger_unreadable' };
+  if (!st.found) {
+    // O livro não conhece a operação. Trava com evidência nativa: não há como confirmar. Sem nada nativo: não é dele.
+    return ledgerId !== '' || flagged ? { verdict: 'refuse', reason: 'resolution_unconfirmed' } : { verdict: 'allow', reason: 'not_native' };
   }
-  // 4. Excepcional que sumiu do livro: ausência sozinha não confirma nada.
-  if (!authorized) return { verdict: 'refuse', reason: 'manager_required' };
-  if (!examined || !holdVersion) return { verdict: 'refuse', reason: 'examined_missing' };
-  const marked = hold.evidence?.[STONE_RESOLUTION_MARK] === stoneResolutionMark(holdVersion);
-  if (!marked || input.known() !== true) return { verdict: 'refuse', reason: 'resolution_unconfirmed' };
-  return { verdict: 'allow', reason: 'resolution_confirmed' };
+  // 2. Identidade.
+  if ((ledgerId !== '' && st.id !== ledgerId) || st.idempotency_key !== key) return { verdict: 'refuse', reason: 'identity_mismatch' };
+  // A Stone ainda não devolveu o resultado: a cobrança pode estar em andamento na maquininha.
+  if (st.state === 'started') return { verdict: 'refuse', reason: 'native_open' };
+  // Estado de pendência fora da lista lida: as duas leituras não batem (o livro mudou entre elas).
+  if (st.state !== 'delivered' && st.state !== 'lost_acked') return { verdict: 'refuse', reason: 'ledger_unreadable' };
+  // 3. Revisão: o registro saiu da lista pelo ack da versão N; a versão atual dele é N + 1 se nada chegou depois.
+  const acked: StoneLedgerItem = { id: st.id ?? '', state: st.state, rev: (st.rev ?? 1) - 1, idempotency_key: key };
+  if (!holdVersion || holdVersion.ledger_id !== st.id || Number(holdVersion.ledger_rev) + 1 !== st.rev) {
+    return (st.rev ?? 1) >= 2 ? { verdict: 'refuse', reason: 'hold_outdated', current: acked } : { verdict: 'refuse', reason: 'hold_outdated' };
+  }
+  if (examined && !sameStoneVersion(examined, holdVersion)) return { verdict: 'refuse', reason: 'examined_outdated' };
+  // 4. Autorização.
+  if (flagged && !authorized) return { verdict: 'refuse', reason: 'manager_required' };
+  if (authorized && !examined) return { verdict: 'refuse', reason: 'examined_missing' };
+  // 5. Encerramento: já confirmado pelo livro para esta versão, ou a confirmar agora.
+  if (stoneResolutionConfirmed(st, holdVersion.ledger_id, key, holdVersion.ledger_rev)) return { verdict: 'allow', reason: 'resolution_confirmed' };
+  if (!canSettle) return { verdict: 'refuse', reason: 'cannot_resolve' };
+  return { verdict: 'settle', reason: 'settle', id: holdVersion.ledger_id, rev: holdVersion.ledger_rev, manager: authorized };
 }

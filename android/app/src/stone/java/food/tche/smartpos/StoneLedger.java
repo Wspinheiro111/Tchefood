@@ -106,8 +106,32 @@ final class StoneLedger {
         boolean fpSaturated;
         /** Impressões digitais (SHA-256) de todo retorno já recebido para esta cobrança: sobrevivem à poda do resultado cru. */
         final java.util.LinkedHashSet<String> fingerprints = new java.util.LinkedHashSet<>();
-        /** Resolução excepcional (gerente, depois de conferir com a adquirente): quando e por quê. O histórico de conflitos fica. */
+        /** Nota do encerramento (settle): quem liberou e por quê. O histórico de conflitos fica. */
         String resolution = "";
+        /** Versão (a que o app conferiu) confirmada pelo último ack ou encerramento. 0 = nenhuma. */
+        long ackRev;
+        /** Versão cujo encerramento para liberar a trava foi confirmado por settle(). 0 = nenhuma (P1-75-37). */
+        long resolvedRev;
+    }
+
+    /** Resposta de status(): o que o livro sabe de uma operação, lido dentro da seção sincronizada. */
+    static final class Status {
+        final String id;
+        final String idemKey;
+        final String state;
+        final long rev;
+        final long resolvedRev;
+        /** false = a última gravação falhou: o que está aqui ainda não é durável. */
+        final boolean durable;
+
+        Status(Entry e, boolean durable) {
+            this.id = e.id;
+            this.idemKey = e.idemKey;
+            this.state = e.state;
+            this.rev = e.rev;
+            this.resolvedRev = e.resolvedRev;
+            this.durable = durable;
+        }
     }
 
     /** Cópia imutável de uma cobrança, feita dentro da seção sincronizada do livro (P0-75-20). */
@@ -190,6 +214,12 @@ final class StoneLedger {
 
     private final Store store;
     private int unmatchedSeq;
+    /**
+     * Cobranças que este processo abriu no livro e ainda não marcou como abertas (entre begin e markOpened). Uma cobrança
+     * "started" que nunca foi marcada como aberta e não está aqui (processo anterior, ou a gravação de markOpened falhou)
+     * nunca teve o DeepLink enviado: nada foi cobrado, e ela não vira pendência nem segura a maquininha (P1-75-39).
+     */
+    private final java.util.Set<String> opening = new java.util.HashSet<>();
     /** Última gravação falhou: o que está aqui é a única cópia e é regravado a cada operação. */
     private List<Entry> unsavedCache;
 
@@ -208,6 +238,7 @@ final class StoneLedger {
     synchronized Begin begin(String requestId, long amountCents, String type, long orderIdCandidate, long now, long staleMs,
             String idemKey, String orderRef, String itemIds) {
         List<Entry> all = load();
+        dropNeverOpened(all);
         expire(all, now, staleMs);
         // Operação que já existe vem ANTES de qualquer falha local: nunca vira "não iniciada" (P0-75-21).
         Entry existing = findExistingIn(all, requestId, idemKey);
@@ -230,13 +261,32 @@ final class StoneLedger {
         n.startedAt = now;
         all.add(n);
         prune(all);
+        opening.add(n.id);
         if (!save(all)) return new Begin(Kind.STORAGE_FAILED, n);
         return new Begin(Kind.NEW, n);
     }
 
     /** A operação (request_id ou chave financeira) que já esteve no livro, ou null. */
     synchronized Entry findExisting(String requestId, String idemKey) {
-        return findExistingIn(load(), requestId, idemKey);
+        Entry e = findExistingIn(load(), requestId, idemKey);
+        // Cobrança que nunca chegou a abrir o app da Stone (e não está sendo aberta agora) não é operação iniciada.
+        return e != null && neverOpened(e) ? null : e;
+    }
+
+    private boolean neverOpened(Entry e) {
+        return STARTED.equals(e.state) && !e.opened && !opening.contains(e.id);
+    }
+
+    /** Tira do livro as cobranças que nunca abriram o app da Stone (nada foi cobrado). true = mudou. */
+    private boolean dropNeverOpened(List<Entry> all) {
+        boolean changed = false;
+        for (java.util.Iterator<Entry> it = all.iterator(); it.hasNext();) {
+            if (neverOpened(it.next())) {
+                it.remove();
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     private static Entry findExistingIn(List<Entry> all, String requestId, String idemKey) {
@@ -253,17 +303,31 @@ final class StoneLedger {
         List<Entry> all = load();
         Entry e = find(all, requestId);
         if (e == null) return false;
+        boolean wasOpened = e.opened;
+        String oldPkg = e.pkg;
         e.opened = true;
         e.pkg = pkg == null ? "" : pkg;
-        return save(all);
+        if (save(all)) {
+            opening.remove(requestId);
+            return true;
+        }
+        // TRANSACIONAL (P1-75-39): a gravação falhou ANTES de o DeepLink sair, então a cobrança NÃO foi aberta. O livro
+        // volta a dizer isso (em memória, que é a fonte de verdade até uma gravação confirmar): quem chama descarta a
+        // cobrança (discardNotOpened) e nada fica como "possivelmente iniciada".
+        e.opened = wasOpened;
+        e.pkg = oldPkg;
+        return false;
     }
 
     /** O app da Stone nem abriu: nada foi cobrado, a cobrança sai do livro. Só vale para a que ainda não abriu. */
     synchronized void discardNotOpened(String requestId) {
         List<Entry> all = load();
+        opening.remove(requestId);
         Entry e = find(all, requestId);
         if (e == null || e.opened || !STARTED.equals(e.state)) return;
         all.remove(e);
+        // Se o disco recusar de novo, a cópia sem a cobrança fica em memória e é regravada na próxima operação; se o
+        // processo morrer antes, o disco ainda tem a cobrança como "started" nunca aberta, e a leitura a descarta.
         save(all);
     }
 
@@ -340,44 +404,103 @@ final class StoneLedger {
      * entre a leitura e o ack), o ack é recusado e a pendência volta a aparecer (P0-75-20).
      */
     synchronized boolean markDelivered(String id, long expectedRev) {
-        return transition(id, expectedRev, false, "");
+        return transition(id, expectedRev);
     }
 
     /**
-     * Resolução excepcional de uma pendência cujo ack definitivo é recusado (retornos conflitantes que passaram do limite do
-     * livro): só depois de o gerente conferir o desfecho com a adquirente (a autorização do gerente é do app, que chama isto
-     * ao liberar a trava). Encerra a pendência SEM apagar o histórico: os retornos guardados, o contador de descartados e a
-     * nota da resolução permanecem no livro (P1-75-27).
+     * ENCERRAMENTO de uma pendência para liberar a trava (e, depois, a reserva no servidor). Atômico, por IDENTIDADE
+     * (id E chave financeira) e VERSÃO: só vale para a versão `rev` que o app mostrou ao operador (P0-75-38, P1-75-37).
+     *  - pendência ainda na lista (resultado, sem retorno, sem dono, conflito) na versão `rev`: sai da lista, com a nota;
+     *  - pendência que já saiu da lista pelo ack da versão `rev` e não recebeu NADA depois: confirma essa versão;
+     *  - qualquer outra coisa (versão mudou, chave diferente, cobrança ainda aberta, gravação falhou): recusa, nada muda.
+     * Evidência que não coube no livro (retornos descartados ou impressões saturadas) só encerra com `manager` (o PIN do
+     * gerente é conferido pelo app antes de chamar). O histórico de retornos e a nota ficam no livro.
      */
-    synchronized boolean markResolved(String id, long expectedRev, String note) {
+    synchronized boolean settle(String id, String idemKey, long rev, String note, boolean manager) {
         String clean = note == null ? "" : note.replaceAll("[\\r\\n&=]", " ").trim();
         if (clean.length() > 200) clean = clean.substring(0, 200);
-        if (clean.isEmpty()) return false; // sem motivo não há resolução
-        return transition(id, expectedRev, true, clean);
+        if (clean.isEmpty()) return false; // sem motivo não há encerramento
+        List<Entry> all = load();
+        Entry e = find(all, id);
+        if (e == null || id == null || id.isEmpty()) return false;
+        if (!e.idemKey.equals(idemKey == null ? "" : idemKey)) return false;
+        boolean exceptional = e.conflictsDropped > 0 || e.fpSaturated;
+        boolean pending = RESULT.equals(e.state) || UNMATCHED.equals(e.state) || CONFLICT.equals(e.state) || LOST.equals(e.state);
+        boolean acked = DELIVERED.equals(e.state) || LOST_ACKED.equals(e.state);
+        String oldState = e.state;
+        String oldResolution = e.resolution;
+        long oldRev = e.rev;
+        long oldAck = e.ackRev;
+        long oldResolved = e.resolvedRev;
+        if (pending) {
+            if (e.rev != rev) return false;
+            if (exceptional && !manager) return false;
+            e.state = LOST.equals(e.state) ? LOST_ACKED : DELIVERED;
+            e.ackRev = rev;
+            e.rev++;
+        } else if (acked) {
+            // Nada chegou depois do ack daquela versão: a versão seguinte é a do próprio ack.
+            if (e.rev != rev + 1 || (e.ackRev != 0 && e.ackRev != rev)) return false;
+            if (exceptional && !manager && e.resolvedRev != rev) return false;
+            if (e.resolvedRev == rev && unsavedCache == null) return true; // já encerrada e gravada
+        } else {
+            return false; // "started": a Stone ainda não devolveu nada
+        }
+        e.resolvedRev = rev;
+        e.resolution = clean;
+        if (save(all)) return true;
+        e.state = oldState;
+        e.resolution = oldResolution;
+        e.rev = oldRev;
+        e.ackRev = oldAck;
+        e.resolvedRev = oldResolved;
+        unsavedCache = all;
+        return false;
+    }
+
+    /**
+     * O que o livro sabe da operação (pelo id; sem id, pela chave financeira), ou null se não a conhece. É a consulta que
+     * CONFIRMA um encerramento: `resolvedRev` é a versão encerrada, `rev` diz se chegou algo depois e `durable` diz se
+     * está gravado (P1-75-37). Cobrança que nunca abriu o app da Stone não conta como conhecida.
+     */
+    synchronized Status status(String id, String idemKey) {
+        List<Entry> all = load();
+        Entry e = null;
+        if (id != null && !id.isEmpty()) e = find(all, id);
+        else if (idemKey != null && !idemKey.isEmpty()) {
+            for (Entry x : all) {
+                if (idemKey.equals(x.idemKey)) {
+                    e = x;
+                    break;
+                }
+            }
+        }
+        if (e == null || neverOpened(e)) return null;
+        return new Status(e, unsavedCache == null);
     }
 
     /**
      * A mudança de estado do ack é TRANSACIONAL: se a gravação falha, o estado e a versão voltam ao que estavam (a pendência
      * continua consultável com a sua evidência, P1-75-33) e o ack é recusado.
      */
-    private boolean transition(String id, long expectedRev, boolean forced, String note) {
+    private boolean transition(String id, long expectedRev) {
         List<Entry> all = load();
         Entry e = find(all, id);
         if (e == null) return false;
         if (e.rev != expectedRev) return false;
-        // Evidência que não coube no livro: o ack comum não vale; só a resolução excepcional encerra.
-        if (!forced && CONFLICT.equals(e.state) && (e.conflictsDropped > 0 || e.fpSaturated)) return false;
+        // Evidência que não coube no livro: o ack comum não vale; só o encerramento com o gerente (settle) encerra.
+        if (CONFLICT.equals(e.state) && (e.conflictsDropped > 0 || e.fpSaturated)) return false;
         String oldState = e.state;
-        String oldResolution = e.resolution;
+        long oldAck = e.ackRev;
         if (RESULT.equals(e.state) || UNMATCHED.equals(e.state) || CONFLICT.equals(e.state)) e.state = DELIVERED;
         else if (LOST.equals(e.state)) e.state = LOST_ACKED; // ainda não chegou resposta: o retorno tardio não pode ser descartado
         else return true; // já entregue/conferido: nada a mudar
-        if (forced) e.resolution = note;
+        e.ackRev = expectedRev;
         e.rev++;
         if (save(all)) return true;
         e.rev--;
         e.state = oldState;
-        e.resolution = oldResolution;
+        e.ackRev = oldAck;
         // O estado anterior vira a fonte de verdade em memória até uma gravação confirmar: o SharedPreferences pode ter mudado
         // o que lê mesmo com commit() falso, então reler dele poderia esconder a pendência (P1-75-33). Enquanto não gravar,
         // a pendência continua visível, marcada como não gravada, e nenhuma cobrança nova abre (begin).
@@ -388,7 +511,8 @@ final class StoneLedger {
     /** O que ainda não foi entregue a uma cobrança: resultado sem dono, resultado não recebido, cobrança sem retorno, conflito. Cópias imutáveis. */
     synchronized List<Snapshot> unresolved(long now, long staleMs) {
         List<Entry> all = load();
-        if (expire(all, now, staleMs) || unsavedCache != null) save(all);
+        boolean dropped = dropNeverOpened(all);
+        if (expire(all, now, staleMs) || dropped || unsavedCache != null) save(all);
         boolean unsaved = unsavedCache != null;
         List<Snapshot> out = new ArrayList<>();
         for (Entry e : all) {
@@ -501,6 +625,8 @@ final class StoneLedger {
                     case "opened": e.opened = "1".equals(v); break;
                     case "rev": e.rev = Math.max(1, parseLong(v)); break;
                     case "kres": e.resolution = v; break;
+                    case "arev": e.ackRev = Math.max(0, parseLong(v)); break;
+                    case "rrev": e.resolvedRev = Math.max(0, parseLong(v)); break;
                     case "ksat": e.fpSaturated = "1".equals(v); break;
                     case "kdrop": e.conflictsDropped = (int) Math.max(0, parseLong(v)); break;
                     case "fps": for (String f : v.split(",")) if (!f.isEmpty()) e.fingerprints.add(f); break;
@@ -537,6 +663,8 @@ final class StoneLedger {
             if (e.conflictsDropped > 0) put(sb, "kdrop", Integer.toString(e.conflictsDropped));
             if (e.fpSaturated) put(sb, "ksat", "1");
             if (!e.resolution.isEmpty()) put(sb, "kres", e.resolution);
+            if (e.ackRev > 0) put(sb, "arev", Long.toString(e.ackRev));
+            if (e.resolvedRev > 0) put(sb, "rrev", Long.toString(e.resolvedRev));
             if (!e.fingerprints.isEmpty()) put(sb, "fps", String.join(",", e.fingerprints));
             for (Map.Entry<String, String> r : e.result.entrySet()) put(sb, "r." + r.getKey(), r.getValue() == null ? "" : r.getValue());
             for (int n = 0; n < e.conflicts.size(); n++) {

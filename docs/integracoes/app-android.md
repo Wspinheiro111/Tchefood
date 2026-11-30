@@ -34,14 +34,17 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
   livro durável (`StoneLedger`, SharedPreferences com `commit()` conferido) ANTES de abrir o app da Stone e só entrega
   o retorno à cobrança cujo `order_id` ele devolve. Retorno sem `order_id`, com um desconhecido ou repetido nunca vai a
   cobrança nenhuma: fica guardado e aparece em `StoneBridge.unresolved()` (no front: `listStoneUnresolved()`), até
-  alguém confirmar com `ack(id, rev)` (`ackStoneUnresolved()`). Retorno diferente do já guardado para a mesma cobrança não é descartado: vira estado `conflict` (sobe a `rev`) e a recuperação o transforma em trava de conferência (o livro guarda até 50 retornos distintos, mantendo o primeiro e o mais recente; passando disso conta os descartados em `conflicts_dropped` e o ack definitivo é recusado; retornos idênticos a um já visto são duplicata, mesmo depois da poda). Só vale o ack que a ponte CONFIRMA para a versão exata que a tela recebeu (`true`): item ausente da lista, ponte ausente ou desfecho ainda não gravado no aparelho nunca provam nada. Sem confirmação, depois de a tela já ter um desfecho (checkout e retirada), a reserva NÃO sai: a conta vira trava de conferência `STONE_RESULT_CHANGED`, e a recuperação periódica não disputa a cobrança que a tela está finalizando (60 s). O ack é transacional: se a gravação falha, o estado e a versão anteriores viram a fonte de verdade em memória (o SharedPreferences pode ler o conteúdo novo mesmo com `commit()` falso), a pendência continua visível, marcada como não gravada, e nenhuma cobrança nova abre até uma gravação confirmar. Impressões digitais saturadas (`fingerprints_saturated`): o livro não distingue retransmissão de retorno novo, não afirma retorno distinto e só a resolução do gerente encerra. Retornos além do limite: `resolve(id, rev, nota)` (resolução excepcional, só ao liberar a trava com o PIN do gerente e só da versão do livro que o gerente conferiu quando a conferência COMEÇOU, `ledger_id`/`ledger_rev` capturados pela tela e levados até o fim, mesmo que a recuperação atualize a trava; regra única: nenhuma autorização encerra pendência cuja evidência mudou depois da conferência. A resolução nativa é confirmada ANTES de a trava sair (`clearReviewHold` devolve `false` e a trava fica se a ponte estiver ausente, ilegível, lançar exceção, recusar ou o livro tiver outra versão; só a pendência já inexistente num livro lido libera). Com impressões saturadas, retorno desconhecido não conta como distinto, mas sobe a versão e fica guardado) encerra a pendência sem apagar o histórico; só campos da lista de permissões entram no livro (o número do cartão em qualquer formato, PIN e CVV são descartados). A impressão pelo DeepLink é só "enviada" (`REQUESTED`): não há confirmação de papel. O DeepLink sai por intent explícita para o único app do sistema
+  alguém confirmar com `ack(id, rev)` (`ackStoneUnresolved()`). Retorno diferente do já guardado para a mesma cobrança não é descartado: vira estado `conflict` (sobe a `rev`) e a recuperação o transforma em trava de conferência (o livro guarda até 50 retornos distintos, mantendo o primeiro e o mais recente; passando disso conta os descartados em `conflicts_dropped` e o ack definitivo é recusado; retornos idênticos a um já visto são duplicata, mesmo depois da poda). Só vale o ack que a ponte CONFIRMA para a versão exata que a tela recebeu (`true`): item ausente da lista, ponte ausente ou desfecho ainda não gravado no aparelho nunca provam nada. Sem confirmação, depois de a tela já ter um desfecho (checkout e retirada), a reserva NÃO sai: a conta vira trava de conferência `STONE_RESULT_CHANGED`, e a recuperação periódica não disputa a cobrança que a tela está finalizando (60 s). O ack é transacional: se a gravação falha, o estado e a versão anteriores viram a fonte de verdade em memória (o SharedPreferences pode ler o conteúdo novo mesmo com `commit()` falso), a pendência continua visível, marcada como não gravada, e nenhuma cobrança nova abre até uma gravação confirmar. Impressões digitais saturadas (`fingerprints_saturated`): o livro não distingue retransmissão de retorno novo, não afirma retorno distinto e só a resolução do gerente encerra. Retornos além do limite ou impressões saturadas: o ack comum é recusado; só `settle(id, chave, rev, nota, gerente)` com `gerente = true` (PIN do gerente conferido pelo app) encerra, e só a versão do livro que o gerente conferiu quando a conferência COMEÇOU (`ledger_id`/`ledger_rev` capturados pela tela e levados até o fim, mesmo que a recuperação atualize a trava; regra única: nenhuma autorização encerra pendência cuja evidência mudou depois da conferência). Com impressões saturadas, retorno desconhecido não conta como distinto, mas sobe a versão e fica guardado. O `settle` encerra a pendência sem apagar o histórico; só campos da lista de permissões entram no livro (o número do cartão em qualquer formato, PIN e CVV são descartados). A impressão pelo DeepLink é só "enviada" (`REQUESTED`): não há confirmação de papel. O DeepLink sai por intent explícita para o único app do sistema
   que trata `payment-app://` (ou o pacote fixado em `stone_payment_package`), então outro app não vê nem forja o
   `order_id`. Uma `request_id` que já esteve no livro nunca abre outra cobrança, nem depois de reiniciar o app.
 - O resultado só sai de `unresolved()` com `ack`, que o app dá DEPOIS de gravar o pagamento, a recusa ou a trava de
   conferência (`acknowledgeStoneCharge`); receber o retorno na página não basta. A chave da operação financeira
   (`idempotency_key`) e a comanda vão para o livro: a mesma operação reenviada com outro `request_id` também é
   `TF_REPEATED_REQUEST`. Se o disco recusar gravar, a evidência fica na memória, é regravada a cada operação e nenhuma
-  cobrança nova abre enquanto isso (`TF_STORAGE`). O livro é UM por processo (recriar a Activity/ponte reaproveita a
+  cobrança nova abre enquanto isso (`TF_STORAGE`). A marca de "app da Stone possivelmente aberto" (`markOpened`) é transacional: se essa gravação falha, o DeepLink
+  não sai, a marca é desfeita, a cobrança é tirada do livro e a tela recebe `TF_STORAGE` (recusa: nada foi cobrado, sem
+  trava). Cobrança que nunca abriu não aparece em `unresolved()` nem em `status()`, mesmo que a retirada dela do livro
+  também não tenha sido gravada (ela é descartada na próxima leitura ou no próximo início). O livro é UM por processo (recriar a Activity/ponte reaproveita a
   mesma instância e a evidência ainda não gravada); se o PROCESSO morrer com a evidência só na memória, a cobrança
   volta como `lost` no próximo início e o gerente a confere (nunca é liberada sozinha). Uma operação que já existe no
   livro é sempre `TF_REPEATED_REQUEST` (revisão manual), antes de qualquer falha local (`TF_STORAGE`, app não achado):
@@ -59,19 +62,34 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
   `order_id` válido) não tem onde virar trava: o operador é avisado e o item continua em `unresolved()`.
 - Saída da trava de conferência da Stone: uma política só (`src/lib/payments/stoneHoldRelease.ts`, função pura
   `decideStoneHoldRelease`), cumprida pela guarda de `clearReviewHold` em TODA chamada (telas, loja, com ou sem opções).
-  Quatro perguntas, nesta ordem: (1) disponibilidade: trava com evidência do livro nativo (ou com registro dela no livro
+  Cinco perguntas, nesta ordem: (1) disponibilidade: trava com evidência do livro nativo (ou com registro dela no livro
   lido) só sai com o livro lido agora; ponte ausente ou leitura inválida (registro sem identificador, sem revisão inteira
   >= 1, sem chave fora de `unmatched`, identificador repetido) = a trava fica. Trava Stone sem nada nativo (Stone Connect
   pela nuvem, demonstração) não depende da ponte. (2) identidade: o registro tem de ser o mesmo pelo identificador E pela
   chave do pagamento. (3) revisão: a trava tem de mostrar a versão atual do livro, e a versão que o gerente conferiu
   (capturada quando a conferência começou) tem de ser essa. Recusou por versão: a trava passa a mostrar a nova.
-  (4) autorização: pendência excepcional (retornos descartados ou impressões saturadas) só sai com o PIN do gerente e
-  com `resolve(id, rev, nota)` da versão conferida; o pedido fica gravado na trava (`resolucao_pedida = id@rev`) antes de
-  a ponte ser chamada. Excepcional que sumiu do livro só sai com esse pedido gravado para a versão conferida e com
-  `known()` verdadeiro; sem isso a trava fica e é caso de suporte. Quem ainda vai gravar algo (registro pelo
-  comprovante, estorno confirmado) prepara a saída antes (`prepareOnly`: a resolução nativa acontece antes do
-  pagamento) e as telas perguntam (`dryRun`) antes de liberar reserva no servidor. Aparelho sem reserva no servidor:
-  a pendência excepcional pede o PIN do gerente no próprio botão "Conferi no extrato: não foi cobrado".
+  (4) autorização: pendência excepcional (retornos descartados ou impressões saturadas) só sai com o PIN do gerente.
+  (5) encerramento nativo: toda trava cuja operação o livro conhece só sai depois de o livro ENCERRAR aquela versão,
+  `settle(id, chave, rev, nota, gerente)`, e CONFIRMAR, `status(id, chave)` respondendo a mesma identidade, estado
+  entregue, `resolved_rev = rev`, `rev = rev + 1` (nada chegou depois) e `durable = true` (gravado). A resposta de
+  `settle` sozinha não vale; a ausência da lista de pendências também não. Operação que o livro conhece sem encerramento
+  confirmado não libera; cobrança que a Stone ainda não devolveu (`started`) não libera; trava com evidência nativa cuja
+  operação o livro não conhece mais fica presa (caso de suporte). A trava criada pela tela guarda o identificador e a
+  versão do registro (`ledger_id`/`ledger_rev`); trava só com a chave recebe a versão na primeira tentativa e sai na
+  segunda.
+- Ordem com a reserva no servidor (P0-75-38): o encerramento nativo vem ANTES de qualquer liberação. "Conferi no
+  extrato: não foi cobrado" (pelo segredo do aparelho ou pelo PIN do gerente na folha da reserva) e o estorno de
+  pagamento recusado com a reserva ainda aberta encerram e confirmam no livro (`prepareOnly`) e só então pedem a
+  liberação ao servidor; a trava sai por último. Se a Stone devolve outro retorno antes ou durante o encerramento, ele é
+  recusado (a versão mudou), nada vai ao servidor e a reserva continua lá, bloqueando a cobrança da conta em qualquer
+  aparelho. Se devolve DEPOIS do encerramento, enquanto o servidor responde, e o servidor liberou: a trava não sai,
+  passa a mostrar a versão nova e vira `CLAIM_RELEASED` (só "Estornei / devolvi" a tira; registrar pelo comprovante é
+  recusado). Essa janela, do tamanho de uma chamada ao servidor, não tem bloqueio central: a conta fica travada neste
+  aparelho e o dinheiro é devolvido pelo estorno; fechar a janela por inteiro pede reserva em duas fases no servidor
+  (migração), fora deste PR. A lista de reservas presas não oferece "Liberar reserva" para cobrança Stone que tem trava
+  de conferência neste aparelho (sai pela trava). Quem ainda vai gravar algo (registro pelo comprovante, estorno
+  confirmado) também encerra antes de gravar, e as telas perguntam (`dryRun`) antes de qualquer passo. Aparelho sem
+  reserva no servidor: a pendência excepcional pede o PIN do gerente no próprio botão.
 - Serial: só vale o serial que a ponte leu do aparelho. Se o firmware não deixar ler, toda aprovação vai para revisão
   manual (`APPROVED_WITHOUT_TERMINAL`): o serial do cadastro não prova qual maquininha cobrou.
 - Sem retorno em 5 minutos a tela vira revisão manual (`STONE_RESULT_TIMEOUT`); o retorno tardio é aceito pela ponte e

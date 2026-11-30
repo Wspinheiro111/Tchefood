@@ -39,6 +39,8 @@ import org.json.JSONObject;
  *    reiniciar o app. Falhas locais, em que o app da Stone nem chegou a abrir, voltam com code TF_*;
  *  - unresolved() lista (sem apagar) o que não foi entregue; ack(id, rev) só depois de o app guardar o resultado
  *    (a versão rev é a que o app conferiu: um retorno tardio ou conflitante muda a versão e o ack antigo é recusado);
+ *  - settle(id, chave, rev, nota, gerente) encerra a pendência daquela versão antes de a trava e a reserva serem
+ *    liberadas, e status(id, chave) confirma o encerramento;
  *  - print(json): printer-app://print com linhas de texto simples.
  *
  * Nunca guarda nem expõe PAN completo, PIN ou CVV (a Stone devolve só o PAN mascarado).
@@ -133,6 +135,8 @@ final class StoneBridge {
                     .build();
             // Marca antes de abrir: se o processo morrer logo depois, o livro já diz que o app pode ter sido aberto.
             if (!ledger.markOpened(requestId, pkg)) {
+                // A gravação falhou ANTES de o DeepLink sair: o app da Stone não foi aberto e o livro desfez a marca
+                // (markOpened é transacional), então a cobrança sai do livro e não vira pendência (P1-75-39).
                 ledger.discardNotOpened(requestId);
                 deliver(failure(requestId, "TF_STORAGE", "Não foi possível gravar a cobrança; nada foi cobrado"), null);
                 return;
@@ -221,16 +225,37 @@ final class StoneBridge {
     }
 
     /**
-     * Resolução excepcional (gerente): encerra uma pendência cujo ack comum é recusado (retornos conflitantes além do limite do
-     * livro), com a nota da conferência. O histórico de conflitos fica no livro. Só o app chama, ao liberar a trava com o PIN.
+     * Encerra a pendência para liberar a trava: só para a operação com este id E esta chave financeira, na versão `rev`
+     * que o app mostrou ao operador, e só se nada chegou depois dela (StoneLedger.settle). `manager`: o app conferiu o PIN
+     * do gerente (exigido quando o livro não guardou todos os retornos). true = encerrada e gravada. O app chama isto
+     * ANTES de pedir ao servidor a liberação da reserva (P0-75-38).
      */
     @JavascriptInterface
-    public boolean resolve(String id, String rev, String note) {
+    public boolean settle(String id, String idempotencyKey, String rev, String note, boolean manager) {
         try {
-            return ledger.markResolved(id, Long.parseLong(rev.trim()), note);
+            return ledger.settle(id, idempotencyKey, Long.parseLong(rev.trim()), note, manager);
         } catch (NumberFormatException | NullPointerException e) {
             return false;
         }
+    }
+
+    /**
+     * O que o livro sabe da operação (pelo id; sem id, pela chave financeira): {"found":false} ou id, chave, estado, versão
+     * atual, versão encerrada (resolved_rev) e se está gravado (durable). É a confirmação explícita de um encerramento por
+     * identidade e versão (P1-75-37): encerrada = resolved_rev é a versão pedida, rev é a seguinte e durable é true.
+     */
+    @JavascriptInterface
+    public String status(String id, String idempotencyKey) {
+        JSONObject o = new JSONObject();
+        try {
+            StoneLedger.Status st = ledger.status(id, idempotencyKey);
+            if (st == null) return o.put("found", false).toString();
+            o.put("found", true).put("id", st.id).put("idempotency_key", st.idemKey).put("state", st.state)
+                    .put("rev", st.rev).put("resolved_rev", st.resolvedRev).put("durable", st.durable);
+        } catch (JSONException ignored) {
+            // Chaves fixas: não falha.
+        }
+        return o.toString();
     }
 
     private JSONObject entryJson(StoneLedger.Snapshot e) {

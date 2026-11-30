@@ -9,11 +9,11 @@ import { MANAGER_RELEASE_MIN_REASON, releasePaymentClaim, releasePaymentClaimMan
 import { endLocalClaim, isClaimActiveHere, localClaim, pendingRelease, removePendingRelease } from '../lib/payments/claimLedger';
 import { fetchPointReservation, type CloudPaymentClaim } from '../lib/sync/cloudPull';
 import { freshCloudConfig } from '../lib/sync/useCloudSync';
-import { clearReviewHold, getReviewHolds, reviewHoldKey, type ReviewHold } from '../lib/payments/reviewHolds';
+import { clearReviewHold, getReviewHoldByKey, getReviewHolds, reviewHoldKey, setReviewHold, type ReviewHold } from '../lib/payments/reviewHolds';
 import { ManagerAuthSheet, MAX_REASON_LENGTH, SERVER_REASON_MIN_LENGTH } from './ManagerAuthSheet';
 import { rememberServerReservation } from '../lib/payments/pointReservation';
 import { confirmClaimRefunded } from '../lib/payments/claimFlow';
-import { stoneExaminedOf, stoneRefusalMessage, type StoneExamined } from '../lib/payments/drivers';
+import { STONE_RETURN_AFTER_RELEASE, stoneExaminedOf, stoneRefusalMessage, stoneRefusedByNewReturn, type StoneExamined } from '../lib/payments/drivers';
 
 /** Hora no horário de Brasília (o servidor também fala nesse horário). */
 export function brasiliaTime(ms: number): string {
@@ -81,12 +81,14 @@ interface ReleaseProps {
   claimKey: string;
   title?: string;
   summary: ReactNode;
-  onReleased: () => void;
+  /** `notFound`: o servidor não tinha a reserva (nada foi liberado lá). */
+  onReleased: (info: { notFound: boolean }) => void;
   /**
-   * Conferido logo antes de pedir a liberação ao servidor: devolve o motivo se a trava local não poderia sair depois
-   * (pendência da Stone mudou, ponte fora). Assim a reserva não é liberada no servidor com a trava ficando presa.
+   * Passo que vem ANTES de pedir a liberação ao servidor, com o PIN e o motivo digitados: quem tem pendência nativa (Stone)
+   * a ENCERRA aqui, na versão conferida, e devolve o motivo se não conseguiu. Recusou: nada vai ao servidor e a reserva
+   * continua lá, protegendo a conta em todos os aparelhos (auditoria #75, P0-75-38).
    */
-  beforeRelease?: () => string | null;
+  beforeRelease?: (auth: { managerPin: string; reason: string }) => string | null;
 }
 
 /** PIN de gerente + motivo (10+) para liberar uma reserva no servidor (tchefood_release_payment_claim_manager). */
@@ -112,7 +114,7 @@ export function ReleaseClaimSheet({ open, onClose, claimKey, title = 'Liberar re
       setPin('');
       return;
     }
-    const blocked = beforeRelease?.() ?? null;
+    const blocked = beforeRelease?.({ managerPin: pinValue, reason }) ?? null;
     if (blocked) {
       setError(blocked);
       setPin('');
@@ -141,7 +143,7 @@ export function ReleaseClaimSheet({ open, onClose, claimKey, title = 'Liberar re
     // Auditoria interna 2 (P2-8): TF005 não liberou nada (o servidor não tinha a reserva).
     if (out.ok && out.notFound) toast.info(RELEASE_NOT_FOUND);
     else toast.success('Reserva liberada no servidor. Registrado em audit_logs.');
-    onReleased();
+    onReleased({ notFound: Boolean(out.notFound) });
     onClose();
   };
 
@@ -190,7 +192,9 @@ export function StuckClaimsPanel({ claims, excludeKeys = [], label, onReleased }
   // Só pagamento APROVADO aqui consome a reserva (r6 P2-01): recusado ou outro estado não esconde nada.
   const paid = new Set(payments.filter((p) => p.status === 'APPROVED').map((p) => p.idempotency_key).filter((k): k is string => typeof k === 'string'));
   const now = Date.now();
-  const list = stuckClaims(claims, paid, [...excludeKeys, ...released]);
+  // Reserva de uma cobrança da Stone que tem trava de conferência NESTE aparelho não é liberada por esta lista: sai pela
+  // própria trava, que encerra a pendência da maquininha antes de pedir a liberação ao servidor (auditoria #75, P0-75-38).
+  const list = stuckClaims(claims, paid, [...excludeKeys, ...released]).filter((c) => getReviewHoldByKey(c.idempotencyKey)?.acquirer !== 'STONE');
   if (list.length === 0) return null;
   return (
     <div role="alert" className="mb-3 rounded-2xl border-2 border-ouro bg-ouro/10 p-4 text-sm">
@@ -322,31 +326,55 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
   // mas a autorização vale só para esta versão (P0-75-34).
   const examined = useRef<StoneExamined | null>(null);
   const holdKey = reviewHoldKey(hold);
-  /** A trava sairia agora? Só pergunta à política (nada é removido nem resolvido na maquininha). */
+  /** A trava sairia agora? Só pergunta à política (nada é removido nem encerrado na maquininha). */
   const wouldClear = (authorized: boolean) => clearReviewHold(hold.order_id, holdKey, { authorized, examined: examined.current, dryRun: true });
-  const clear = (authorized = false) => {
-    const done = clearReviewHold(hold.order_id, holdKey, { authorized, examined: examined.current });
-    if (!done) {
-      toast.error(stoneRefusalMessage());
+  /**
+   * Encerra a pendência nativa da versão conferida e mantém a trava: o passo que vem ANTES de a reserva ser liberada no
+   * servidor. Se a Stone mandar outro retorno antes disto, o encerramento é recusado e nada vai ao servidor.
+   */
+  const prepare = (authorized: boolean) => clearReviewHold(hold.order_id, holdKey, { authorized, examined: examined.current, prepareOnly: true });
+  /**
+   * Tira a trava depois do passo no servidor. `released`: a reserva saiu do servidor agora. Se a Stone mandou outro retorno
+   * enquanto o servidor respondia, a trava NÃO sai: com a reserva já liberada, ela passa a pedir o estorno (a cobrança não
+   * pode mais ser registrada como pagamento desta conta).
+   */
+  const finish = (authorized: boolean, released: boolean) => {
+    if (clearReviewHold(hold.order_id, holdKey, { authorized, examined: examined.current })) return onCleared();
+    const current = getReviewHoldByKey(holdKey);
+    if (released && stoneRefusedByNewReturn() && current) {
+      setReviewHold({ ...current, code: 'CLAIM_RELEASED', reason: STONE_RETURN_AFTER_RELEASE });
+      toast.alert(`⚠️ ${STONE_RETURN_AFTER_RELEASE}`);
       return;
     }
-    onCleared();
+    toast.error(stoneRefusalMessage());
   };
   const key = hold.idempotency_key;
   const releaseOwn = async (k: string, token: string) => {
+    // Antes do servidor: a pendência nativa (se houver) é encerrada para a versão conferida.
+    if (!prepare(false)) return void toast.error(stoneRefusalMessage());
     setBusy(true);
     const r = await releasePaymentClaim(k, 'Conferido no extrato: não foi cobrado', token);
     setBusy(false);
     if (r.ok) {
       endLocalClaim(k);
       removePendingRelease(k);
-      toast.success(OWN_CLAIM_RELEASED);
-      clear();
+      if (!r.notFound) toast.success(OWN_CLAIM_RELEASED);
+      finish(false, !r.notFound);
       return;
     }
     // Sem resposta ou recusa: a trava fica; recusa definitiva vai para o gerente.
     if (r.transient) toast.error(r.error);
     else setOpen(true);
+  };
+  /** Pendência que só o gerente encerra (a maquininha não guardou todos os retornos)? Então o PIN é conferido aqui antes. */
+  const prepareWithManager = (auth: { managerPin: string; reason: string }): string | null => {
+    const plain = wouldClear(false);
+    if (!plain) {
+      if (!wouldClear(true)) return stoneRefusalMessage();
+      const pin = useTcheStore.getState().verifyManagerPin(auth, { orderId: hold.order_id, action: 'CHARGE_CONFIRMED_MANUALLY' });
+      if (!pin.ok) return pin.error;
+    }
+    return prepare(!plain) ? null : stoneRefusalMessage();
   };
   const onClick = () => {
     examined.current = stoneExaminedOf(hold);
@@ -355,7 +383,7 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
     const plain = wouldClear(false);
     const withManager = plain || wouldClear(true);
     if (!withManager) return void toast.error(stoneRefusalMessage());
-    if (!needsClaim || !key) return plain ? clear() : setPinOpen(true);
+    if (!needsClaim || !key) return plain ? finish(false, false) : setPinOpen(true);
     const token = localClaim(key)?.release_token;
     if (plain && token && !isClaimActiveHere(key) && !holdHasApprovalEvidence(hold)) return void releaseOwn(key, token);
     setOpen(true);
@@ -370,8 +398,8 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
           claimKey={key}
           title="Não foi cobrado: liberar a reserva"
           summary={<span>{label} · {formatBRL(hold.amount)}</span>}
-          beforeRelease={() => (wouldClear(true) ? null : stoneRefusalMessage())}
-          onReleased={() => clear(true)}
+          beforeRelease={prepareWithManager}
+          onReleased={({ notFound }) => finish(true, !notFound)}
         />
       )}
       {/* Aparelho sem reserva no servidor: a pendência excepcional da Stone só sai com o PIN do gerente conferido aqui. */}

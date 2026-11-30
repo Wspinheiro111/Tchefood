@@ -264,6 +264,14 @@ export async function confirmClaimRefunded(
   let r = await authorizeClaimRefunded(key, auth.managerPin, auth.reason, meta, deps);
   // TF007 claim_consumed (já virou pagamento) não passa por aqui: não libera nem tenta de novo, só avisa.
   if (!r.ok && r.notReleased && hold.code === 'PAYMENT_REJECTED') {
+    // A reserva ainda está aberta e vai ser liberada agora: antes, a pendência nativa da Stone (se houver) é ENCERRADA na
+    // versão conferida. Pendência que só o gerente encerra: o PIN é conferido aqui antes (o servidor ainda não o aceitou).
+    const plain = clearReviewHold(hold.order_id, holdKey, { authorized: false, examined, dryRun: true });
+    if (!plain) {
+      const pin = useTcheStore.getState().verifyManagerPin(auth, { orderId: hold.order_id, action: 'CLAIM_RELEASED_REFUNDED' });
+      if (!pin.ok) return { ok: false, error: pin.error };
+    }
+    if (!clearReviewHold(hold.order_id, holdKey, { authorized: !plain, examined, prepareOnly: true })) return { ok: false, error: stoneRefusalMessage() };
     const rel = await releasePaymentClaim(key, 'Pagamento recusado pelo servidor: estornado ou devolvido ao cliente', localClaim(key)?.release_token, deps);
     if (!rel.ok) return { ok: false, error: rel.noToken ? REFUND_NEEDS_MANAGER_RELEASE : rel.error };
     r = await authorizeClaimRefunded(key, auth.managerPin, auth.reason, meta, deps);

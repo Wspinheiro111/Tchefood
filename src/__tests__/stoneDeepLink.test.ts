@@ -219,6 +219,42 @@ describe('StonePosDriver nativo', () => {
     await expect(d.charge(req('r1'))).resolves.toMatchObject({ status: 'MANUAL_REVIEW', failure_code: 'TF_REPEATED_REQUEST' });
   });
 
+  // Rodada 12 (P0-75-38 / P1-75-37): a trava criada pela tela guarda a identidade e a versão do registro do livro, para a
+  // saída dela encerrar exatamente esta operação nesta versão.
+  it('retorno incerto que veio do livro (traz a versão): a revisão manual guarda o identificador e a versão do registro', async () => {
+    withBridge();
+    const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
+    const p = d.charge(req('r7'));
+    deliver(result('r7', { nsu: '', rev: 3 } as Partial<StoneDeepLinkRaw>));
+    const out = await p;
+    expect(out).toMatchObject({ status: 'MANUAL_REVIEW', failure_code: 'APPROVED_WITHOUT_NSU' });
+    expect((out as { evidence?: Record<string, string> }).evidence).toMatchObject({ ledger_id: 'r7' + sfx, ledger_rev: '3' });
+  });
+
+  it('retorno sem versão (não veio do livro): a revisão manual não inventa identificador do livro', async () => {
+    withBridge();
+    const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
+    const p = d.charge(req('r8'));
+    deliver(result('r8', { nsu: '' }));
+    const out = await p;
+    expect(out).toMatchObject({ status: 'MANUAL_REVIEW' });
+    expect((out as { evidence?: Record<string, string> }).evidence?.ledger_id).toBeUndefined();
+  });
+
+  // P1-75-39: a gravação falhou antes de o app da Stone abrir (markOpened): nada foi cobrado, é recusa, sem trava.
+  it('falha de gravação antes de abrir o app da Stone (TF_STORAGE): recusa local, nunca revisão manual', async () => {
+    g.window = { StoneBridge: { pay: (json: string) => { const r = JSON.parse(json) as { request_id: string }; setTimeout(() => (g.window!.onStoneResult as (x: unknown) => boolean)({ request_id: r.request_id, code: 'TF_STORAGE', bridge_local: 'true' }), 0); } } };
+    const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);
+    const out = await d.charge(req('r9'));
+    expect(out).toMatchObject({ status: 'DECLINED' });
+    // A maquininha fica livre: a próxima cobrança abre normalmente.
+    const sent = withBridge();
+    const p2 = d.charge({ ...req('r10'), idempotency_key: 'k-nova' });
+    expect(sent).toHaveLength(1);
+    deliver(result('r10'));
+    await expect(p2).resolves.toMatchObject({ status: 'APPROVED' });
+  });
+
   it('abort de cobrança em andamento vira revisão manual, nunca recusa', async () => {
     withBridge();
     const d = new StonePosDriver('SMARTPOS_EMBEDDED', null);

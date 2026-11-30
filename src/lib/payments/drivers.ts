@@ -24,15 +24,17 @@ import {
 } from './terminalGuard';
 import { UniversalEscPosBuilder } from '../../services/printer/escposBuilder';
 import { MercadoPagoPointDriver } from './mercadoPagoPointDriver';
-import { onBeforeReviewHoldCleared, reviewHoldsUnsaved, setReviewHold, type ReviewHold } from './reviewHolds';
+import { getReviewHoldByKey, onBeforeReviewHoldCleared, reviewHoldKey, reviewHoldsUnsaved, setReviewHold, type ReviewHold } from './reviewHolds';
 import {
   decideStoneHoldRelease,
   isStoneLedgerList,
-  STONE_RESOLUTION_MARK,
+  isStoneLedgerStatus,
   stoneItemNeedsManager,
-  stoneResolutionMark,
+  stoneResolutionConfirmed,
   stoneVersionOf,
   type StoneLedgerRead,
+  type StoneLedgerStatus,
+  type StoneReleaseDecision,
   type StoneReleaseReason,
   type StoneVersion,
 } from './stoneHoldRelease';
@@ -313,8 +315,13 @@ interface StoneBridge {
   ack?: (id: string, rev: string) => boolean;
   /** Esta operação (request_id ou chave financeira) já esteve no livro? Só false prova que nunca foi iniciada. */
   known?: (requestId: string, idempotencyKey: string) => boolean;
-  /** Resolução excepcional (gerente) de pendência com conflitos além do limite do livro; o histórico fica. */
-  resolve?: (id: string, rev: string, note: string) => boolean;
+  /**
+   * Encerra a pendência (identificador + chave financeira + versão conferida) antes de a trava e a reserva saírem; `manager`
+   * = PIN do gerente conferido (exigido quando o livro não guardou todos os retornos). true = encerrada e gravada.
+   */
+  settle?: (id: string, idempotencyKey: string, rev: string, note: string, manager: boolean) => boolean;
+  /** O que o livro sabe da operação (JSON de StoneLedgerStatus): confirma um encerramento por identidade e versão. */
+  status?: (id: string, idempotencyKey: string) => string;
 }
 
 /** Sem retorno da Stone depois disso, a cobrança vira revisão manual (a ponte também a marca como perdida). */
@@ -435,18 +442,37 @@ const STONE_REFUSAL_TEXT: Partial<Record<StoneReleaseReason, string>> = {
   manager_required: 'Esta pendência da Stone perdeu parte dos retornos da maquininha: só o gerente libera, com o PIN, depois de conferir no extrato.',
   cannot_resolve: 'Este aplicativo não consegue encerrar esta pendência na maquininha Stone. A trava continua: atualize o aplicativo.',
   resolution_unconfirmed: 'A maquininha Stone não confirma que esta pendência foi encerrada. A trava continua: chame o suporte.',
+  native_open: 'A maquininha Stone ainda não devolveu o resultado desta cobrança. Confira na maquininha e tente de novo em alguns minutos.',
 };
 let lastStoneRefusal: StoneReleaseReason | null = null;
 /** Por que a última saída de trava Stone foi recusada (para a tela dizer o que fazer). */
 export function stoneRefusalMessage(): string {
   return (lastStoneRefusal && STONE_REFUSAL_TEXT[lastStoneRefusal]) || STONE_HOLD_KEPT;
 }
+/** A última recusa foi porque a pendência MUDOU no livro (outro retorno da Stone) depois de conferida. */
+export function stoneRefusedByNewReturn(): boolean {
+  return lastStoneRefusal === 'hold_outdated' || lastStoneRefusal === 'examined_outdated';
+}
+
+/** A reserva saiu do servidor e, antes de a trava sair, a Stone enviou outro retorno: não registra mais; confere e estorna. */
+export const STONE_RETURN_AFTER_RELEASE = 'A reserva foi liberada e a maquininha Stone enviou outro retorno desta cobrança: confira no extrato da Stone e estorne na maquininha se foi cobrado.';
+
+function readStoneStatus(bridge: StoneBridge | undefined, id: string, key: string): StoneLedgerStatus | null {
+  try {
+    if (typeof bridge?.status !== 'function') return null;
+    const parsed = JSON.parse(bridge.status(id, key)) as unknown;
+    return isStoneLedgerStatus(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Guarda de saída de TODA trava Stone: cumpre a decisão da política única (stoneHoldRelease.ts). Aqui ficam só os
- * efeitos: ler a ponte, atualizar a evidência da trava recusada e, na pendência excepcional, gravar o pedido de
- * resolução na trava ANTES de chamar a ponte (a resolução vale só para a versão conferida; o histórico do livro fica).
- * `dryRun`: só responde se a trava sairia; não resolve nada na ponte.
+ * efeitos: ler a ponte, atualizar a evidência da trava recusada e, quando o livro conhece a pendência, pedir o
+ * ENCERRAMENTO nativo daquela versão (settle por identificador, chave e versão) e conferir a CONFIRMAÇÃO (status) antes
+ * de aprovar a saída. `dryRun`: só responde se a trava sairia; nada é encerrado na ponte. `prepareOnly` (reviewHolds):
+ * encerra de verdade e a trava fica; é o passo que vem ANTES de qualquer liberação no servidor.
  */
 onBeforeReviewHoldCleared((h, opts) => {
   if (h.acquirer !== 'STONE') return true;
@@ -458,55 +484,48 @@ onBeforeReviewHoldCleared((h, opts) => {
   } catch {
     // Sem janela (ambiente sem WebView): não há ponte. A política decide o que isso significa para esta trava.
   }
-  const decision = decideStoneHoldRelease({
-    hold: h,
+  const key = h.idempotency_key ?? '';
+  const decide = (hold: ReviewHold, r: StoneUnresolvedRead) => decideStoneHoldRelease({
+    hold,
     authorized: opts.authorized === true,
     examined: opts.examined ?? null,
-    read: read as StoneLedgerRead,
-    canResolve: typeof bridge?.resolve === 'function',
-    known: () => {
-      try {
-        return bridge?.known ? bridge.known(h.evidence?.ledger_id ?? '', h.idempotency_key ?? '') === true : null;
-      } catch {
-        return null;
-      }
-    },
+    read: r as StoneLedgerRead,
+    canSettle: typeof bridge?.settle === 'function' && typeof bridge?.status === 'function',
+    status: () => readStoneStatus(bridge, hold.evidence?.ledger_id ?? '', key),
   });
-  lastStoneRefusal = decision.verdict === 'refuse' ? decision.reason : null;
-  if (decision.verdict === 'allow') return true;
-  if (decision.verdict === 'refuse') {
-    // A trava NÃO sai. Se o livro mudou, a evidência passa a mostrar a versão nova para outra conferência.
-    if (decision.current) setReviewHold({ ...h, evidence: { ...(h.evidence ?? {}), ...stoneEvidence(decision.current as Partial<StoneUnresolvedItem>) } });
-    return false;
-  }
-  if (opts.dryRun) return true;
-  const kept = (reason: StoneReleaseReason) => {
-    lastStoneRefusal = reason;
+  // A trava NÃO sai. Se o livro mudou, a evidência passa a mostrar a versão nova para outra conferência.
+  const refused = (hold: ReviewHold, d: Extract<StoneReleaseDecision, { verdict: 'refuse' }>) => {
+    lastStoneRefusal = d.reason;
+    if (d.current) setReviewHold({ ...hold, evidence: { ...(hold.evidence ?? {}), ...stoneEvidence(d.current as Partial<StoneUnresolvedItem>) } });
     return false;
   };
-  // Pedido de resolução gravado na trava (no aparelho, não só na memória) antes de a ponte resolver.
-  setReviewHold({ ...h, evidence: { ...(h.evidence ?? {}), [STONE_RESOLUTION_MARK]: stoneResolutionMark({ ledger_id: decision.id, ledger_rev: decision.rev }) } });
-  if (reviewHoldsUnsaved()) return kept('resolution_unconfirmed');
-  let resolved: boolean;
+  const decision = decide(h, read);
+  lastStoneRefusal = null;
+  if (decision.verdict === 'allow') return true;
+  if (decision.verdict === 'refuse') return refused(h, decision);
+  if (opts.dryRun) return true;
   try {
-    resolved = bridge?.resolve?.(decision.id, decision.rev, `Gerente liberou a trava ${h.code ?? ''} da comanda ${h.order_id} depois de conferir com a adquirente`) === true;
+    const note = `Trava ${h.code ?? ''} da comanda ${h.order_id} liberada no caixa${decision.manager ? ' pelo gerente' : ''}, versão ${decision.rev}`;
+    bridge?.settle?.(decision.id, key, decision.rev, note, decision.manager);
   } catch {
-    // Desfecho desconhecido: o pedido fica marcado; a próxima tentativa lê o livro e decide.
-    return kept('resolution_unconfirmed');
+    // O desfecho é o que o livro confirmar a seguir.
   }
-  // A ponte disse NÃO (versão mudou, registro não achado): nada foi resolvido, então o pedido não fica marcado.
-  if (!resolved) {
-    setReviewHold({ ...h, evidence: withoutMark(h.evidence) });
-    return kept('hold_outdated');
+  // Só a confirmação explícita do livro vale: mesma operação, esta versão encerrada, nada depois dela, gravado. O retorno
+  // de settle() sozinho (ou uma exceção no meio) não decide.
+  if (stoneResolutionConfirmed(readStoneStatus(bridge, decision.id, key), decision.id, key, decision.rev)) return true;
+  // Não encerrou: o livro mudou (retorno novo da Stone) ou não gravou. Lê de novo para a trava mostrar a versão atual.
+  let again: StoneUnresolvedRead = { status: 'error', items: [] };
+  try {
+    again = readStoneUnresolved();
+  } catch {
+    // Fica como ilegível.
   }
-  return true;
+  const now = decide(getReviewHoldByKey(reviewHoldKey(h)) ?? h, again);
+  if (now.verdict === 'refuse') return refused(getReviewHoldByKey(reviewHoldKey(h)) ?? h, now);
+  // O livro não mudou (a pendência continua na mesma versão) e mesmo assim não confirmou: recusou ou não gravou.
+  lastStoneRefusal = 'resolution_unconfirmed';
+  return false;
 });
-
-function withoutMark(evidence: Record<string, string> | null | undefined): Record<string, string> {
-  const { [STONE_RESOLUTION_MARK]: _mark, ...rest } = evidence ?? {};
-  void _mark;
-  return rest;
-}
 
 /**
  * A cobrança `requestId` teve o desfecho gravado no app: a ponte pode tirá-la da lista de pendências. Só com a versão
@@ -760,7 +779,10 @@ export class StonePosDriver implements IPaymentTerminalDriver {
       const serial = this.terminal?.serial_number ?? 'STONE-EMBEDDED';
       const terminalId = this.terminal?.id ?? null;
       const review = (code: string, raw?: StoneDeepLinkRaw): TerminalManualReview => {
-        const evidence = raw ? stoneEvidence(raw as Partial<StoneUnresolvedItem>) : {};
+        // Retorno que veio do livro (traz a versão): a trava guarda também o identificador do registro, para a saída dela
+        // conferir e encerrar exatamente esta operação nesta versão.
+        const fromLedger = raw && raw.rev !== undefined && raw.rev !== null && raw.request_id ? { id: raw.request_id } : {};
+        const evidence = raw ? stoneEvidence({ ...(raw as Partial<StoneUnresolvedItem>), ...fromLedger }) : {};
         return {
           status: 'MANUAL_REVIEW', acquirer: 'STONE', reason: manualReviewMessage('STONE', code), failure_code: code, terminal_serial: serial, terminal_id: terminalId,
           ...(Object.keys(evidence).length > 0 ? { evidence } : {}),
