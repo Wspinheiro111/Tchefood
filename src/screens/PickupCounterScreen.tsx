@@ -58,11 +58,17 @@ const STAGE_BADGE: Record<KioskStage, { label: string; className: string }> = {
  */
 export function PickupCounterScreen() {
   const [checkoutId, setCheckoutId] = useState<string | null>(null);
-  if (checkoutId) return <PickupCheckout orderId={checkoutId} onDone={() => setCheckoutId(null)} />;
-  return <OrderBuilder onCheckout={setCheckoutId} />;
+  return <OrderBuilder onCheckout={setCheckoutId} checkoutId={checkoutId} onCheckoutDone={() => setCheckoutId(null)} />;
 }
 
-function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void }) {
+const EMPTY_ADDR = { phone: '', address: '', reference: '', zoneId: '', payOnDelivery: false, changeFor: '' };
+
+/**
+ * Lançar e cobrar na mesma tela: com uma senha em cobrança, a conta (direita) vira a tela de pagamento e o cardápio fica
+ * parado à esquerda. A regra de cobrança é a de sempre (PickupCheckout); o que muda é só onde ela aparece.
+ */
+function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: (orderId: string) => void; checkoutId: string | null; onCheckoutDone: () => void }) {
+  const locked = checkoutId !== null;
   const priceOf = useSalePrice();
   const cart = usePickupCart();
   const { cats, sellable } = usePickupMenu();
@@ -71,7 +77,7 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
   const [selectedQty, setSelectedQty] = useState(1);
   const [fulfillment, setFulfillment] = useState<FulfillmentType>('TAKEOUT');
   const [name, setName] = useState('');
-  const [addr, setAddr] = useState({ phone: '', address: '', reference: '', zoneId: '', payOnDelivery: false, changeFor: '' });
+  const [addr, setAddr] = useState(EMPTY_ADDR);
   const zones = useTcheStore((s) => s.deliveryZones);
   const pastDeliveries = useTcheStore((s) => s.ownDeliveries);
   const activeZones = zones.filter((z) => z.active);
@@ -137,8 +143,13 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
     });
     if (!r.ok) return toast.error(r.error);
     cart.clear();
+    // Pedido criado: o próximo atendimento começa do zero (antes a tela de cobrança desmontava o lançamento e zerava tudo).
+    // A categoria aberta no cardápio é a única coisa que fica.
     setName('');
-    if (isDelivery) setAddr({ phone: '', address: '', reference: '', zoneId: '', payOnDelivery: false, changeFor: '' });
+    setAddr(EMPTY_ADDR);
+    setQuery('');
+    setHit(0);
+    if (!(isDelivery && addr.payOnDelivery)) setFulfillment('TAKEOUT');
     if (isDelivery && addr.payOnDelivery) {
       // Paga na entrega: vai direto para a cozinha; o dinheiro chega no acerto do entregador.
       printPickupKitchen(r.data.id);
@@ -152,7 +163,8 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
   const keys = useRef({ goPay, cart, setFulfillment, favorites, tap });
   keys.current = { goPay, cart, setFulfillment, favorites, tap };
   useEffect(() => {
-    if (selected) return;
+    // Em cobrança os atalhos são da cobrança (F2/F3/F4/F6/F7/Esc): os do lançamento ficam desligados.
+    if (selected || locked) return;
     const onKey = (e: KeyboardEvent) => {
       const k = keys.current;
       const favIdx = favoriteShortcutIndex(e);
@@ -172,16 +184,31 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selected]);
+  }, [selected, locked]);
 
-  // A busca fica travada com a ficha aberta; ao fechar, o cursor volta para ela (depois de destravar).
+  // Cardápio parado durante a cobrança (inert): nada de lançar, buscar ou trocar de senha por trás do pagamento.
+  // Ao sair da cobrança, ou ao fechar a ficha de opções, o cursor volta para a busca, já sem o inert.
+  const menuRef = useRef<HTMLDivElement>(null);
+  // Tela estreita: a cobrança sobe para o topo (order-first) e a tela rola até ela, sem exigir rolagem manual.
+  const chargeRef = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (!selected) searchRef.current?.focus();
-  }, [selected]);
+    if (locked) chargeRef.current?.scrollIntoView?.({ block: 'start' });
+  }, [locked, checkoutId]);
+  useEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    if (locked) {
+      el.setAttribute('inert', '');
+    } else {
+      // Primeiro tira o inert, depois foca: o navegador não deixa focar dentro de uma área inerte.
+      el.removeAttribute('inert');
+      if (!selected) searchRef.current?.focus();
+    }
+  }, [locked, selected]);
 
   return (
     <div className="mx-auto grid max-w-6xl gap-3 px-3 pb-10 pt-3 lg:grid-cols-[minmax(0,1fr)_360px]">
-      <div className="min-w-0">
+      <div ref={menuRef} aria-hidden={locked || undefined} className={`min-w-0 ${locked ? 'pointer-events-none opacity-50' : ''}`}>
         <ShortcutBar items={PDV_SHORTCUTS.builder} />
         <div className="relative mb-3">
           <label className="flex items-center gap-2 rounded-xl border-2 border-slate-300 bg-base px-3 focus-within:border-ouro">
@@ -190,7 +217,7 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
               ref={searchRef}
               autoFocus
               // Com a ficha de opções aberta a busca fica travada: digitar ou ler outro código não mexe no pedido por trás.
-              disabled={selected !== null}
+              disabled={selected !== null || locked}
               value={query}
               onChange={(e) => { setQuery(e.target.value); setHit(0); }}
               onKeyDown={(e) => {
@@ -283,9 +310,14 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
             {list.length === 0 && <p className="col-span-full py-8 text-center text-slate-500">Nenhum produto nesta categoria.</p>}
           </div>
         </div>
-        <PickupQueue onCharge={onCheckout} />
+        <PickupQueue onCharge={locked ? () => {} : onCheckout} />
       </div>
 
+      {locked ? (
+        <aside ref={chargeRef} aria-label="Cobrança" className="order-first h-fit scroll-mt-[calc(var(--equipe-topo,56px)+8px)] border border-slate-300 bg-surface lg:order-none lg:sticky lg:top-[calc(var(--equipe-topo,56px)+16px)]">
+          <PickupCheckout key={checkoutId!} orderId={checkoutId!} onDone={onCheckoutDone} embedded />
+        </aside>
+      ) : (
       <aside aria-label="Conta" className="h-fit border border-slate-300 bg-surface lg:sticky lg:top-[calc(var(--equipe-topo,56px)+16px)]">
         <header className="flex items-center justify-between border-b border-slate-300 border-t-4 border-t-brasa bg-base px-3 py-2">
           <h2 className="text-sm font-black uppercase tracking-wide">Conta nova</h2>
@@ -349,6 +381,7 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
         <p className="mt-2 text-center text-[9px] text-slate-500">Sem os 10% do garçom. O pedido vai para a cozinha assim que o pagamento for aprovado.</p>
         </div>
       </aside>
+      )}
 
       <ProductSheet product={selected} initialQty={selectedQty} onClose={() => { setSelected(null); searchRef.current?.focus(); }} onConfirm={(d) => { cart.addDraft(d); setSelected(null); searchRef.current?.focus(); }} confirmLabel="Adicionar ao pedido" />
     </div>
@@ -425,7 +458,7 @@ function OriginTag({ order }: { order: Order }) {
 }
 
 /** Cobrança da senha no caixa (cartão / Pix na SmartPOS ou dinheiro). */
-function PickupCheckout({ orderId, onDone }: { orderId: string; onDone: () => void }) {
+function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string; onDone: () => void; embedded?: boolean }) {
   const order = useTcheStore((s) => s.orders.find((o) => o.id === orderId));
   const allItems = useTcheStore((s) => s.orderItems);
   const products = useTcheStore((s) => s.products);
@@ -488,7 +521,7 @@ function PickupCheckout({ orderId, onDone }: { orderId: string; onDone: () => vo
 
   if (order.status === 'CLOSED') {
     return (
-      <div className="mx-auto max-w-xl space-y-3 px-3 pt-6 text-center">
+      <div className={`space-y-3 text-center ${embedded ? 'p-3' : 'mx-auto max-w-xl px-3 pt-6'}`}>
         <CheckCircle2 className="mx-auto h-16 w-16 text-verde" />
         <div className="text-sm font-bold uppercase text-slate-500">Senha</div>
         <div className="text-7xl font-black tabular-nums">{number}</div>
@@ -504,7 +537,7 @@ function PickupCheckout({ orderId, onDone }: { orderId: string; onDone: () => vo
 
   if (order.status === 'CANCELED') {
     return (
-      <div className="mx-auto max-w-xl space-y-3 px-3 pt-6 text-center">
+      <div className={`space-y-3 text-center ${embedded ? 'p-3' : 'mx-auto max-w-xl px-3 pt-6'}`}>
         <XCircle className="mx-auto h-16 w-16 text-rose-600" />
         <div className="text-xl font-black">Senha {number} cancelada</div>
         <Btn size="lg" onClick={onDone}>Voltar</Btn>
@@ -513,7 +546,7 @@ function PickupCheckout({ orderId, onDone }: { orderId: string; onDone: () => vo
   }
 
   return (
-    <div className="mx-auto max-w-xl px-3 pb-10 pt-3">
+    <div className={embedded ? 'p-3' : 'mx-auto max-w-xl px-3 pb-10 pt-3'}>
       <ShortcutBar items={PDV_SHORTCUTS.checkout} />
       <div className="mb-3 rounded-2xl border border-slate-200 bg-surface p-3">
         <div className="mb-2 flex items-baseline justify-between">
