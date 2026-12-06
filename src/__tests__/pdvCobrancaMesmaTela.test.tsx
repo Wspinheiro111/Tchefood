@@ -130,6 +130,8 @@ describe('cobrança na mesma tela', () => {
     const cls = screen.getByRole('complementary', { name: 'Cobrança' }).className;
     expect(cls).toContain('order-first');
     expect(cls).toContain('lg:order-none');
+    // a rolagem automática para a cobrança não pode parar embaixo do cabeçalho fixo do app (altura medida em --equipe-topo)
+    expect(cls).toContain('scroll-mt-[calc(var(--equipe-topo,56px)+8px)]');
   });
 
   it('próximo atendimento começa do zero: entrega preenchida, trocada para retirada e paga não volta com os dados', () => {

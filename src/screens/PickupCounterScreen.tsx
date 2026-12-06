@@ -314,7 +314,7 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
       </div>
 
       {locked ? (
-        <aside ref={chargeRef} aria-label="Cobrança" className="order-first h-fit border border-slate-300 bg-surface lg:order-none lg:sticky lg:top-[calc(var(--equipe-topo,56px)+16px)]">
+        <aside ref={chargeRef} aria-label="Cobrança" className="order-first h-fit scroll-mt-[calc(var(--equipe-topo,56px)+8px)] border border-slate-300 bg-surface lg:order-none lg:sticky lg:top-[calc(var(--equipe-topo,56px)+16px)]">
           <PickupCheckout key={checkoutId!} orderId={checkoutId!} onDone={onCheckoutDone} embedded />
         </aside>
       ) : (
