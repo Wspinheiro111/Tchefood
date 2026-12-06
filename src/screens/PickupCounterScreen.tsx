@@ -286,62 +286,68 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
         <PickupQueue onCharge={onCheckout} />
       </div>
 
-      <aside className="h-fit rounded-2xl border-2 border-ouro/60 bg-surface p-3 lg:sticky lg:top-[calc(var(--equipe-topo,56px)+16px)]">
-        <div className="mb-2 grid grid-cols-3 gap-2">
+      <aside aria-label="Conta" className="h-fit border border-slate-300 bg-surface lg:sticky lg:top-[calc(var(--equipe-topo,56px)+16px)]">
+        <header className="flex items-center justify-between border-b border-slate-300 border-t-4 border-t-brasa bg-base px-3 py-2">
+          <h2 className="text-sm font-black uppercase tracking-wide">Conta nova</h2>
+          <span className="text-xs text-slate-500">{cart.count === 0 ? 'vazia' : `${cart.count} ${cart.count === 1 ? 'item' : 'itens'}`}</span>
+        </header>
+        <div className="p-3">
+        <div className="mb-3 grid grid-cols-3 border border-slate-300">
           {(['TAKEOUT', 'DINE_IN', 'DELIVERY'] as FulfillmentType[]).map((f) => (
-            <button key={f} onClick={() => setFulfillment(f)} className={`flex min-h-touch items-center justify-center gap-1.5 rounded-xl text-sm font-black ${fulfillment === f ? 'bg-brasa text-white' : 'bg-base text-slate-700'}`}>
+            <button key={f} onClick={() => setFulfillment(f)} className={`flex min-h-touch items-center justify-center gap-1.5 border-slate-300 text-sm font-bold [&:not(:first-child)]:border-l ${fulfillment === f ? 'bg-brasa text-white' : 'bg-base text-slate-700'}`}>
               {f === 'TAKEOUT' ? <ShoppingBag className="h-4 w-4" /> : f === 'DINE_IN' ? <UtensilsCrossed className="h-4 w-4" /> : <Bike className="h-4 w-4" />} {FULFILLMENT_LABEL[f]}
             </button>
           ))}
         </div>
         {isDelivery && (
           <div className="mb-2 space-y-2">
-            {activeZones.length === 0 && <p className="rounded-xl bg-amarelo/20 p-2 text-xs">Cadastre os bairros em Retaguarda › Entrega própria.</p>}
-            <input inputMode="tel" value={addr.phone} onChange={(e) => fillFromPhone(e.target.value)} placeholder="Telefone com DDD" aria-label="Telefone do cliente" className="min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
+            {activeZones.length === 0 && <p className="border border-amarelo bg-amarelo/20 p-2 text-xs">Cadastre os bairros em Retaguarda › Entrega própria.</p>}
+            <input inputMode="tel" value={addr.phone} onChange={(e) => fillFromPhone(e.target.value)} placeholder="Telefone com DDD" aria-label="Telefone do cliente" className="min-h-touch w-full border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
           </div>
         )}
-        <input ref={nameRef} value={name} onChange={(e) => setName(e.target.value)} maxLength={20} placeholder="Nome do cliente (para chamar)" className="mb-3 min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
+        <input ref={nameRef} value={name} onChange={(e) => setName(e.target.value)} maxLength={20} placeholder="Nome do cliente (para chamar)" className="mb-3 min-h-touch w-full border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
         {isDelivery && (
           <div className="-mt-1 mb-3 space-y-2">
-            <input value={addr.address} onChange={(e) => setAddr({ ...addr, address: e.target.value })} maxLength={160} placeholder="Endereço (rua, número, complemento)" aria-label="Endereço" className="min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
-            <input value={addr.reference} onChange={(e) => setAddr({ ...addr, reference: e.target.value })} maxLength={120} placeholder="Ponto de referência (opcional)" aria-label="Referência" className="min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
-            <select value={addr.zoneId} onChange={(e) => setAddr({ ...addr, zoneId: e.target.value })} aria-label="Bairro" className="min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3">
+            <input value={addr.address} onChange={(e) => setAddr({ ...addr, address: e.target.value })} maxLength={160} placeholder="Endereço (rua, número, complemento)" aria-label="Endereço" className="min-h-touch w-full border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
+            <input value={addr.reference} onChange={(e) => setAddr({ ...addr, reference: e.target.value })} maxLength={120} placeholder="Ponto de referência (opcional)" aria-label="Referência" className="min-h-touch w-full border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
+            <select value={addr.zoneId} onChange={(e) => setAddr({ ...addr, zoneId: e.target.value })} aria-label="Bairro" className="min-h-touch w-full border border-slate-300 bg-base px-3">
               <option value="">Bairro…</option>
               {activeZones.map((z) => <option key={z.id} value={z.id}>{z.name} · {formatBRL(z.fee)} · {z.eta_minutes} min</option>)}
             </select>
             <div className="grid grid-cols-2 gap-2">
-              <button onClick={() => setAddr({ ...addr, payOnDelivery: false, changeFor: '' })} className={`min-h-touch rounded-xl text-sm font-bold ${!addr.payOnDelivery ? 'bg-verde text-white' : 'bg-base text-slate-700'}`}>Pagar agora</button>
-              <button onClick={() => setAddr({ ...addr, payOnDelivery: true })} className={`min-h-touch rounded-xl text-sm font-bold ${addr.payOnDelivery ? 'bg-verde text-white' : 'bg-base text-slate-700'}`}>Dinheiro na entrega</button>
+              <button onClick={() => setAddr({ ...addr, payOnDelivery: false, changeFor: '' })} className={`min-h-touch text-sm font-bold ${!addr.payOnDelivery ? 'bg-verde text-white' : 'bg-base text-slate-700'}`}>Pagar agora</button>
+              <button onClick={() => setAddr({ ...addr, payOnDelivery: true })} className={`min-h-touch text-sm font-bold ${addr.payOnDelivery ? 'bg-verde text-white' : 'bg-base text-slate-700'}`}>Dinheiro na entrega</button>
             </div>
             {addr.payOnDelivery && (
-              <input inputMode="decimal" value={addr.changeFor} onChange={(e) => setAddr({ ...addr, changeFor: e.target.value.replace(/[^\d.,]/g, '') })} placeholder="Troco para (opcional)" aria-label="Troco para" className="min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
+              <input inputMode="decimal" value={addr.changeFor} onChange={(e) => setAddr({ ...addr, changeFor: e.target.value.replace(/[^\d.,]/g, '') })} placeholder="Troco para (opcional)" aria-label="Troco para" className="min-h-touch w-full border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
             )}
           </div>
         )}
         {cart.lines.length === 0 ? (
-          <p className="py-6 text-center text-sm text-slate-500">Toque nos produtos para montar o pedido.</p>
+          <p className="mb-3 border border-dashed border-slate-300 py-6 text-center text-sm text-slate-500">Toque nos produtos para montar o pedido.</p>
         ) : (
-          <ul className="mb-3 space-y-2">
+          <ul className="mb-3 divide-y divide-slate-300 border border-slate-300">
             {cart.lines.map((l) => (
-              <li key={l.key} className="flex items-center gap-2 rounded-xl bg-base p-2">
+              <li key={l.key} className="flex items-center gap-2 bg-base p-2">
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-semibold">{l.label}</div>
+                  <div className="truncate text-sm font-bold">{l.label}</div>
                   {l.details.length > 0 && <div className="truncate text-xs text-slate-500">{l.details.join(' · ')}</div>}
                   <div className="text-xs text-slate-500">{formatBRL(computeItemTotal(l.quantity, l.unitTotal, 0))}</div>
                 </div>
-                <button aria-label="Menos" onClick={() => cart.setQty(l.key, l.quantity - 1)} className="grid h-11 w-11 place-items-center rounded-lg bg-slate-200">{l.quantity === 1 ? <Trash2 className="h-4 w-4" /> : <Minus className="h-5 w-5" />}</button>
+                <button aria-label="Menos" onClick={() => cart.setQty(l.key, l.quantity - 1)} className="grid h-11 w-11 place-items-center border border-slate-300 bg-surface active:bg-slate-200">{l.quantity === 1 ? <Trash2 className="h-4 w-4" /> : <Minus className="h-5 w-5" />}</button>
                 <span className="w-6 text-center font-bold">{l.quantity}</span>
-                <button aria-label="Mais" onClick={() => cart.setQty(l.key, l.quantity + 1)} className="grid h-11 w-11 place-items-center rounded-lg bg-slate-200"><Plus className="h-5 w-5" /></button>
+                <button aria-label="Mais" onClick={() => cart.setQty(l.key, l.quantity + 1)} className="grid h-11 w-11 place-items-center border border-slate-300 bg-surface active:bg-slate-200"><Plus className="h-5 w-5" /></button>
               </li>
             ))}
           </ul>
         )}
         {isDelivery && zone && <div className="flex justify-between text-sm text-slate-600"><span>Entrega {zone.name}</span><span className="tabular-nums">{formatBRL(deliveryFee)}</span></div>}
-        <div className="mb-3 flex items-end justify-between"><span className="text-slate-500">Total</span><span className="text-3xl font-black tabular-nums text-brasa">{formatBRL(round2(cart.total + deliveryFee))}</span></div>
+        <div className="mb-3 flex items-end justify-between border-t border-slate-300 pt-2"><span className="text-xs font-bold uppercase tracking-wide text-slate-500">Total</span><span className="text-3xl font-black tabular-nums text-brasa">{formatBRL(round2(cart.total + deliveryFee))}</span></div>
         <Btn block size="lg" variant="success" disabled={cart.count === 0} onClick={goPay}>
           {isDelivery && addr.payOnDelivery ? 'Enviar para a cozinha' : 'Cobrar e gerar senha'} <kbd className="hidden rounded bg-white/20 px-1.5 text-xs lg:inline">F2</kbd>
         </Btn>
         <p className="mt-2 text-center text-[9px] text-slate-500">Sem os 10% do garçom. O pedido vai para a cozinha assim que o pagamento for aprovado.</p>
+        </div>
       </aside>
 
       <ProductSheet product={selected} initialQty={selectedQty} onClose={() => { setSelected(null); searchRef.current?.focus(); }} onConfirm={(d) => { cart.addDraft(d); setSelected(null); searchRef.current?.focus(); }} confirmLabel="Adicionar ao pedido" />
