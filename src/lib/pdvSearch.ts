@@ -53,6 +53,7 @@ export const PDV_SHORTCUTS = {
     ['F1', 'Buscar produto'],
     ['Enter', 'Lançar o produto marcado'],
     ['↑ ↓', 'Escolher na lista'],
+    ['Alt+1…6', 'Lançar um mais vendido'],
     ['F2', 'Cobrar e gerar senha'],
     ['F6', 'Nome do cliente'],
     ['F8', 'Tirar o último item'],

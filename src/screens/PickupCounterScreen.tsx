@@ -16,6 +16,7 @@ import { Badge, Btn, toast } from '../components/ui';
 import { CategoryIcon } from './OrderScreen';
 import { useSalePrice } from '../lib/useSalePrice';
 import { parsePdvQuery, PDV_SHORTCUTS, searchProducts } from '../lib/pdvSearch';
+import { tileColor, topSellingProducts } from '../lib/pdvFavorites';
 import { declineMessage } from '../lib/payments/pointTexts';
 
 /** Barra com os atalhos de teclado (só em tela larga, onde há teclado). */
@@ -91,6 +92,8 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
   const nameRef = useRef<HTMLInputElement>(null);
   const parsed = parsePdvQuery(query);
   const results = useMemo(() => searchProducts(sellable, parsed.term), [sellable, parsed.term]);
+  const orderItems = useTcheStore((s) => s.orderItems);
+  const favorites = useMemo(() => topSellingProducts(orderItems, sellable), [orderItems, sellable]);
 
   const tap = (p: Product, qty = 1) => {
     if (!p.available) return toast.error(`${p.name} em falta hoje.`);
@@ -138,13 +141,17 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
   };
 
   // Atalhos de teclado do PDV (fora quando a ficha de opções está aberta).
-  const keys = useRef({ goPay, cart, setFulfillment });
-  keys.current = { goPay, cart, setFulfillment };
+  const keys = useRef({ goPay, cart, setFulfillment, favorites, tap });
+  keys.current = { goPay, cart, setFulfillment, favorites, tap };
   useEffect(() => {
     if (selected) return;
     const onKey = (e: KeyboardEvent) => {
       const k = keys.current;
-      if (e.key === 'F1') searchRef.current?.focus();
+      if (e.altKey && /^[1-6]$/.test(e.key)) {
+        const fav = k.favorites[Number(e.key) - 1];
+        if (!fav) return;
+        k.tap(fav);
+      } else if (e.key === 'F1') searchRef.current?.focus();
       else if (e.key === 'F2') k.goPay();
       else if (e.key === 'F6') nameRef.current?.focus();
       else if (e.key === 'F8') {
@@ -212,23 +219,55 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
             </ul>
           )}
         </div>
-        <div className="scroll-thin -mx-3 mb-3 flex gap-2 overflow-x-auto px-3 pb-1">
-          {cats.map((c) => (
-            <button key={c.id} onClick={() => setCatId(c.id)} className={`flex min-h-touch shrink-0 items-center gap-2 rounded px-4 font-semibold ${activeCat === c.id ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
-              <CategoryIcon name={c.icon_name} className="h-4 w-4" /> {c.name}
-            </button>
-          ))}
-        </div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-          {list.map((p) => (
-            <button key={p.id} onClick={() => tap(p)} disabled={!p.available} className="flex min-h-[88px] flex-col justify-between rounded-2xl border border-slate-200 bg-surface p-3 text-left active:bg-slate-200 disabled:opacity-40">
-              <span className="line-clamp-2 font-bold leading-tight">{p.name}</span>
-              <span className="flex items-center justify-between">
-                <span className="text-lg font-black tabular-nums text-brasa">{formatBRL(priceOf(p))}</span>
-                {cart.needsOptions(p) && <Badge className="bg-slate-200">opções</Badge>}
-              </span>
-            </button>
-          ))}
+        {favorites.length > 0 && (
+          <section aria-label="Mais vendidos" className="mb-3">
+            <div className="mb-1 flex items-baseline justify-between text-xs font-bold uppercase tracking-wide text-slate-500">
+              <h2>Mais vendidos</h2>
+              <span className="hidden font-normal normal-case lg:inline">Alt+1 a Alt+{favorites.length} lançam direto</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+              {favorites.map((p, i) => (
+                <button key={p.id} onClick={() => tap(p)} className="flex min-h-touch items-center gap-2 border border-slate-300 bg-base px-2 text-left active:bg-slate-200">
+                  <span className={`grid h-8 w-8 shrink-0 place-items-center text-white ${tileColor(cats.findIndex((c) => c.id === p.category_id))}`}>
+                    <CategoryIcon name={cats.find((c) => c.id === p.category_id)?.icon_name ?? null} className="h-4 w-4" />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-sm font-bold">{p.name}</span>
+                  <kbd className="hidden border border-slate-300 bg-surface px-1 font-mono text-[10px] text-slate-500 lg:block">Alt+{i + 1}</kbd>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+        <div className="flex min-h-0 flex-col gap-3 border border-slate-300 bg-surface md:flex-row">
+          <nav aria-label="Categorias" className="scroll-thin flex shrink-0 gap-1 overflow-x-auto border-b border-slate-300 bg-base p-1 md:w-28 md:flex-col md:overflow-x-visible md:border-b-0 md:border-r md:p-0 md:py-1">
+            {cats.map((c) => (
+              <button
+                key={c.id}
+                onClick={() => setCatId(c.id)}
+                aria-current={activeCat === c.id ? 'true' : undefined}
+                className={`flex min-h-touch shrink-0 items-center gap-2 border-brasa px-3 text-sm md:flex-col md:items-start md:gap-1 md:border-l-4 md:py-3 ${activeCat === c.id ? 'bg-surface font-bold text-slate-900 md:border-l-4' : 'border-transparent text-slate-600'}`}
+              >
+                <CategoryIcon name={c.icon_name} className="h-5 w-5" /> {c.name}
+              </button>
+            ))}
+          </nav>
+          <div className="grid min-w-0 flex-1 grid-cols-2 content-start gap-2 p-2 sm:grid-cols-3">
+            {list.map((p) => (
+              <button key={p.id} onClick={() => tap(p)} disabled={!p.available} className="relative flex flex-col overflow-hidden border border-slate-300 bg-base text-left active:bg-slate-200 disabled:opacity-40">
+                <span className={`grid aspect-[16/10] w-full place-items-center text-white/90 ${tileColor(cats.findIndex((c) => c.id === p.category_id))}`}>
+                  <CategoryIcon name={cats.find((c) => c.id === p.category_id)?.icon_name ?? null} className="h-8 w-8" />
+                </span>
+                <span className="absolute left-0 top-0 bg-slate-900/85 px-1.5 text-[11px] font-bold text-white">{p.code}</span>
+                {!p.available ? <span className="absolute right-0 top-0 bg-brasa px-1.5 text-[10px] font-bold uppercase text-white">Em falta</span>
+                  : cart.needsOptions(p) && <span className="absolute right-0 top-0 bg-ouro px-1.5 text-[10px] font-bold uppercase text-slate-950">Opções</span>}
+                <span className="flex flex-col gap-0.5 px-2 pb-2 pt-1.5">
+                  <span className="line-clamp-2 text-sm font-bold leading-tight">{p.name}</span>
+                  <span className="text-sm font-black tabular-nums text-verde">{formatBRL(priceOf(p))}</span>
+                </span>
+              </button>
+            ))}
+            {list.length === 0 && <p className="col-span-full py-8 text-center text-slate-500">Nenhum produto nesta categoria.</p>}
+          </div>
         </div>
         <PickupQueue onCharge={onCheckout} />
       </div>
