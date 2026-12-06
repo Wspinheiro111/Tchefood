@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTcheStore } from '../store/useTcheStore';
 import { PickupCounterScreen } from '../screens/PickupCounterScreen';
 import { formatBRL } from '../lib/money';
+import { favoriteShortcutIndex } from '../lib/pdvFavorites';
 import type { Product } from '../types';
 
 const st = () => useTcheStore.getState();
@@ -22,6 +23,17 @@ function sell(sales: [Product, number][], at = new Date()) {
 }
 const cartLines = () => Array.from(document.querySelectorAll('aside li')).map((li) => ({ text: li.textContent ?? '', qty: Number(li.querySelector('span.w-6')?.textContent) }));
 const key = (init: KeyboardEventInit) => fireEvent.keyDown(window, init);
+const alt = (n: number) => key({ key: String(n), code: `Digit${n}`, altKey: true });
+const cents = (v: number) => Math.round(v * 100) / 100;
+/** Valores do carrinho lidos um a um: subtotal de cada linha e total do pedido. */
+const subtotalOf = (name: string) => {
+  const li = Array.from(document.querySelectorAll('aside li')).find((x) => x.textContent?.includes(name))!;
+  return li.querySelector('.min-w-0')!.lastElementChild!.textContent;
+};
+const totalText = () => document.querySelector('aside .text-3xl')!.textContent;
+/** Troca campos de um produto no estado (para montar produto de peso, meio a meio, ponto da carne). */
+const patchProduct = (id: string, patch: Partial<Product>) => act(() => useTcheStore.setState({ products: st().products.map((x) => (x.id === id ? { ...x, ...patch } : x)) } as never));
+const sheetOpen = () => screen.queryByText(/^(Adicionar ao pedido|Falta:)/) !== null;
 
 beforeEach(() => {
   st().resetDemo();
@@ -147,5 +159,142 @@ describe('mais vendidos no PDV', () => {
       vi.advanceTimersByTime(300_000);
     });
     expect(screen.queryByRole('region', { name: 'Mais vendidos' })).toBeNull();
+  });
+});
+
+describe('mais vendidos no PDV: valores, fluxos especiais e cardápio', () => {
+  const twoPrices = () => {
+    const all = st().products.filter(isSimple);
+    const a = all[0]!;
+    return [a, all.find((x) => x.price !== a.price)!] as [Product, Product];
+  };
+
+  it('preço unitário, subtotal da linha e total do pedido, cada um no seu lugar', () => {
+    const [a, b] = twoPrices();
+    expect(a.price).not.toBe(b.price);
+    sell([[a, 9], [b, 5]]);
+    render(<PickupCounterScreen />);
+    alt(1);
+    expect(subtotalOf(a.name)).toBe(formatBRL(a.price)); // 1 unidade: subtotal = unitário
+    expect(totalText()).toBe(formatBRL(a.price));
+    alt(1);
+    alt(2);
+    expect(cartLines().map((l) => l.qty).sort()).toEqual([1, 2]);
+    expect(subtotalOf(a.name)).toBe(formatBRL(cents(a.price * 2)));
+    expect(subtotalOf(b.name)).toBe(formatBRL(b.price));
+    expect(totalText()).toBe(formatBRL(cents(a.price * 2 + b.price)));
+  });
+
+  it('com a ficha de outro favorito aberta, Alt+N não lança o segundo e a ficha continua aberta', () => {
+    const o = withOptions();
+    const s = simple(1)[0]!;
+    sell([[o, 9], [s, 5]]);
+    render(<PickupCounterScreen />);
+    alt(1);
+    expect(sheetOpen()).toBe(true);
+    alt(2);
+    expect(cartLines()).toHaveLength(0);
+    expect(sheetOpen()).toBe(true);
+    expect(document.querySelectorAll('aside li')).toHaveLength(0);
+  });
+
+  it.each([
+    ['meio a meio', { allows_half_and_half: true }],
+    ['ponto da carne', { requires_meat_doneness: true }],
+  ] as [string, Partial<Product>][])('produto %s abre a ficha e não entra no carrinho pelo atalho nem pelo clique', (_n, patch) => {
+    const [a] = simple(1) as [Product];
+    patchProduct(a.id, patch);
+    sell([[{ ...a, ...patch }, 9]]);
+    render(<PickupCounterScreen />);
+    alt(1);
+    expect(cartLines()).toHaveLength(0);
+    expect(sheetOpen()).toBe(true);
+  });
+
+  it('produto com adicionais cadastrados abre a ficha e não entra direto', () => {
+    const p = st().products.find((x) => x.active !== false && x.available && !x.sold_by_weight && !x.requires_meat_doneness && !x.allows_half_and_half && links().some((l) => l.product_id === x.id));
+    expect(p).toBeTruthy();
+    sell([[p!, 9]]);
+    render(<PickupCounterScreen />);
+    alt(1);
+    expect(cartLines()).toHaveLength(0);
+    expect(sheetOpen()).toBe(true);
+  });
+
+  it('produto vendido por peso nunca vira favorito, mesmo com muita venda', () => {
+    const [a, b] = simple(2) as [Product, Product];
+    patchProduct(a.id, { sold_by_weight: true });
+    sell([[{ ...a, sold_by_weight: true }, 99], [b, 1]]);
+    render(<PickupCounterScreen />);
+    expect(screen.getByRole('region', { name: 'Mais vendidos' }).textContent).not.toContain(a.name);
+    alt(1);
+    expect(cartLines()).toHaveLength(1);
+    expect(cartLines()[0]!.text).toContain(b.name);
+  });
+
+  it('produto que fica em falta sai da faixa e o Alt+N passa a lançar o seguinte', () => {
+    const [a, b] = simple(2) as [Product, Product];
+    sell([[a, 9], [b, 5]]);
+    render(<PickupCounterScreen />);
+    patchProduct(a.id, { available: false });
+    expect(screen.getByRole('region', { name: 'Mais vendidos' }).textContent).not.toContain(a.name);
+    alt(1);
+    expect(cartLines()).toHaveLength(1);
+    expect(cartLines()[0]!.text).toContain(b.name);
+  });
+
+  it('teclado numérico: com Num Lock ligado lança; desligado (End, setas) não mexe no carrinho', () => {
+    const [a] = simple(1) as [Product];
+    sell([[a, 3]]);
+    render(<PickupCounterScreen />);
+    for (const [k, c] of [['End', 'Numpad1'], ['ArrowDown', 'Numpad2'], ['ArrowLeft', 'Numpad4'], ['ArrowRight', 'Numpad6']] as const) key({ key: k, code: c, altKey: true });
+    expect(cartLines()).toHaveLength(0);
+    key({ key: '1', code: 'Numpad1', altKey: true });
+    expect(cartLines()).toHaveLength(1);
+    expect(cartLines()[0]!.qty).toBe(1);
+  });
+
+  it('F6 foca o nome do cliente e Alt+N com a ficha fechada continua valendo depois de fechar a ficha', () => {
+    const [a] = simple(1) as [Product];
+    sell([[a, 3]]);
+    render(<PickupCounterScreen />);
+    key({ key: 'F6' });
+    expect(document.activeElement).toBe(screen.getByPlaceholderText('Nome do cliente (para chamar)'));
+    alt(1);
+    expect(cartLines()).toHaveLength(1);
+  });
+});
+
+describe('relógio da faixa de mais vendidos', () => {
+  const T0 = new Date('2026-12-01T12:00:00Z');
+  const fake = () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(T0);
+  };
+
+  it('venda que chega 1 minuto depois de montar a tela entra na hora, sem esperar a batida de 5 minutos', () => {
+    fake();
+    const [a] = simple(1) as [Product];
+    act(() => useTcheStore.setState({ orderItems: [] } as never));
+    render(<PickupCounterScreen />);
+    expect(screen.queryByRole('region', { name: 'Mais vendidos' })).toBeNull();
+    const t1 = new Date(T0.getTime() + 60_000);
+    vi.setSystemTime(t1); // sem disparar o intervalo
+    sell([[a, 10]], t1);
+    expect(screen.getByRole('region', { name: 'Mais vendidos' }).textContent).toContain(a.name);
+  });
+
+  it('venda realmente futura continua rejeitada', () => {
+    fake();
+    const [a] = simple(1) as [Product];
+    render(<PickupCounterScreen />);
+    sell([[a, 10]], new Date(T0.getTime() + 3_600_000));
+    expect(screen.queryByRole('region', { name: 'Mais vendidos' })).toBeNull();
+  });
+});
+
+describe('favoriteShortcutIndex (sanidade da tela)', () => {
+  it('é a mesma função que a tela usa para Alt+1', () => {
+    expect(favoriteShortcutIndex({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, key: '1', code: 'Digit1' })).toBe(0);
   });
 });

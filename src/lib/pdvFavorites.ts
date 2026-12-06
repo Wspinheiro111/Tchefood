@@ -3,8 +3,10 @@
  * toque (ou Alt+1 a Alt+6) na tela de lançar. Só lê os itens que o aparelho tem (inclui o que desce
  * dos outros aparelhos da loja); não grava nada.
  *
- * Conta só venda efetiva: item não cancelado, de conta não cancelada, que já foi pago ou cuja conta
- * foi encerrada. Item de conta aberta sem pagamento e item de conta que sumiu não entram.
+ * Conta só venda paga: item não cancelado e já pago (`is_paid`), de conta que existe e não foi cancelada.
+ * Item sem pagamento (conta aberta, ou conta encerrada com 100% de desconto ou baixa de estorno) e item
+ * de conta que sumiu não entram. A data é a do lançamento do item (`created_at`): o item não guarda a data
+ * do pagamento, e a janela de 14 dias serve só para ordenar os atalhos, não para o dinheiro.
  */
 import type { Order, OrderItem, Product } from '../types';
 
@@ -32,7 +34,7 @@ export function topSellingProducts(
     if (i.status === 'CANCELED' || !byId.has(i.product_id)) continue;
     const st = orderStatus.get(i.order_id);
     if (!st || st === 'CANCELED') continue;
-    if (!i.is_paid && st !== 'CLOSED') continue;
+    if (!i.is_paid) continue;
     if (!Number.isFinite(i.quantity) || i.quantity <= 0) continue;
     // Data inválida ou no futuro (relógio de outro aparelho adiantado) não conta; a janela é [since, agora].
     const at = new Date(i.created_at).getTime();
@@ -51,7 +53,11 @@ export function topSellingProducts(
  */
 export function favoriteShortcutIndex(e: Pick<KeyboardEvent, 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'key' | 'code'> & { getModifierState?: (k: string) => boolean }): number | null {
   if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.getModifierState?.('AltGraph')) return null;
-  const digit = /^(?:Digit|Numpad)([1-6])$/.exec(e.code ?? '')?.[1] ?? (/^[1-6]$/.test(e.key) ? e.key : null);
+  // Fileira de cima: a tecla física basta (o Alt muda o caractere em alguns teclados). Teclado numérico: só
+  // com Num Lock ligado (key = o dígito); desligado, a mesma tecla vira End, setas, PageDown ou Clear.
+  const row = /^Digit([1-6])$/.exec(e.code ?? '')?.[1];
+  const pad = /^Numpad([1-6])$/.exec(e.code ?? '')?.[1];
+  const digit = row ?? (pad ? (e.key === pad ? pad : null) : /^[1-6]$/.test(e.key) ? e.key : null);
   return digit ? Number(digit) - 1 : null;
 }
 

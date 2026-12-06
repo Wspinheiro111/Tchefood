@@ -95,8 +95,13 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
   const results = useMemo(() => searchProducts(sellable, parsed.term), [sellable, parsed.term]);
   const orderItems = useTcheStore((s) => s.orderItems);
   const allOrders = useTcheStore((s) => s.orders);
-  const now = useNow();
-  const favorites = useMemo(() => topSellingProducts(orderItems, allOrders, sellable, now), [orderItems, allOrders, sellable, now]);
+  // O relógio só invalida o cálculo (a cada 5 min e ao voltar para a aba); a hora usada é a de agora, de modo que
+  // uma venda que chegou depois da última batida do relógio não vira "data futura".
+  const clock = useNow();
+  const favorites = useMemo(() => {
+    void clock;
+    return topSellingProducts(orderItems, allOrders, sellable, new Date());
+  }, [orderItems, allOrders, sellable, clock]);
 
   const tap = (p: Product, qty = 1) => {
     if (!p.available) return toast.error(`${p.name} em falta hoje.`);
@@ -231,13 +236,17 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
             </div>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {favorites.map((p, i) => (
-                <button key={p.id} onClick={() => tap(p)} className="flex min-h-touch items-center gap-2 border border-slate-300 bg-base px-2 text-left active:bg-slate-200">
-                  <span className={`grid h-8 w-8 shrink-0 place-items-center text-white ${tileColor(cats.findIndex((c) => c.id === p.category_id))}`}>
-                    <CategoryIcon name={cats.find((c) => c.id === p.category_id)?.icon_name ?? null} className="h-4 w-4" />
+                <button key={p.id} onClick={() => tap(p)} className="flex min-h-touch flex-col justify-center gap-1 border border-slate-300 bg-base p-2 text-left active:bg-slate-200">
+                  <span className="flex items-center gap-2">
+                    <span className={`grid h-8 w-8 shrink-0 place-items-center text-white ${tileColor(cats.findIndex((c) => c.id === p.category_id))}`}>
+                      <CategoryIcon name={cats.find((c) => c.id === p.category_id)?.icon_name ?? null} className="h-4 w-4" />
+                    </span>
+                    <span className="line-clamp-2 min-w-0 flex-1 text-sm font-bold leading-tight">{p.name}</span>
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-sm font-bold">{p.name}</span>
-                  {cart.needsOptions(p) && <span className="shrink-0 bg-ouro px-1 text-[10px] font-bold uppercase text-slate-950">Opções</span>}
-                  <kbd className="hidden border border-slate-300 bg-surface px-1 font-mono text-[10px] text-slate-500 lg:block">Alt+{i + 1}</kbd>
+                  <span className={`items-center justify-between gap-1 ${cart.needsOptions(p) ? 'flex' : 'hidden lg:flex'}`}>
+                    {cart.needsOptions(p) ? <span className="bg-ouro px-1 text-[10px] font-bold uppercase text-slate-950">Opções</span> : <span />}
+                    <kbd className="hidden border border-slate-300 bg-surface px-1 font-mono text-[10px] text-slate-500 lg:block">Alt+{i + 1}</kbd>
+                  </span>
                 </button>
               ))}
             </div>

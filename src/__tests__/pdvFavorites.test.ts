@@ -32,7 +32,7 @@ describe('mais vendidos do PDV', () => {
     expect(top(items)).toEqual(['c']);
   });
 
-  it('só conta venda efetiva: conta cancelada, conta que sumiu e conta aberta sem pagamento ficam de fora', () => {
+  it('só conta venda paga: conta cancelada, conta que sumiu e item sem pagamento ficam de fora', () => {
     const items = [
       item('a', 9, ago(1000), { order_id: 'canceled' }),
       item('a', 9, ago(1000), { order_id: 'sumiu' }),
@@ -43,8 +43,8 @@ describe('mais vendidos do PDV', () => {
     expect(top(items)).toEqual(['c']);
   });
 
-  it('item pago de conta aberta conta; item sem pagamento de conta encerrada também', () => {
-    expect(top([item('a', 3, ago(1000), { order_id: 'open', is_paid: true }), item('b', 2, ago(1000), { is_paid: false })])).toEqual(['a', 'b']);
+  it('item pago de conta aberta conta; item sem pagamento de conta encerrada (desconto de 100% ou baixa) não conta', () => {
+    expect(top([item('a', 3, ago(1000), { order_id: 'open', is_paid: true }), item('b', 2, ago(1000), { is_paid: false })])).toEqual(['a']);
   });
 
   it('janela de 14 dias: o limite exato entra, um milissegundo antes sai', () => {
@@ -87,6 +87,16 @@ describe('atalho Alt+1 a Alt+6', () => {
     }
     expect(favoriteShortcutIndex(ev({ key: '¡', code: 'Digit1' }))).toBe(0);
     expect(favoriteShortcutIndex(ev({ key: '3', code: '' }))).toBe(2);
+  });
+
+  it('teclado numérico: só com Num Lock ligado; desligado a tecla é End, seta, PageDown ou Clear', () => {
+    expect(favoriteShortcutIndex(ev({ key: '1', code: 'Numpad1' }))).toBe(0);
+    expect(favoriteShortcutIndex(ev({ key: '6', code: 'Numpad6' }))).toBe(5);
+    const nav: [string, string][] = [['End', 'Numpad1'], ['ArrowDown', 'Numpad2'], ['PageDown', 'Numpad3'], ['ArrowLeft', 'Numpad4'], ['Clear', 'Numpad5'], ['ArrowRight', 'Numpad6']];
+    for (const [k, c] of nav) expect(favoriteShortcutIndex(ev({ key: k, code: c }))).toBeNull();
+    // o dígito de outra tecla do numérico não vale para esta
+    expect(favoriteShortcutIndex(ev({ key: '2', code: 'Numpad1' }))).toBeNull();
+    expect(favoriteShortcutIndex(ev({ key: 'Unidentified', code: 'Numpad1' }))).toBeNull();
   });
 
   it('recusa sem Alt, com outro modificador, AltGr ou outra tecla', () => {
