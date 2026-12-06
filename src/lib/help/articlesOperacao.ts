@@ -117,7 +117,7 @@ export const ARTICLES_OPERACAO: HelpArticle[] = [
     blocks: [
       { t: 'p', text: 'No PDV / Caixa você monta o pedido, escolhe "Para levar", "Comer aqui" ou "Entrega" e toca em "Cobrar e gerar senha". Não cobra os 10% do garçom. O pedido só vai para a cozinha depois que o pagamento for aprovado, e a senha aparece no Painel TV.' },
       { t: 'img', src: 'pdv.jpg', alt: 'Tela PDV com produtos e as opções Para levar, Comer aqui e Entrega', caption: 'PDV / Caixa.' },
-      { t: 'p', text: 'Acima do cardápio ficam os "Mais vendidos" dos últimos 14 dias neste aparelho. Toque num deles, ou use Alt+1 até Alt+6, para lançar na hora. As categorias ficam na coluna à esquerda dos produtos.' },
+      { t: 'p', text: 'Acima do cardápio ficam os "Mais vendidos" dos últimos 14 dias (só vendas pagas, de todos os aparelhos da loja). Toque num deles, ou use Alt+1 até Alt+6, para lançar; se o produto tiver opções, abre a ficha de opções. As categorias ficam na coluna à esquerda dos produtos.' },
       { t: 'p', text: 'Para Entrega, informe telefone com DDD, nome, endereço, bairro (cadastrado em Entrega própria), referência e, se for dinheiro na entrega, "Troco para".' },
       { t: 'img', src: 'pdv-entrega.jpg', alt: 'PDV com a opção Entrega selecionada', caption: 'Pedido com entrega.' },
       { t: 'p', text: 'A Ficha Rápida serve para venda de balcão de fichas (por exemplo, chopp ou lanche rápido): cada unidade sai numa ficha separada, impressa só com o pagamento aprovado. Em "Validar retirada" você lê o QR ou digita o código da ficha e entrega o produto.' },

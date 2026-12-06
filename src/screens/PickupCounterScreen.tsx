@@ -16,7 +16,8 @@ import { Badge, Btn, toast } from '../components/ui';
 import { CategoryIcon } from './OrderScreen';
 import { useSalePrice } from '../lib/useSalePrice';
 import { parsePdvQuery, PDV_SHORTCUTS, searchProducts } from '../lib/pdvSearch';
-import { tileColor, topSellingProducts } from '../lib/pdvFavorites';
+import { favoriteShortcutIndex, tileColor, topSellingProducts } from '../lib/pdvFavorites';
+import { useNow } from '../lib/useNow';
 import { declineMessage } from '../lib/payments/pointTexts';
 
 /** Barra com os atalhos de teclado (só em tela larga, onde há teclado). */
@@ -93,7 +94,9 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
   const parsed = parsePdvQuery(query);
   const results = useMemo(() => searchProducts(sellable, parsed.term), [sellable, parsed.term]);
   const orderItems = useTcheStore((s) => s.orderItems);
-  const favorites = useMemo(() => topSellingProducts(orderItems, sellable), [orderItems, sellable]);
+  const allOrders = useTcheStore((s) => s.orders);
+  const now = useNow();
+  const favorites = useMemo(() => topSellingProducts(orderItems, allOrders, sellable, now), [orderItems, allOrders, sellable, now]);
 
   const tap = (p: Product, qty = 1) => {
     if (!p.available) return toast.error(`${p.name} em falta hoje.`);
@@ -147,10 +150,11 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
     if (selected) return;
     const onKey = (e: KeyboardEvent) => {
       const k = keys.current;
-      if (e.altKey && /^[1-6]$/.test(e.key)) {
-        const fav = k.favorites[Number(e.key) - 1];
-        if (!fav) return;
-        k.tap(fav);
+      const favIdx = favoriteShortcutIndex(e);
+      if (favIdx !== null) {
+        // Tecla segurada repete o keydown: só o primeiro toque lança (senão 1 hambúrguer vira 5).
+        const fav = k.favorites[favIdx];
+        if (fav && !e.repeat) k.tap(fav);
       } else if (e.key === 'F1') searchRef.current?.focus();
       else if (e.key === 'F2') k.goPay();
       else if (e.key === 'F6') nameRef.current?.focus();
@@ -223,15 +227,16 @@ function OrderBuilder({ onCheckout }: { onCheckout: (orderId: string) => void })
           <section aria-label="Mais vendidos" className="mb-3">
             <div className="mb-1 flex items-baseline justify-between text-xs font-bold uppercase tracking-wide text-slate-500">
               <h2>Mais vendidos</h2>
-              <span className="hidden font-normal normal-case lg:inline">Alt+1 a Alt+{favorites.length} lançam direto</span>
+              <span className="hidden font-normal normal-case lg:inline">Alt+1 a Alt+{favorites.length} lançam; produto com opções abre a ficha</span>
             </div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {favorites.map((p, i) => (
                 <button key={p.id} onClick={() => tap(p)} className="flex min-h-touch items-center gap-2 border border-slate-300 bg-base px-2 text-left active:bg-slate-200">
                   <span className={`grid h-8 w-8 shrink-0 place-items-center text-white ${tileColor(cats.findIndex((c) => c.id === p.category_id))}`}>
                     <CategoryIcon name={cats.find((c) => c.id === p.category_id)?.icon_name ?? null} className="h-4 w-4" />
                   </span>
                   <span className="min-w-0 flex-1 truncate text-sm font-bold">{p.name}</span>
+                  {cart.needsOptions(p) && <span className="shrink-0 bg-ouro px-1 text-[10px] font-bold uppercase text-slate-950">Opções</span>}
                   <kbd className="hidden border border-slate-300 bg-surface px-1 font-mono text-[10px] text-slate-500 lg:block">Alt+{i + 1}</kbd>
                 </button>
               ))}
