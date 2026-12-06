@@ -6,6 +6,7 @@ import { useTcheStore } from '../store/useTcheStore';
 import { PickupCounterScreen } from '../screens/PickupCounterScreen';
 import { formatBRL } from '../lib/money';
 import { favoriteShortcutIndex } from '../lib/pdvFavorites';
+import { MEAT_DONENESS_OPTIONS } from '../data/seed';
 import type { Product } from '../types';
 
 const st = () => useTcheStore.getState();
@@ -296,5 +297,87 @@ describe('relógio da faixa de mais vendidos', () => {
 describe('favoriteShortcutIndex (sanidade da tela)', () => {
   it('é a mesma função que a tela usa para Alt+1', () => {
     expect(favoriteShortcutIndex({ altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, key: '1', code: 'Digit1' })).toBe(0);
+  });
+});
+
+describe('mais vendidos no PDV: personalizações obrigatórias (atalho e clique)', () => {
+  /** Liga a um produto simples um grupo de adicionais OBRIGATÓRIO (só o required obriga: min_selection 0), com um adicional pago e um grátis. */
+  function requireGroup(p: Product) {
+    act(() =>
+      useTcheStore.setState({
+        modifierGroups: [...st().modifierGroups, { id: 'g-req', tenant_id: p.tenant_id, name: 'Molho', min_selection: 0, max_selection: 1, required: true }],
+        modifierOptions: [
+          ...st().modifierOptions,
+          { id: 'o-ched', group_id: 'g-req', name: 'Cheddar', additional_price: 4, volume_ml: null, component_product_id: null },
+          { id: 'o-bbq', group_id: 'g-req', name: 'Barbecue', additional_price: 0, volume_ml: null, component_product_id: null },
+        ],
+        productModifierGroups: [...st().productModifierGroups, { product_id: p.id, group_id: 'g-req', sort_order: 0 }],
+      } as never),
+    );
+  }
+  const favButton = () => screen.getByRole('region', { name: 'Mais vendidos' }).querySelector('button')!;
+  const confirmButton = () => screen.getByText(/^(Adicionar ao pedido|Falta:)/).closest('button')!;
+  const open = {
+    atalho: () => alt(1),
+    clique: () => void fireEvent.click(favButton()),
+  } as const;
+
+  it.each(['atalho', 'clique'] as const)('adicional obrigatório pelo %s: abre a ficha, não confirma sem escolher e lança 1 unidade com o valor certo depois de escolher', (via) => {
+    const [a] = simple(1) as [Product];
+    requireGroup(a);
+    expect(links().some((l) => l.product_id === a.id)).toBe(true);
+    expect(st().modifierGroups.find((g) => g.id === 'g-req')!.required).toBe(true);
+    sell([[a, 9]]);
+    render(<PickupCounterScreen />);
+    open[via]();
+    expect(sheetOpen()).toBe(true);
+    expect(cartLines()).toHaveLength(0);
+    // sem escolher: o botão está travado e clicar não lança nada
+    expect(confirmButton().textContent).toBe('Falta: Molho');
+    expect((confirmButton() as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(confirmButton());
+    expect(cartLines()).toHaveLength(0);
+    expect(sheetOpen()).toBe(true);
+    // escolhe o adicional válido e confirma
+    fireEvent.click(screen.getByText('Cheddar'));
+    expect(confirmButton().textContent).toContain(formatBRL(cents(a.price + 4)));
+    fireEvent.click(confirmButton());
+    const lines = cartLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.qty).toBe(1);
+    expect(lines[0]!.text).toContain(a.name);
+    expect(lines[0]!.text).toContain('Cheddar');
+    expect(subtotalOf(a.name)).toBe(formatBRL(cents(a.price + 4)));
+    expect(totalText()).toBe(formatBRL(cents(a.price + 4)));
+    expect(sheetOpen()).toBe(false);
+  });
+
+  it.each([
+    ['meio a meio', { allows_half_and_half: true }],
+    ['ponto da carne', { requires_meat_doneness: true }],
+  ] as [string, Partial<Product>][])('produto %s pelo clique no favorito: abre a ficha e o carrinho continua vazio', (_n, patch) => {
+    const [a] = simple(1) as [Product];
+    patchProduct(a.id, patch);
+    sell([[{ ...a, ...patch }, 9]]);
+    render(<PickupCounterScreen />);
+    open.clique();
+    expect(sheetOpen()).toBe(true);
+    expect(cartLines()).toHaveLength(0);
+  });
+
+  it.each(['atalho', 'clique'] as const)('ponto da carne pelo %s: a ficha exige o ponto e só lança depois de escolhido', (via) => {
+    const [a] = simple(1) as [Product];
+    patchProduct(a.id, { requires_meat_doneness: true });
+    sell([[{ ...a, requires_meat_doneness: true }, 9]]);
+    render(<PickupCounterScreen />);
+    open[via]();
+    expect(confirmButton().textContent).toBe('Falta: Ponto da carne');
+    fireEvent.click(confirmButton());
+    expect(cartLines()).toHaveLength(0);
+    fireEvent.click(screen.getByText(String(MEAT_DONENESS_OPTIONS[0])));
+    fireEvent.click(confirmButton());
+    expect(cartLines()).toHaveLength(1);
+    expect(cartLines()[0]!.qty).toBe(1);
+    expect(subtotalOf(a.name)).toBe(formatBRL(a.price));
   });
 });
