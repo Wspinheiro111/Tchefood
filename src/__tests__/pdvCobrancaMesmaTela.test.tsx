@@ -62,14 +62,90 @@ describe('cobrança na mesma tela', () => {
     expect(conta.getByRole('button', { name: /Para levar/ }).className).toContain('bg-brasa');
   });
 
-  it('F2 em cobrança cobra a senha atual e não cria outro pedido', async () => {
+  it('F7 escolhe dinheiro, F2 cobra exatamente uma vez a senha certa: pago, saldo zero, pedido encerrado', async () => {
     const [a] = simple(1) as [Product];
     render(<PickupCounterScreen />);
     lancarECobrar(a);
-    const antes = pickupOrders().length;
-    key({ key: 'F7' }); // dinheiro
+    const ordem = pickupOrders()[0]!;
+    const total = ordem.remaining_balance;
+    expect(total).toBeGreaterThan(0);
+    key({ key: 'F7' });
+    fireEvent.change(screen.getByPlaceholderText('Valor recebido (para troco)'), { target: { value: String(Math.ceil(total)) } });
     await act(async () => { key({ key: 'F2' }); });
-    expect(pickupOrders()).toHaveLength(antes);
+    const depois = st().orders.find((o) => o.id === ordem.id)!;
+    expect(depois.status).toBe('CLOSED');
+    expect(depois.remaining_balance).toBe(0);
+    const pagos = st().payments.filter((x) => x.order_id === ordem.id);
+    expect(pagos).toHaveLength(1);
+    expect(pagos[0]!.amount).toBe(total);
+    expect(pagos[0]!.method).toBe('CASH');
+    expect(pickupOrders()).toHaveLength(1);
+  });
+
+  it('cobrando uma senha da fila com o carrinho cheio: F2 cobra a da fila, não cria outro pedido e o carrinho continua', async () => {
+    const [a, b] = simple(2) as [Product, Product];
+    const fila = st().createPickupOrder({ lines: [line(b)], fulfillment: 'TAKEOUT', customerName: 'Beto' });
+    if (!fila.ok) throw new Error(fila.error);
+    render(<PickupCounterScreen />);
+    const busca = screen.getByRole('combobox', { name: 'Buscar produto' });
+    fireEvent.change(busca, { target: { value: a.code } });
+    fireEvent.keyDown(busca, { key: 'Enter' });
+    expect(within(screen.getByRole('complementary', { name: 'Conta' })).getByText('1 item')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button').find((x) => x.textContent?.includes('Beto'))!);
+    expect(screen.getByRole('complementary', { name: 'Cobrança' })).toBeTruthy();
+    const total = fila.data.remaining_balance;
+    key({ key: 'F7' });
+    fireEvent.change(screen.getByPlaceholderText('Valor recebido (para troco)'), { target: { value: String(Math.ceil(total)) } });
+    await act(async () => { key({ key: 'F2' }); });
+    expect(st().orders.find((o) => o.id === fila.data.id)!.status).toBe('CLOSED');
+    expect(pickupOrders()).toHaveLength(1);
+    expect(st().payments.filter((x) => x.order_id === fila.data.id)).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Novo pedido' }));
+    expect(within(screen.getByRole('complementary', { name: 'Conta' })).getByText('1 item')).toBeTruthy();
+  });
+
+  it('cardápio parado em cobrança: inert, aria-hidden e busca desligada; ao sair tudo volta', () => {
+    const [a] = simple(1) as [Product];
+    render(<PickupCounterScreen />);
+    const menu = () => screen.getByLabelText('Buscar produto', { selector: 'input' }).closest('[aria-hidden], .min-w-0') as HTMLElement;
+    lancarECobrar(a);
+    const bloco = menu().closest('div.min-w-0') as HTMLElement;
+    expect(bloco.hasAttribute('inert')).toBe(true);
+    expect(bloco.getAttribute('aria-hidden')).toBe('true');
+    expect((screen.getByLabelText('Buscar produto') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click(within(screen.getByRole('complementary', { name: 'Cobrança' })).getByRole('button', { name: /Voltar \(fica pendente\)/ }));
+    const livre = screen.getByLabelText('Buscar produto').closest('div.min-w-0') as HTMLElement;
+    expect(livre.hasAttribute('inert')).toBe(false);
+    expect(livre.hasAttribute('aria-hidden')).toBe(false);
+    expect((screen.getByLabelText('Buscar produto') as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it('cobrança sobe para o topo em tela estreita (order-first) e fica ao lado só em tela larga', () => {
+    const [a] = simple(1) as [Product];
+    render(<PickupCounterScreen />);
+    lancarECobrar(a);
+    const cls = screen.getByRole('complementary', { name: 'Cobrança' }).className;
+    expect(cls).toContain('order-first');
+    expect(cls).toContain('lg:order-none');
+  });
+
+  it('próximo atendimento começa do zero: entrega preenchida, trocada para retirada e paga não volta com os dados', () => {
+    const [a] = simple(1) as [Product];
+    render(<PickupCounterScreen />);
+    const conta = () => within(screen.getByRole('complementary', { name: 'Conta' }));
+    fireEvent.click(conta().getByRole('button', { name: /Entrega/ }));
+    fireEvent.change(conta().getByLabelText('Telefone do cliente'), { target: { value: '55999990000' } });
+    fireEvent.change(conta().getByLabelText('Endereço'), { target: { value: 'Rua A, 10' } });
+    fireEvent.change(conta().getByLabelText('Referência'), { target: { value: 'Perto da praça' } });
+    fireEvent.click(conta().getByRole('button', { name: /Comer aqui/ }));
+    lancarECobrar(a);
+    fireEvent.click(within(screen.getByRole('complementary', { name: 'Cobrança' })).getByRole('button', { name: /Voltar \(fica pendente\)/ }));
+    // voltou: modo e nome zerados, e os dados de entrega do cliente anterior não reaparecem
+    expect(conta().getByRole('button', { name: /Para levar/ }).className).toContain('bg-brasa');
+    fireEvent.click(conta().getByRole('button', { name: /Entrega/ }));
+    expect((conta().getByLabelText('Telefone do cliente') as HTMLInputElement).value).toBe('');
+    expect((conta().getByLabelText('Endereço') as HTMLInputElement).value).toBe('');
+    expect((conta().getByLabelText('Referência') as HTMLInputElement).value).toBe('');
   });
 
   it('senha aguardando na fila não troca a cobrança em andamento', () => {

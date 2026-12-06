@@ -61,6 +61,8 @@ export function PickupCounterScreen() {
   return <OrderBuilder onCheckout={setCheckoutId} checkoutId={checkoutId} onCheckoutDone={() => setCheckoutId(null)} />;
 }
 
+const EMPTY_ADDR = { phone: '', address: '', reference: '', zoneId: '', payOnDelivery: false, changeFor: '' };
+
 /**
  * Lançar e cobrar na mesma tela: com uma senha em cobrança, a conta (direita) vira a tela de pagamento e o cardápio fica
  * parado à esquerda. A regra de cobrança é a de sempre (PickupCheckout); o que muda é só onde ela aparece.
@@ -75,7 +77,7 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
   const [selectedQty, setSelectedQty] = useState(1);
   const [fulfillment, setFulfillment] = useState<FulfillmentType>('TAKEOUT');
   const [name, setName] = useState('');
-  const [addr, setAddr] = useState({ phone: '', address: '', reference: '', zoneId: '', payOnDelivery: false, changeFor: '' });
+  const [addr, setAddr] = useState(EMPTY_ADDR);
   const zones = useTcheStore((s) => s.deliveryZones);
   const pastDeliveries = useTcheStore((s) => s.ownDeliveries);
   const activeZones = zones.filter((z) => z.active);
@@ -141,8 +143,13 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
     });
     if (!r.ok) return toast.error(r.error);
     cart.clear();
+    // Pedido criado: o próximo atendimento começa do zero (antes a tela de cobrança desmontava o lançamento e zerava tudo).
+    // A categoria aberta no cardápio é a única coisa que fica.
     setName('');
-    if (isDelivery) setAddr({ phone: '', address: '', reference: '', zoneId: '', payOnDelivery: false, changeFor: '' });
+    setAddr(EMPTY_ADDR);
+    setQuery('');
+    setHit(0);
+    if (!(isDelivery && addr.payOnDelivery)) setFulfillment('TAKEOUT');
     if (isDelivery && addr.payOnDelivery) {
       // Paga na entrega: vai direto para a cozinha; o dinheiro chega no acerto do entregador.
       printPickupKitchen(r.data.id);
@@ -185,6 +192,11 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
   }, [selected, locked]);
   // Cardápio parado durante a cobrança: nada de lançar, buscar ou trocar de senha por trás do pagamento.
   const menuRef = useRef<HTMLDivElement>(null);
+  // Tela estreita: a cobrança sobe para o topo (order-first) e a tela rola até ela, sem exigir rolagem manual.
+  const chargeRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (locked) chargeRef.current?.scrollIntoView?.({ block: 'start' });
+  }, [locked, checkoutId]);
   useEffect(() => {
     const el = menuRef.current;
     if (!el) return;
@@ -300,7 +312,7 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
       </div>
 
       {locked ? (
-        <aside aria-label="Cobrança" className="h-fit border border-slate-300 bg-surface lg:sticky lg:top-[calc(var(--equipe-topo,56px)+16px)]">
+        <aside ref={chargeRef} aria-label="Cobrança" className="order-first h-fit border border-slate-300 bg-surface lg:order-none lg:sticky lg:top-[calc(var(--equipe-topo,56px)+16px)]">
           <PickupCheckout key={checkoutId!} orderId={checkoutId!} onDone={onCheckoutDone} embedded />
         </aside>
       ) : (
