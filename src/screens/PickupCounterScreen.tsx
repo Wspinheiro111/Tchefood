@@ -186,11 +186,8 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
     return () => window.removeEventListener('keydown', onKey);
   }, [selected, locked]);
 
-  // A busca fica travada com a ficha aberta; ao fechar, o cursor volta para ela (depois de destravar).
-  useEffect(() => {
-    if (!selected && !locked) searchRef.current?.focus();
-  }, [selected, locked]);
-  // Cardápio parado durante a cobrança: nada de lançar, buscar ou trocar de senha por trás do pagamento.
+  // Cardápio parado durante a cobrança (inert): nada de lançar, buscar ou trocar de senha por trás do pagamento.
+  // Ao sair da cobrança, ou ao fechar a ficha de opções, o cursor volta para a busca, já sem o inert.
   const menuRef = useRef<HTMLDivElement>(null);
   // Tela estreita: a cobrança sobe para o topo (order-first) e a tela rola até ela, sem exigir rolagem manual.
   const chargeRef = useRef<HTMLElement>(null);
@@ -200,9 +197,14 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
   useEffect(() => {
     const el = menuRef.current;
     if (!el) return;
-    if (locked) el.setAttribute('inert', '');
-    else el.removeAttribute('inert');
-  }, [locked]);
+    if (locked) {
+      el.setAttribute('inert', '');
+    } else {
+      // Primeiro tira o inert, depois foca: o navegador não deixa focar dentro de uma área inerte.
+      el.removeAttribute('inert');
+      if (!selected) searchRef.current?.focus();
+    }
+  }, [locked, selected]);
 
   return (
     <div className="mx-auto grid max-w-6xl gap-3 px-3 pb-10 pt-3 lg:grid-cols-[minmax(0,1fr)_360px]">

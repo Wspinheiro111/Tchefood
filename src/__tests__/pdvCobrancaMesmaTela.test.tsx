@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** Cobrança na mesma tela do PDV: a conta vira o pagamento e o cardápio fica parado; a regra de cobrança não muda. */
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTcheStore } from '../store/useTcheStore';
 import { PickupCounterScreen } from '../screens/PickupCounterScreen';
 import type { Product } from '../types';
@@ -18,7 +18,10 @@ beforeEach(() => {
   expect(st().login('1111').ok).toBe(true);
   act(() => useTcheStore.setState({ cloud: null } as never));
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 /** Lança um produto pela busca e aperta Cobrar. */
 function lancarECobrar(p: Product) {
@@ -170,5 +173,70 @@ describe('cobrança na mesma tela', () => {
     expect(screen.getByRole('complementary', { name: 'Conta' })).toBeTruthy();
     expect((screen.getByLabelText('Buscar produto') as HTMLInputElement).disabled).toBe(false);
     expect(pickupOrders()[0]!.status).toBe('PAYING');
+  });
+});
+
+/** O jsdom não aplica `inert`; este espião faz o que o navegador faz: foco dentro de área inerte não pega. */
+function emularInertNoFoco() {
+  const original = HTMLElement.prototype.focus;
+  const chamadas: { el: Element; inertNaHora: boolean }[] = [];
+  vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, ...args: Parameters<HTMLElement['focus']>) {
+    const inertNaHora = this.closest('[inert]') !== null;
+    chamadas.push({ el: this, inertNaHora });
+    if (inertNaHora) return;
+    original.apply(this, args);
+  });
+  return chamadas;
+}
+
+describe('foco da busca ao sair da cobrança', () => {
+  const busca = () => screen.getByLabelText('Buscar produto') as HTMLInputElement;
+  const sair = {
+    'Voltar (fica pendente)': () => fireEvent.click(within(screen.getByRole('complementary', { name: 'Cobrança' })).getByRole('button', { name: /Voltar \(fica pendente\)/ })),
+    'Esc': () => key({ key: 'Escape' }),
+  } as const;
+  for (const [nome, fn] of Object.entries(sair)) {
+    it(`depois de ${nome} a busca recebe o foco (leitor de código de barras segue valendo)`, () => {
+      const chamadas = emularInertNoFoco();
+      const [a] = simple(1) as [Product];
+      render(<PickupCounterScreen />);
+      lancarECobrar(a);
+      chamadas.length = 0;
+      (document.activeElement as HTMLElement | null)?.blur();
+      fn();
+      expect(chamadas.some((c) => c.el === busca() && c.inertNaHora)).toBe(false);
+      // e o foco foi pedido de fato, com a área já destravada
+      expect(chamadas.some((c) => c.el === busca() && !c.inertNaHora)).toBe(true);
+      expect(document.activeElement).toBe(busca());
+    });
+  }
+
+  it('depois de pagar e apertar "Novo pedido" a busca recebe o foco', async () => {
+    const chamadas = emularInertNoFoco();
+    const [a] = simple(1) as [Product];
+    render(<PickupCounterScreen />);
+    lancarECobrar(a);
+    const total = pickupOrders()[0]!.remaining_balance;
+    key({ key: 'F7' });
+    fireEvent.change(screen.getByPlaceholderText('Valor recebido (para troco)'), { target: { value: String(Math.ceil(total)) } });
+    await act(async () => { key({ key: 'F2' }); });
+    chamadas.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'Novo pedido' }));
+    expect(chamadas.some((c) => c.el === busca() && c.inertNaHora)).toBe(false);
+      // e o foco foi pedido de fato, com a área já destravada
+      expect(chamadas.some((c) => c.el === busca() && !c.inertNaHora)).toBe(true);
+    expect(document.activeElement).toBe(busca());
+    // e o código lido logo em seguida cai na busca
+    fireEvent.change(busca(), { target: { value: a.code } });
+    expect(busca().value).toBe(a.code);
+  });
+
+  it('durante a cobrança o foco não volta para a busca', () => {
+    const [a] = simple(1) as [Product];
+    render(<PickupCounterScreen />);
+    const chamadas = emularInertNoFoco();
+    lancarECobrar(a);
+    key({ key: 'F1' });
+    expect(chamadas.some((c) => c.el === busca())).toBe(false);
   });
 });
