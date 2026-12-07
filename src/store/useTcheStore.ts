@@ -491,6 +491,13 @@ interface DeviceSlice {
    */
   loginFailures?: number;
   loginLockMs?: number;
+  /**
+   * Só na memória (fora do `partialize`): uma tentativa errada de login ainda está sendo gravada no aparelho
+   * (`loginSaving`) ou a gravação falhou (`loginSaveFailed`). Enquanto isso o login não aceita nova tentativa:
+   * a transição de segurança só vale depois de gravada (GPT, rodada 2 do PR #88, P1-04).
+   */
+  loginSaving?: boolean;
+  loginSaveFailed?: boolean;
   soundEnabled: boolean;
   hydrated: boolean;
   /** Sequencial de numeração da NFC-e (série 1) deste aparelho emissor. */
@@ -949,6 +956,20 @@ function initialData(): DataSlice {
  */
 let loginLockClock: { failures: number; startedAt: number } | null = null;
 
+/**
+ * Grava no aparelho a tentativa errada de login (contador e bloqueio) e só depois libera a tela para a próxima.
+ * Enquanto grava, `loginSaving` recusa novas tentativas; se a gravação falhar (armazenamento cheio, recusado,
+ * só na memória), `loginSaveFailed` fecha o login até uma gravação dar certo. Limite que sobra: encerrar o app
+ * à força no instante entre a tentativa e o fim da gravação perde essa única tentativa; a seguinte só entra
+ * depois de a gravação terminar, então perder uma por vez exige acertar essa janela de milissegundos a cada vez.
+ */
+function confirmLoginAttemptSaved(): void {
+  useTcheStore.setState({ loginSaving: true } as Partial<TcheState>);
+  void awaitPersisted().then((ok) => {
+    useTcheStore.setState({ loginSaving: false, loginSaveFailed: !ok } as Partial<TcheState>);
+  });
+}
+
 function initialDevice(): DeviceSlice {
   return {
     currentUserId: null,
@@ -969,6 +990,8 @@ function initialDevice(): DeviceSlice {
     managerPinLockedUntil: null,
     loginFailures: 0,
     loginLockMs: 0,
+    loginSaving: false,
+    loginSaveFailed: false,
     soundEnabled: true,
     hydrated: false,
     nfceSeq: 1000,
@@ -2170,6 +2193,13 @@ export const useTcheStore = create<TcheState>()(
         ...initialDevice(),
 
         login: (pin) => {
+          // A tentativa anterior ainda está sendo gravada, ou a gravação falhou: nenhuma tentativa nova entra
+          // (a falha fecha o login em vez de deixar o bloqueio só na memória).
+          if (get().loginSaving) return fail('Gravando a tentativa anterior. Aguarde um instante.');
+          if (get().loginSaveFailed) {
+            confirmLoginAttemptSaved();
+            return fail('Não foi possível gravar a segurança do login neste aparelho. Libere espaço, feche e abra o app e tente de novo.');
+          }
           const mono = monotonicNow();
           const lockMs = get().loginLockMs ?? 0;
           const failuresNow = get().loginFailures ?? 0;
@@ -2183,6 +2213,7 @@ export const useTcheStore = create<TcheState>()(
             const ms = loginLockMs(failures);
             loginLockClock = ms > 0 ? { failures, startedAt: mono } : null;
             set({ loginFailures: failures, loginLockMs: ms });
+            confirmLoginAttemptSaved();
             return fail(ms > 0 ? `PIN não reconhecido. Aguarde ${Math.ceil(ms / 1000)}s para tentar de novo.` : 'PIN não reconhecido.');
           }
           loginLockClock = null;
@@ -7222,7 +7253,7 @@ export const useTcheStore = create<TcheState>()(
       storage: createJSONStorage(() => idbPersistStorage),
       partialize: (s) => {
         // Persistimos dados + estado do aparelho; funções e flag de hidratação ficam de fora.
-        const { hydrated: _h, ...rest } = s;
+        const { hydrated: _h, loginSaving: _ls, loginSaveFailed: _lf, ...rest } = s;
         const data: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(rest)) if (typeof v !== 'function') data[k] = v;
         return data as Partial<TcheState>;

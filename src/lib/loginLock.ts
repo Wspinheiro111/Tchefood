@@ -14,6 +14,11 @@
  *    então RECOMEÇA INTEIRA (no máximo 15 min), contada a partir da primeira tentativa depois de
  *    abrir. Reiniciar nunca libera, só reinicia a espera; e a espera nunca passa de 15 min,
  *    mesmo que a hora do aparelho seja corrigida para trás.
+ *  - Gravação (GPT, rodada 2 do PR #88): cada tentativa errada é gravada no aparelho e conferida por
+ *    leitura de volta (awaitPersisted) antes de a tela aceitar outra. Enquanto grava, nenhuma tentativa
+ *    entra, nem a do PIN certo; se a gravação falha, o login fecha até uma gravação dar certo.
+ *    Limite que sobra: encerrar o app à força no instante entre a tentativa e o fim da gravação perde
+ *    essa tentativa em voo (uma só, porque a seguinte só entra depois da gravação).
  *  - Funciona sem internet. Não depende de relógio do servidor.
  * Limite desta proteção: ela é local. Quem apaga os dados do app (ou limpa o IndexedDB) zera o
  * contador, e duas abas do navegador na mesma loja contam separado. Ela segura tentativa de

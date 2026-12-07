@@ -11,6 +11,8 @@ export function LoginScreen({ onHelp }: { onHelp?: () => void } = {}) {
   const login = useTcheStore((s) => s.login);
   const tenant = useTcheStore((s) => s.tenant);
   const online = useOnline();
+  // Tentativa errada ainda sendo gravada no aparelho: o teclado espera (P1-04 do PR #88).
+  const saving = useTcheStore((s) => Boolean(s.loginSaving));
   // PINs de demonstração só na loja de demonstração (auditoria 360°, P3-FOOD-008).
   const isDemo = tenant.id === SEED_TENANT.id;
   const [pin, setPin] = useState('');
@@ -38,7 +40,7 @@ export function LoginScreen({ onHelp }: { onHelp?: () => void } = {}) {
         </span>
       </div>
       <p className="mb-4 text-lg font-semibold">Digite seu PIN</p>
-      <PinPad value={pin} onChange={(v) => { setPin(v); setError(null); }} onComplete={attempt} error={Boolean(error)} />
+      <PinPad value={pin} onChange={(v) => { setPin(v); setError(null); }} onComplete={attempt} error={Boolean(error)} disabled={saving} />
       <p className="mt-4 h-6 text-center text-sm font-semibold text-rose-600">{error}</p>
       {onHelp && (
         <button onClick={onHelp} className="mt-4 inline-flex min-h-touch items-center gap-2 rounded-xl px-4 text-sm font-bold text-brasa">
