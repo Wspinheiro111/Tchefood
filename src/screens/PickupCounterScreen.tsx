@@ -19,6 +19,7 @@ import { parsePdvQuery, PDV_SHORTCUTS, searchProducts } from '../lib/pdvSearch';
 import { favoriteShortcutIndex, tileColor, topSellingProducts } from '../lib/pdvFavorites';
 import { useNow } from '../lib/useNow';
 import { declineMessage } from '../lib/payments/pointTexts';
+import { waitingByMode, waitingPickupOrders } from '../lib/pdvEspera';
 
 /** Barra com os atalhos de teclado (só em tela larga, onde há teclado). */
 function ShortcutBar({ items }: { items: ReadonlyArray<readonly [string, string]> }) {
@@ -101,6 +102,14 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
   const results = useMemo(() => searchProducts(sellable, parsed.term), [sellable, parsed.term]);
   const orderItems = useTcheStore((s) => s.orderItems);
   const allOrders = useTcheStore((s) => s.orders);
+  const allTables = useTcheStore((s) => s.tables);
+  const espera = useMemo(() => waitingPickupOrders(allTables, allOrders, pastDeliveries), [allTables, allOrders, pastDeliveries]);
+  const esperaPorModo = useMemo(() => waitingByMode(espera), [espera]);
+  const irParaEspera = () => {
+    const lista = document.getElementById('pdv-espera');
+    lista?.scrollIntoView?.({ block: 'center' });
+    lista?.querySelector<HTMLButtonElement>('button')?.focus();
+  };
   // O relógio só invalida o cálculo (a cada 5 min e ao voltar para a aba); a hora usada é a de agora, de modo que
   // uma venda que chegou depois da última batida do relógio não vira "data futura".
   const clock = useNow();
@@ -321,13 +330,25 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
       <aside aria-label="Conta" className="h-fit border border-slate-300 bg-surface lg:sticky lg:top-[calc(var(--equipe-topo,56px)+16px)]">
         <header className="flex items-center justify-between border-b border-slate-300 border-t-4 border-t-brasa bg-base px-3 py-2">
           <h2 className="text-sm font-black uppercase tracking-wide">Conta nova</h2>
-          <span className="text-xs text-slate-500">{cart.count === 0 ? 'vazia' : `${cart.count} ${cart.count === 1 ? 'item' : 'itens'}`}</span>
+          <span className="flex items-center gap-2 text-xs text-slate-500">
+            {espera.length > 0 && (
+              <button type="button" onClick={irParaEspera} className="border border-ouro bg-ouro/30 px-2 py-0.5 font-bold text-slate-800">
+                Em espera ({espera.length})
+              </button>
+            )}
+            {cart.count === 0 ? 'vazia' : `${cart.count} ${cart.count === 1 ? 'item' : 'itens'}`}
+          </span>
         </header>
         <div className="p-3">
         <div className="mb-3 grid grid-cols-3 border border-slate-300">
           {(['TAKEOUT', 'DINE_IN', 'DELIVERY'] as FulfillmentType[]).map((f) => (
             <button key={f} onClick={() => setFulfillment(f)} className={`flex min-h-touch items-center justify-center gap-1.5 border-slate-300 text-sm font-bold [&:not(:first-child)]:border-l ${fulfillment === f ? 'bg-brasa text-white' : 'bg-base text-slate-700'}`}>
               {f === 'TAKEOUT' ? <ShoppingBag className="h-4 w-4" /> : f === 'DINE_IN' ? <UtensilsCrossed className="h-4 w-4" /> : <Bike className="h-4 w-4" />} {FULFILLMENT_LABEL[f]}
+              {esperaPorModo[f] > 0 && (
+                <span aria-label={`${esperaPorModo[f]} em espera`} className={`min-w-5 px-1 text-center text-xs font-black tabular-nums ${fulfillment === f ? 'bg-white text-brasa' : 'bg-ouro text-slate-900'}`}>
+                  {esperaPorModo[f]}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -395,16 +416,14 @@ function PickupQueue({ onCharge }: { onCharge: (orderId: string) => void }) {
   const items = useTcheStore((s) => s.orderItems);
   const ownDeliveries = useTcheStore((s) => s.ownDeliveries);
   const { waiting, others } = useMemo(() => {
-    const payOnDelivery = new Set(ownDeliveries.filter((d) => d.pay_on_delivery).map((d) => d.order_id));
     const ids = kioskTableIds(tables);
     const day = brasiliaDate(new Date());
     const pickup = orders
       .filter((o) => ids.has(o.table_id) && o.pickup_number !== null)
       .sort((a, b) => (a.opened_at < b.opened_at ? 1 : -1));
     return {
-      // Senha não paga continua na fila mesmo depois da meia-noite: é a única entrada para cobrar ou cancelar.
-      // Entrega paga na entrega recebe no acerto do entregador, não aqui.
-      waiting: pickup.filter((o) => o.status === 'PAYING' && !payOnDelivery.has(o.id)),
+      // Senha não paga continua na fila mesmo depois da meia-noite (ver waitingPickupOrders).
+      waiting: waitingPickupOrders(tables, orders, ownDeliveries),
       others: pickup.filter((o) => o.status !== 'PAYING' && brasiliaDate(o.opened_at) === day).slice(0, 12),
     };
   }, [tables, orders, ownDeliveries]);
@@ -412,7 +431,7 @@ function PickupQueue({ onCharge }: { onCharge: (orderId: string) => void }) {
   return (
     <div className="mt-4 space-y-3">
       {waiting.length > 0 && (
-        <div className="rounded-2xl border border-ouro/50 bg-ouro/10 p-3">
+        <div id="pdv-espera" className="rounded-2xl border border-ouro/50 bg-ouro/10 p-3">
           <div className="mb-2 text-sm font-black text-brasa">Senhas aguardando pagamento</div>
           {waiting.map((o) => (
             <button key={o.id} onClick={() => onCharge(o.id)} className="mb-1 flex min-h-touch w-full items-center gap-3 rounded-xl bg-base px-3 text-left text-sm">
