@@ -5,11 +5,14 @@ import { PinPad } from '../components/PinPad';
 import { useTcheStore } from '../store/useTcheStore';
 import { playDeniedBuzz, vibrate } from '../lib/sound';
 import { useOnline } from '../lib/useOnline';
+import { SEED_TENANT } from '../data/seed';
 
 export function LoginScreen({ onHelp }: { onHelp?: () => void } = {}) {
   const login = useTcheStore((s) => s.login);
   const tenant = useTcheStore((s) => s.tenant);
   const online = useOnline();
+  // PINs de demonstração só na loja de demonstração (auditoria 360°, P3-FOOD-008).
+  const isDemo = tenant.id === SEED_TENANT.id;
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
 
@@ -42,15 +45,17 @@ export function LoginScreen({ onHelp }: { onHelp?: () => void } = {}) {
           <HelpCircle className="h-5 w-5" /> Central de ajuda (esqueci meu PIN, primeiros passos)
         </button>
       )}
-      <div className="mt-6 grid w-full max-w-xs grid-cols-2 gap-2 text-xs text-slate-500">
-        <span>1111 · Garçom Tião</span>
-        <span>2222 · Garçom Duda</span>
-        <span>7777 · Cozinha (KDS)</span>
-        <span>9999 · Gerente</span>
-        <span>8888 · Dono</span>
-        <span>5555 · Caixa</span>
-        <span>4444 · Totem (cliente)</span>
-      </div>
+      {isDemo && (
+        <div className="mt-6 grid w-full max-w-xs grid-cols-2 gap-2 text-xs text-slate-500">
+          <span>1111 · Garçom Tião</span>
+          <span>2222 · Garçom Duda</span>
+          <span>7777 · Cozinha (KDS)</span>
+          <span>9999 · Gerente</span>
+          <span>8888 · Dono</span>
+          <span>5555 · Caixa</span>
+          <span>4444 · Totem (cliente)</span>
+        </div>
+      )}
     </div>
   );
 }

@@ -115,6 +115,7 @@ import {
   type CourierSettlePendingEntry,
   type CourierSettleResult,
 } from '../lib/sync/courierSettle';
+import { loginLockMs, loginLockSecondsLeft } from '../lib/loginLock';
 import { adaptTable, MERGE, mergeCashback, mergeRows, mergeStaffWithoutPins, mergeStaffWithPins, pendingRowKeys, type CloudCashback, type CloudSnapshot } from '../lib/sync/cloudPull';
 import { applyKegCancel, applyKegSale, resolveKegVolume, withRemaining } from '../lib/kegs';
 import { generateTicketToken, isValidTicketToken, normalizeTicketToken } from '../lib/eventTickets';
@@ -484,6 +485,9 @@ interface DeviceSlice {
   lateItemsOrderIds?: UUID[];
   managerPinFailures: number;
   managerPinLockedUntil: number | null;
+  /** Falhas seguidas do login por PIN neste aparelho e até quando ele espera (loginLock.ts). Opcional: aparelho antigo não tem. */
+  loginFailures?: number;
+  loginLockedUntil?: number | null;
   soundEnabled: boolean;
   hydrated: boolean;
   /** Sequencial de numeração da NFC-e (série 1) deste aparelho emissor. */
@@ -954,6 +958,8 @@ function initialDevice(): DeviceSlice {
     courierSettledRecently: [],
     managerPinFailures: 0,
     managerPinLockedUntil: null,
+    loginFailures: 0,
+    loginLockedUntil: null,
     soundEnabled: true,
     hydrated: false,
     nfceSeq: 1000,
@@ -2155,10 +2161,17 @@ export const useTcheStore = create<TcheState>()(
         ...initialDevice(),
 
         login: (pin) => {
+          const now = Date.now();
+          const wait = loginLockSecondsLeft(get().loginLockedUntil, now);
+          if (wait > 0) return fail(`Muitas tentativas. Aguarde ${wait}s para tentar de novo.`);
           const user = get().staff.find((s) => s.active && s.pin_code === pin);
-          if (!user) return fail('PIN não reconhecido.');
-          if (user.pin_code.length !== pin.length) return fail('PIN não reconhecido.');
-          set({ currentUserId: user.id });
+          if (!user || user.pin_code.length !== pin.length) {
+            const failures = (get().loginFailures ?? 0) + 1;
+            const ms = loginLockMs(failures);
+            set({ loginFailures: failures, loginLockedUntil: ms > 0 ? now + ms : null });
+            return fail(ms > 0 ? `PIN não reconhecido. Aguarde ${Math.ceil(ms / 1000)}s para tentar de novo.` : 'PIN não reconhecido.');
+          }
+          set({ currentUserId: user.id, loginFailures: 0, loginLockedUntil: null });
           return { ok: true, data: user };
         },
 
