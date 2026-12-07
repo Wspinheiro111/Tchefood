@@ -304,15 +304,66 @@ describe('bloqueio progressivo do login por PIN', () => {
       expect(st().loginLockMs).toBe(0);
     });
 
-    it('PIN certo: pessoa desativada pela nuvem durante a gravação do contador zerado não abre sessão', async () => {
-      mode = 'holdZero';
-      const right = startAttempt('1111');
-      await microtasks();
-      expect(right.box.settled).toBe(false); // preso na gravação do contador zerado
-      act(() => useTcheStore.setState({ staff: st().staff.map((u) => (u.pin_code === '1111' ? { ...u, active: false } : u)) } as never));
-      await finish(right.promise);
-      expect(right.box.result?.ok).toBe(false);
-      expect(st().currentUserId).toBeNull();
+    describe('P2-08: pessoa invalidada pela nuvem durante a gravação do contador zerado', () => {
+      const invalidate = {
+        'desativação': () => act(() => useTcheStore.setState({ staff: st().staff.map((u) => (u.pin_code === '1111' ? { ...u, active: false } : u)) } as never)),
+        'troca de PIN': () => act(() => useTcheStore.setState({ staff: st().staff.map((u) => (u.pin_code === '1111' ? { ...u, pin_code: '1212' } : u)) } as never)),
+      };
+      for (const [name, change] of Object.entries(invalidate)) {
+        it(`${name}: sem sessão, a quinta tentativa continua contada (5 falhas, 30 s), na memória e no disco, e sobrevive à reinicialização`, async () => {
+          await wrong(4);
+          mode = 'holdZero';
+          const right = startAttempt('1111');
+          await microtasks();
+          expect(right.box.settled).toBe(false); // preso na gravação do contador zerado
+          change();
+          await finish(right.promise);
+          expect(right.box.result?.ok).toBe(false);
+          expect(right.box.result?.ok === false && right.box.result.error).toBe('PIN não reconhecido. Aguarde 30s para tentar de novo.');
+          expect(st().currentUserId).toBeNull();
+          expect(st().loginFailures).toBe(5);
+          expect(st().loginLockMs).toBe(30_000);
+          expect(stored()?.loginFailures).toBe(5);
+          expect(stored()?.loginLockMs).toBe(30_000);
+          await reopen();
+          expect(st().loginFailures).toBe(5);
+          expect(st().loginLockMs).toBe(30_000);
+        });
+      }
+
+      it('gravação demorada da restauração: nenhuma tentativa paralela e a espera de 30 s só começa depois da confirmação', async () => {
+        await wrong(4);
+        mode = 'holdZero';
+        const right = startAttempt('1111');
+        await microtasks();
+        invalidate['desativação']();
+        mode = 'hold'; // a gravação da restauração (5 falhas) também fica retida
+        await release(); // solta a gravação do contador zerado; a restauração entra e fica presa
+        await microtasks();
+        expect(right.box.settled).toBe(false);
+        expect((await tryLogin('1111')).ok === false).toBe(true); // paralela recusada (gravando)
+        vi.advanceTimersByTime(40_000); // restauração demora mais que a espera
+        await finish(right.promise);
+        expect(right.box.result?.ok === false && right.box.result.error).toBe('PIN não reconhecido. Aguarde 30s para tentar de novo.');
+        mode = 'auto';
+        const blocked = await tryLogin('0000');
+        expect(blocked.ok === false && blocked.error).toBe('Muitas tentativas. Aguarde 30s para tentar de novo.');
+      });
+
+      it('falha na gravação da restauração: login fechado, sem sessão e sem resposta sobre o PIN', async () => {
+        await wrong(4);
+        mode = 'holdZero';
+        const right = startAttempt('1111');
+        await microtasks();
+        invalidate['desativação']();
+        mode = 'fail'; // a restauração não grava
+        await release();
+        await finish(right.promise);
+        expect(right.box.result?.ok === false && right.box.result.error).toMatch(/gravar a segurança/);
+        expect(st().currentUserId).toBeNull();
+        expect(st().loginSaveFailed).toBe(true);
+        expect(st().loginFailures).toBe(5); // a reserva fica em memória; nada de contador zerado
+      });
     });
 
     it('P2-06: falha na gravação do contador zerado mantém o login fechado e a reserva (sem sessão)', async () => {

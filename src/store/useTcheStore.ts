@@ -2249,8 +2249,17 @@ export const useTcheStore = create<TcheState>()(
           // confere de novo antes de abrir a sessão (Codex, PR #88 rodada 6).
           const stillThere = get().staff.find((s) => s.id === user.id && s.active && s.pin_code === pin);
           if (!stillThere) {
+            // Recusa sem sessão: a tentativa reservada volta (contador e bloqueio), gravada antes de responder
+            // (GPT, rodada 7, P2-08). A espera só começa a contar depois dessa gravação; se ela falhar, login fechado.
+            set({ loginFailures: failures, loginLockMs: ms });
+            const restored = await awaitPersisted();
+            if (!restored) {
+              set({ loginSaving: false, loginSaveFailed: true });
+              return fail(LOGIN_SAVE_FAILED_MESSAGE);
+            }
+            loginLockClock = ms > 0 ? { failures, startedAt: monotonicNow() } : null;
             set({ loginSaving: false, loginSaveFailed: false });
-            return fail('PIN não reconhecido.');
+            return fail(ms > 0 ? `PIN não reconhecido. Aguarde ${Math.ceil(ms / 1000)}s para tentar de novo.` : 'PIN não reconhecido.');
           }
           set({ currentUserId: stillThere.id, loginSaving: false, loginSaveFailed: false });
           return { ok: true, data: stillThere };
