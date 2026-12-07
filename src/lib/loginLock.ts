@@ -1,8 +1,23 @@
 /**
  * Bloqueio progressivo do login por PIN no aparelho (auditoria 360°, P1-FOOD-002).
  * As 4 primeiras falhas seguidas só mostram o erro; da 5ª em diante o aparelho espera
- * 30 s, 60 s, 120 s... até 15 min. O contador vai no estado persistido do aparelho:
- * fechar e abrir o app não zera a espera.
+ * 30 s, 60 s, 120 s... até 15 min.
+ *
+ * Referência de tempo (GPT, rodada 1 do PR #88): o relógio civil (data e hora do sistema) NÃO é
+ * fronteira de segurança, porque quem tem o aparelho na mão muda a hora. Por isso a espera é
+ * medida por um relógio monotônico (performance.now), que não anda nem volta quando a hora é
+ * mudada. Política:
+ *  - Na mesma sessão do app: a espera só passa com tempo real decorrido. Adiantar ou atrasar a
+ *    hora do sistema não libera nem prolonga nada.
+ *  - Depois de fechar e abrir o app (ou recarregar a página) o relógio monotônico recomeça e não
+ *    há como saber quanto tempo passou de verdade sem confiar na hora do sistema. A espera
+ *    então RECOMEÇA INTEIRA (no máximo 15 min), contada a partir da primeira tentativa depois de
+ *    abrir. Reiniciar nunca libera, só reinicia a espera; e a espera nunca passa de 15 min,
+ *    mesmo que a hora do aparelho seja corrigida para trás.
+ *  - Funciona sem internet. Não depende de relógio do servidor.
+ * Limite desta proteção: ela é local. Quem apaga os dados do app (ou limpa o IndexedDB) zera o
+ * contador, e duas abas do navegador na mesma loja contam separado. Ela segura tentativa de
+ * adivinhar o PIN na tela, não substitui PIN com verificador criptográfico (próximas frentes).
  */
 export const LOGIN_FREE_ATTEMPTS = 4;
 export const LOGIN_LOCK_BASE_MS = 30_000;
@@ -15,8 +30,21 @@ export function loginLockMs(failures: number): number {
   return Math.min(LOGIN_LOCK_BASE_MS * 2 ** step, LOGIN_LOCK_MAX_MS);
 }
 
-/** Segundos que faltam para o login voltar, ou 0 se está liberado. */
-export function loginLockSecondsLeft(lockedUntil: number | null | undefined, now: number): number {
-  if (!lockedUntil || lockedUntil <= now) return 0;
-  return Math.ceil((lockedUntil - now) / 1000);
+/** Relógio monotônico em ms: não é afetado por mudança de data e hora do sistema. */
+export function monotonicNow(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+}
+
+/**
+ * Quanto falta da espera (ms), medindo só pelo relógio monotônico. `startedAt` é o instante
+ * monotônico em que a espera começou; sem ele (app recém-aberto) a espera ainda não começou a
+ * correr e vale inteira. Nunca passa de LOGIN_LOCK_MAX_MS, mesmo com valor persistido adulterado.
+ */
+export function loginLockRemainingMs(lockMs: number | null | undefined, startedAt: number | null, mono: number): number {
+  if (!lockMs || !Number.isFinite(lockMs) || lockMs <= 0) return 0;
+  const total = Math.min(lockMs, LOGIN_LOCK_MAX_MS);
+  if (startedAt === null) return total;
+  const elapsed = mono - startedAt;
+  if (!(elapsed >= 0)) return total;
+  return Math.max(0, total - elapsed);
 }

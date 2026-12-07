@@ -115,7 +115,7 @@ import {
   type CourierSettlePendingEntry,
   type CourierSettleResult,
 } from '../lib/sync/courierSettle';
-import { loginLockMs, loginLockSecondsLeft } from '../lib/loginLock';
+import { loginLockMs, loginLockRemainingMs, monotonicNow } from '../lib/loginLock';
 import { adaptTable, MERGE, mergeCashback, mergeRows, mergeStaffWithoutPins, mergeStaffWithPins, pendingRowKeys, type CloudCashback, type CloudSnapshot } from '../lib/sync/cloudPull';
 import { applyKegCancel, applyKegSale, resolveKegVolume, withRemaining } from '../lib/kegs';
 import { generateTicketToken, isValidTicketToken, normalizeTicketToken } from '../lib/eventTickets';
@@ -485,9 +485,12 @@ interface DeviceSlice {
   lateItemsOrderIds?: UUID[];
   managerPinFailures: number;
   managerPinLockedUntil: number | null;
-  /** Falhas seguidas do login por PIN neste aparelho e até quando ele espera (loginLock.ts). Opcional: aparelho antigo não tem. */
+  /**
+   * Falhas seguidas do login por PIN neste aparelho e a duração (ms) da espera em vigor (loginLock.ts).
+   * A espera é medida por relógio monotônico, não pela hora do sistema. Opcionais: aparelho antigo não tem.
+   */
   loginFailures?: number;
-  loginLockedUntil?: number | null;
+  loginLockMs?: number;
   soundEnabled: boolean;
   hydrated: boolean;
   /** Sequencial de numeração da NFC-e (série 1) deste aparelho emissor. */
@@ -940,6 +943,12 @@ function initialData(): DataSlice {
   return createSeedData();
 }
 
+/**
+ * Início (relógio monotônico) da espera do login em vigor. Só existe na memória: ao abrir o app de novo
+ * ele some e a espera recomeça inteira (loginLock.ts). `failures` amarra o relógio à falha que o criou.
+ */
+let loginLockClock: { failures: number; startedAt: number } | null = null;
+
 function initialDevice(): DeviceSlice {
   return {
     currentUserId: null,
@@ -959,7 +968,7 @@ function initialDevice(): DeviceSlice {
     managerPinFailures: 0,
     managerPinLockedUntil: null,
     loginFailures: 0,
-    loginLockedUntil: null,
+    loginLockMs: 0,
     soundEnabled: true,
     hydrated: false,
     nfceSeq: 1000,
@@ -2161,17 +2170,23 @@ export const useTcheStore = create<TcheState>()(
         ...initialDevice(),
 
         login: (pin) => {
-          const now = Date.now();
-          const wait = loginLockSecondsLeft(get().loginLockedUntil, now);
-          if (wait > 0) return fail(`Muitas tentativas. Aguarde ${wait}s para tentar de novo.`);
+          const mono = monotonicNow();
+          const lockMs = get().loginLockMs ?? 0;
+          const failuresNow = get().loginFailures ?? 0;
+          // Espera ainda sem relógio (app recém-aberto): recomeça inteira a partir desta tentativa.
+          if (lockMs > 0 && (!loginLockClock || loginLockClock.failures !== failuresNow)) loginLockClock = { failures: failuresNow, startedAt: mono };
+          const left = loginLockRemainingMs(lockMs, lockMs > 0 ? loginLockClock?.startedAt ?? null : null, mono);
+          if (left > 0) return fail(`Muitas tentativas. Aguarde ${Math.ceil(left / 1000)}s para tentar de novo.`);
           const user = get().staff.find((s) => s.active && s.pin_code === pin);
           if (!user || user.pin_code.length !== pin.length) {
-            const failures = (get().loginFailures ?? 0) + 1;
+            const failures = failuresNow + 1;
             const ms = loginLockMs(failures);
-            set({ loginFailures: failures, loginLockedUntil: ms > 0 ? now + ms : null });
+            loginLockClock = ms > 0 ? { failures, startedAt: mono } : null;
+            set({ loginFailures: failures, loginLockMs: ms });
             return fail(ms > 0 ? `PIN não reconhecido. Aguarde ${Math.ceil(ms / 1000)}s para tentar de novo.` : 'PIN não reconhecido.');
           }
-          set({ currentUserId: user.id, loginFailures: 0, loginLockedUntil: null });
+          loginLockClock = null;
+          set({ currentUserId: user.id, loginFailures: 0, loginLockMs: 0 });
           return { ok: true, data: user };
         },
 
@@ -7213,6 +7228,8 @@ export const useTcheStore = create<TcheState>()(
         return data as Partial<TcheState>;
       },
       onRehydrateStorage: () => () => {
+        // Estado novo vindo do armazenamento: o relógio monotônico da sessão anterior não vale mais.
+        loginLockClock = null;
         // Com o fallback síncrono (localStorage), este callback roda ainda dentro de
         // create(), antes de useTcheStore existir; adiamos para depois da atribuição.
         // Sessão salva antes de cloudTenantId existir: a loja dos dados é a da sessão.
