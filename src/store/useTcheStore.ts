@@ -2245,8 +2245,15 @@ export const useTcheStore = create<TcheState>()(
             set({ loginFailures: failures, loginLockMs: ms, loginSaving: false, loginSaveFailed: true });
             return fail(LOGIN_SAVE_FAILED_MESSAGE);
           }
-          set({ currentUserId: user.id, loginSaving: false, loginSaveFailed: false });
-          return { ok: true, data: user };
+          // Durante a segunda gravação a leitura da nuvem pode ter desativado a pessoa ou trocado o PIN dela:
+          // confere de novo antes de abrir a sessão (Codex, PR #88 rodada 6).
+          const stillThere = get().staff.find((s) => s.id === user.id && s.active && s.pin_code === pin);
+          if (!stillThere) {
+            set({ loginSaving: false, loginSaveFailed: false });
+            return fail('PIN não reconhecido.');
+          }
+          set({ currentUserId: stillThere.id, loginSaving: false, loginSaveFailed: false });
+          return { ok: true, data: stillThere };
         },
 
         logout: () => {

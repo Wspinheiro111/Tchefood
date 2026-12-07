@@ -304,6 +304,17 @@ describe('bloqueio progressivo do login por PIN', () => {
       expect(st().loginLockMs).toBe(0);
     });
 
+    it('PIN certo: pessoa desativada pela nuvem durante a gravação do contador zerado não abre sessão', async () => {
+      mode = 'holdZero';
+      const right = startAttempt('1111');
+      await microtasks();
+      expect(right.box.settled).toBe(false); // preso na gravação do contador zerado
+      act(() => useTcheStore.setState({ staff: st().staff.map((u) => (u.pin_code === '1111' ? { ...u, active: false } : u)) } as never));
+      await finish(right.promise);
+      expect(right.box.result?.ok).toBe(false);
+      expect(st().currentUserId).toBeNull();
+    });
+
     it('P2-06: falha na gravação do contador zerado mantém o login fechado e a reserva (sem sessão)', async () => {
       await wrong(4);
       mode = 'dropZero';
