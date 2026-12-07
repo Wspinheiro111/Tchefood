@@ -2220,7 +2220,9 @@ export const useTcheStore = create<TcheState>()(
           // Reserva: toda tentativa conta como falha e é gravada ANTES de o PIN ser conferido.
           const failures = failuresNow + 1;
           const ms = loginLockMs(failures);
-          loginLockClock = ms > 0 ? { failures, startedAt: mono } : null;
+          // O relógio da espera só começa depois da gravação confirmada: o tempo de gravação não consome a espera
+          // informada (GPT, rodada 6 do PR #88, P2-07). Enquanto grava, `loginSaving` já recusa novas tentativas.
+          loginLockClock = null;
           set({ loginFailures: failures, loginLockMs: ms, loginSaving: true });
           const saved = await awaitPersisted();
           if (!saved) {
@@ -2230,12 +2232,20 @@ export const useTcheStore = create<TcheState>()(
           }
           const user = get().staff.find((s) => s.active && s.pin_code === pin);
           if (!user || user.pin_code.length !== pin.length) {
+            loginLockClock = ms > 0 ? { failures, startedAt: monotonicNow() } : null;
             set({ loginSaving: false, loginSaveFailed: false });
             return fail(ms > 0 ? `PIN não reconhecido. Aguarde ${Math.ceil(ms / 1000)}s para tentar de novo.` : 'PIN não reconhecido.');
           }
-          // PIN certo: devolve a tentativa reservada (contador zerado) e abre a sessão.
+          // PIN certo: devolve a tentativa reservada e só abre a sessão depois de o contador zerado estar gravado
+          // (GPT, rodada 6, P2-06). Se essa gravação falhar, a reserva volta para a memória e o login fica fechado.
           loginLockClock = null;
-          set({ currentUserId: user.id, loginFailures: 0, loginLockMs: 0, loginSaving: false, loginSaveFailed: false });
+          set({ loginFailures: 0, loginLockMs: 0 });
+          const cleared = await awaitPersisted();
+          if (!cleared) {
+            set({ loginFailures: failures, loginLockMs: ms, loginSaving: false, loginSaveFailed: true });
+            return fail(LOGIN_SAVE_FAILED_MESSAGE);
+          }
+          set({ currentUserId: user.id, loginSaving: false, loginSaveFailed: false });
           return { ok: true, data: user };
         },
 

@@ -19,7 +19,9 @@
  *    seguem o mesmo caminho e ficam pendentes até a gravação ser confirmada; só então a sessão abre ou a
  *    rejeição aparece, e o PIN certo devolve a tentativa reservada (contador zerado). Enquanto grava,
  *    nenhuma outra tentativa entra; se a gravação falha, o login fica fechado (nem sessão nem resposta
- *    sobre o PIN) até uma gravação dar certo. Encerrar o app no meio da gravação não revela nada, porque o
+ *    sobre o PIN) até uma gravação dar certo. O PIN certo só abre a sessão depois de o contador zerado
+ *    também estar gravado (rodada 6, P2-06), e a espera só começa a contar depois da gravação confirmada,
+ *    para a mensagem e o bloqueio valerem o mesmo (rodada 6, P2-07). Encerrar o app no meio da gravação não revela nada, porque o
  *    resultado só existe depois dela.
  *  - Funciona sem internet. Não depende de relógio do servidor.
  * Limite desta proteção: ela é local. Quem apaga os dados do app (ou limpa o IndexedDB) zera o

@@ -148,7 +148,7 @@ describe('bloqueio progressivo do login por PIN', () => {
 
   // ---------- P1-04: o bloqueio só vale depois de gravado ----------
   describe('gravação durável da tentativa errada (P1-04, rodada 2 do PR #88)', () => {
-    type Mode = 'auto' | 'hold' | 'fail';
+    type Mode = 'auto' | 'hold' | 'fail' | 'holdZero' | 'dropZero';
     const disk = new Map<string, string>();
     let mode: Mode = 'auto';
     let held: Array<() => void> = [];
@@ -159,7 +159,11 @@ describe('bloqueio progressivo do login por PIN', () => {
           // 'fail' = gravação perdida: responde que gravou e não grava (a conferência de leitura acusa).
           if (mode === 'fail') return resolve();
           const commit = () => { disk.set(k, v); resolve(); };
-          if (mode === 'hold') held.push(commit); else commit();
+          // 'holdZero'/'dropZero' só mexem na gravação do contador zerado (login certo); o resto grava na hora.
+          const zeroed = (JSON.parse(v) as { state?: { loginFailures?: number; loginLockMs?: number } }).state;
+          const isZero = (zeroed?.loginFailures ?? 0) === 0 && (zeroed?.loginLockMs ?? 0) === 0;
+          if (mode === 'dropZero' && isZero) return resolve();
+          if (mode === 'hold' || (mode === 'holdZero' && isZero)) held.push(commit); else commit();
         }),
       removeItem: async (k) => { disk.delete(k); },
     };
@@ -279,6 +283,65 @@ describe('bloqueio progressivo do login por PIN', () => {
       expect(st().loginSaveFailed).toBe(false);
     });
 
+    const microtasks = async (n = 30) => { for (let i = 0; i < n; i++) await act(async () => { await Promise.resolve(); }); };
+
+    it('P2-06: o PIN certo só conclui o login depois de o contador zerado estar gravado (e o disco não fica com bloqueio indevido)', async () => {
+      await wrong(4);
+      mode = 'holdZero';
+      const fifthRight = startAttempt('1111'); // 5ª tentativa, certa: a reserva (5 falhas, 30 s) grava na hora
+      await microtasks();
+      expect(stored()?.loginFailures).toBe(5);
+      expect(stored()?.loginLockMs).toBe(30_000); // reserva confirmada...
+      expect(st().loginFailures).toBe(0); // ...contador zerado só na memória, gravação retida
+      expect(fifthRight.box.settled).toBe(false); // login ainda não concluído
+      expect(st().currentUserId).toBeNull(); // nenhuma sessão
+      expect((await tryLogin('1111')).ok).toBe(false); // e nenhuma outra tentativa entra
+      await finish(fifthRight.promise);
+      expect(fifthRight.box.result?.ok).toBe(true);
+      expect(stored()?.loginFailures).toBe(0);
+      await reopen(); // reinicializa o store: sem bloqueio indevido
+      expect(st().loginFailures).toBe(0);
+      expect(st().loginLockMs).toBe(0);
+    });
+
+    it('P2-06: falha na gravação do contador zerado mantém o login fechado e a reserva (sem sessão)', async () => {
+      await wrong(4);
+      mode = 'dropZero';
+      const res = await tryLogin('1111');
+      expect(res.ok).toBe(false);
+      expect(res.ok === false && res.error).toMatch(/gravar a segurança/);
+      expect(st().currentUserId).toBeNull();
+      expect(st().loginSaveFailed).toBe(true);
+      expect(st().loginFailures).toBe(5); // a reserva volta para a memória: nada de desbloqueio sem gravação
+      expect(stored()?.loginFailures).toBe(5);
+      mode = 'auto'; // armazenamento voltou
+      const waiting = await tryLogin('1111');
+      expect(waiting.ok).toBe(false);
+      expect(waiting.ok === false && waiting.error).toMatch(/Muitas tentativas/);
+      vi.advanceTimersByTime(30_000);
+      expect((await tryLogin('1111')).ok).toBe(true);
+    });
+
+    it.each([20_000, 40_000])('P2-07: gravação de %i ms não consome a espera: a mensagem e o bloqueio valem 30 s contados da confirmação', async (heldMs) => {
+      await wrong(4);
+      mode = 'hold';
+      const fifth = startAttempt('0000');
+      vi.advanceTimersByTime(heldMs);
+      const parallel = await tryLogin('0000'); // nenhuma tentativa paralela durante a gravação
+      expect(parallel.ok === false && parallel.error).toMatch(/Gravando/);
+      expect(st().loginFailures).toBe(5);
+      await finish(fifth.promise);
+      expect(fifth.box.result?.ok === false && fifth.box.result.error).toBe('PIN não reconhecido. Aguarde 30s para tentar de novo.');
+      // a espera informada é a que vale: ainda faltam 30 s inteiros depois da confirmação
+      mode = 'auto';
+      const right = await tryLogin('1111');
+      expect(right.ok === false && right.error).toBe('Muitas tentativas. Aguarde 30s para tentar de novo.');
+      vi.advanceTimersByTime(29_000);
+      expect((await tryLogin('1111')).ok).toBe(false);
+      vi.advanceTimersByTime(1_000);
+      expect((await tryLogin('1111')).ok).toBe(true);
+    });
+
     it('tela de login: PIN certo e errado ficam em "Verificando..." sem sessão nem rejeição antes do commit', async () => {
       (HTMLImageElement.prototype as unknown as { decode: () => Promise<void> }).decode = () => Promise.resolve();
       mode = 'hold';
@@ -299,8 +362,7 @@ describe('bloqueio progressivo do login por PIN', () => {
       expect(screen.queryByText(/PIN não reconhecido/)).toBeNull();
       expect(screen.getByText('Verificando...')).toBeTruthy();
       expect(st().currentUserId).toBeNull();
-      await release();
-      await settle();
+      for (let i = 0; i < 50 && st().loginSaving; i++) { await release(); await act(async () => { await Promise.resolve(); }); }
       await act(async () => { await Promise.resolve(); });
       expect(st().currentUserId).not.toBeNull();
       function press2(d: string) { fireEvent.click(screen.getByRole('button', { name: d })); }
