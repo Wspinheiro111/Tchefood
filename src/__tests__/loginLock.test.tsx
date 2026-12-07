@@ -4,7 +4,7 @@
  * a espera é medida por relógio monotônico, hora do sistema mexida não libera nem prolonga,
  * e o bloqueio sobrevive à reinicialização de verdade (gravação, nova hidratação, login recusado).
  */
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createJSONStorage, type StateStorage } from 'zustand/middleware';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LOGIN_LOCK_MAX_MS, loginLockMs, loginLockRemainingMs } from '../lib/loginLock';
@@ -173,16 +173,24 @@ describe('bloqueio progressivo do login por PIN', () => {
     });
     afterEach(() => { act(() => useTcheStore.persist.setOptions({ storage: original })); });
 
-    it('enquanto a tentativa errada grava, nenhuma outra entra (nem o PIN certo); gravada, libera', async () => {
+    it('o resultado da tentativa errada só sai depois da gravação; enquanto grava, nenhuma outra entra (nem o PIN certo)', async () => {
       mode = 'hold';
-      act(() => { expect(st().login('0000').ok).toBe(false); });
+      let first: ReturnType<typeof st>['login'] extends (p: string) => infer R ? R : never;
+      act(() => { first = st().login('0000'); });
+      // antes do commit: resposta neutra e pendente, nenhuma resposta definitiva
+      expect(first!).toMatchObject({ ok: false, pending: true, error: 'Verificando...' });
       expect(st().loginSaving).toBe(true);
+      expect(st().loginMessage).toBeNull();
+      expect(stored()?.loginFailures ?? 0).toBe(0);
       expect(st().login('1111').ok).toBe(false);
       expect(st().login('0000').ok).toBe(false);
       expect(st().loginFailures).toBe(1); // a segunda tentativa não foi contada nem aceita
+      expect(st().loginMessage).toBeNull();
       await release();
       await settle();
+      // depois do commit: gravado e só então informado
       expect(stored()?.loginFailures).toBe(1);
+      expect(st().loginMessage).toBe('PIN não reconhecido.');
       expect(st().login('1111').ok).toBe(true);
     });
 
@@ -191,6 +199,9 @@ describe('bloqueio progressivo do login por PIN', () => {
       act(() => { st().login('0000'); });
       await settle();
       expect(st().loginSaveFailed).toBe(true);
+      // gravação perdida: o resultado da tentativa nunca é informado, só que o login está fechado
+      expect(st().loginMessage).toMatch(/gravar a segurança/);
+      expect(st().loginMessage).not.toMatch(/PIN não reconhecido/);
       const refused = st().login('1111');
       expect(refused.ok).toBe(false);
       expect(refused.ok === false && refused.error).toMatch(/gravar a segurança/);
@@ -208,12 +219,28 @@ describe('bloqueio progressivo do login por PIN', () => {
       mode = 'hold';
       act(() => { st().login('0000'); }); // 5ª: bloqueio criado na memória, gravação pendente
       expect(st().loginLockMs).toBe(30_000);
+      expect(st().loginMessage).toBeNull(); // nada foi informado ao usuário: a tentativa perdida nunca "existiu" para ele
       expect(st().login('1111').ok).toBe(false);
       expect(stored()?.loginLockMs).toBe(0); // o que está no disco ainda não tem o bloqueio
       // o app é encerrado agora: o que vale é o disco
       await reopen();
       expect(st().loginFailures).toBe(4); // perdeu uma, e só uma
       expect(st().login('1111').ok).toBe(true);
+    });
+
+    it('tela de login: sem resposta definitiva antes do commit, teclado parado durante a gravação, rejeição só depois', async () => {
+      (HTMLImageElement.prototype as unknown as { decode: () => Promise<void> }).decode = () => Promise.resolve();
+      mode = 'hold';
+      render(<LoginScreen />);
+      const press = (d: string) => fireEvent.click(screen.getByRole('button', { name: d }));
+      for (const d of ['0', '0', '0', '0']) act(() => { press(d); });
+      expect(screen.queryByText(/PIN não reconhecido/)).toBeNull();
+      expect(screen.getByText('Verificando...')).toBeTruthy();
+      expect((screen.getByRole('button', { name: '1' }) as HTMLButtonElement).disabled).toBe(true);
+      await release();
+      await settle();
+      await act(async () => { await Promise.resolve(); });
+      expect(screen.getByText('PIN não reconhecido.')).toBeTruthy();
     });
 
     it('bloqueio gravado sobrevive à reabertura; o que ficou pendente não aparece como confirmado', async () => {
