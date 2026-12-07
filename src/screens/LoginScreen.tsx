@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { HelpCircle, Wifi, WifiOff } from 'lucide-react';
 import { BrandLogo } from '../components/Brand';
 import { PinPad } from '../components/PinPad';
@@ -8,7 +8,7 @@ import { useOnline } from '../lib/useOnline';
 import { SEED_TENANT } from '../data/seed';
 
 export function LoginScreen({ onHelp }: { onHelp?: () => void } = {}) {
-  const login = useTcheStore((s) => s.login);
+  const attemptLogin = useTcheStore((s) => s.attemptLogin);
   const tenant = useTcheStore((s) => s.tenant);
   const online = useOnline();
   // Tentativa errada ainda sendo gravada no aparelho: o teclado espera (P1-04 do PR #88).
@@ -24,18 +24,12 @@ export function LoginScreen({ onHelp }: { onHelp?: () => void } = {}) {
     vibrate(120);
     setTimeout(() => setPin(''), 300);
   };
-  // Resposta definitiva da tentativa errada: só chega depois de gravada (P1-04 do PR #88).
-  const finalMessage = useTcheStore((s) => s.loginMessage ?? null);
-  useEffect(() => {
-    if (finalMessage) reject(finalMessage);
-  }, [finalMessage]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const attempt = (value: string) => {
-    useTcheStore.setState({ loginMessage: null } as never);
-    const res = login(value);
-    if (res.ok) return;
-    if ((res as { pending?: boolean }).pending) setError(null); // mensagem neutra enquanto grava
-    else reject(res.error);
+  // A tentativa é reservada e gravada antes de o PIN ser conferido: PIN certo e errado ficam iguais (pendentes)
+  // até a gravação ser confirmada; só então a sessão abre ou a rejeição aparece (P1-04 do PR #88).
+  const attempt = async (value: string) => {
+    setError(null);
+    const res = await attemptLogin(value);
+    if (!res.ok) reject(res.error);
   };
 
   return (

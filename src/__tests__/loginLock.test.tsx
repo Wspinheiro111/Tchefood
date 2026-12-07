@@ -19,8 +19,14 @@ const settle = async () => {
   for (let i = 0; i < 200 && st().loginSaving; i++) await act(async () => { await Promise.resolve(); });
   expect(st().loginSaving).toBe(false);
 };
+/** Uma tentativa pela tela (reservada e gravada antes de conferir o PIN), esperando o resultado. */
+const tryLogin = async (pin: string) => {
+  let res!: Awaited<ReturnType<ReturnType<typeof st>['attemptLogin']>>;
+  await act(async () => { res = await st().attemptLogin(pin); });
+  return res;
+};
 /** n tentativas erradas, uma de cada vez, como na tela. */
-const wrong = async (n: number) => { for (let i = 0; i < n; i++) { act(() => { st().login('0000'); }); await settle(); } };
+const wrong = async (n: number) => { for (let i = 0; i < n; i++) await tryLogin('0000'); };
 const setClock = (iso: string | number) => vi.setSystemTime(new Date(iso));
 /** Reinicia o app: o que foi gravado volta para um store zerado e o relógio monotônico da sessão se perde. */
 const restart = async () => {
@@ -52,7 +58,7 @@ describe('bloqueio progressivo do login por PIN', () => {
     expect(st().loginLockMs).toBe(0);
     await wrong(1);
     expect(st().loginLockMs).toBe(30_000);
-    expect(st().login('1111').ok).toBe(false);
+    expect((await tryLogin('1111')).ok).toBe(false);
     expect(st().currentUserId).toBeNull();
     await wrong(3);
     expect(st().loginFailures).toBe(5);
@@ -61,14 +67,14 @@ describe('bloqueio progressivo do login por PIN', () => {
   it('P1-01: adiantar a hora do sistema não libera o login durante a sessão', async () => {
     await wrong(5);
     setClock(START.getTime() + 60 * 60_000); // +1 h no relógio civil, nenhum tempo real
-    expect(st().login('1111').ok).toBe(false);
+    expect((await tryLogin('1111')).ok).toBe(false);
     setClock(START.getTime() + 24 * 60 * 60_000); // +24 h
-    expect(st().login('1111').ok).toBe(false);
+    expect((await tryLogin('1111')).ok).toBe(false);
     await wrong(2); // tentativas bloqueadas também não são liberadas
     expect(st().loginFailures).toBe(5);
     // só o tempo real libera: 30 s de relógio monotônico
     vi.advanceTimersByTime(30_000);
-    expect(st().login('1111').ok).toBe(true);
+    expect((await tryLogin('1111')).ok).toBe(true);
   });
 
   it('P1-01: esperas seguintes também não cedem à hora adiantada (30 s, depois 60 s)', async () => {
@@ -77,11 +83,11 @@ describe('bloqueio progressivo do login por PIN', () => {
     await wrong(1); // 6ª falha: 60 s
     expect(st().loginLockMs).toBe(60_000);
     setClock(Date.now() + 2 * 60 * 60_000);
-    expect(st().login('1111').ok).toBe(false);
+    expect((await tryLogin('1111')).ok).toBe(false);
     vi.advanceTimersByTime(59_000);
-    expect(st().login('1111').ok).toBe(false);
+    expect((await tryLogin('1111')).ok).toBe(false);
     vi.advanceTimersByTime(1_000);
-    expect(st().login('1111').ok).toBe(true);
+    expect((await tryLogin('1111')).ok).toBe(true);
   });
 
   it('P2-02: atrasar a hora de 1 h ou de 24 h durante a espera não alonga a espera de 30 s', async () => {
@@ -90,22 +96,22 @@ describe('bloqueio progressivo do login por PIN', () => {
       setClock(START.getTime());
       await wrong(5);
       setClock(START.getTime() - back);
-      expect(st().login('1111').ok).toBe(false); // continua bloqueado...
+      expect((await tryLogin('1111')).ok).toBe(false); // continua bloqueado...
       vi.advanceTimersByTime(30_000); // ...e libera com os mesmos 30 s reais
-      expect(st().login('1111').ok).toBe(true);
+      expect((await tryLogin('1111')).ok).toBe(true);
     }
   });
 
-  it('P2-02: valor gravado adulterado nunca passa de 15 min', () => {
+  it('P2-02: valor gravado adulterado nunca passa de 15 min', async () => {
     expect(loginLockRemainingMs(10 * 60 * 60_000, null, 5)).toBe(LOGIN_LOCK_MAX_MS);
     expect(loginLockRemainingMs(30_000, 1000, 500)).toBe(30_000); // monotônico para trás não prolonga
     expect(loginLockRemainingMs(30_000, 1000, 1000 + 31_000)).toBe(0);
     expect(loginLockRemainingMs(0, null, 1)).toBe(0);
     expect(loginLockRemainingMs(Number.NaN, null, 1)).toBe(0);
     act(() => useTcheStore.setState({ loginFailures: 9, loginLockMs: 10 * 60 * 60_000 } as never));
-    expect(st().login('1111').ok).toBe(false);
+    expect((await tryLogin('1111')).ok).toBe(false);
     vi.advanceTimersByTime(LOGIN_LOCK_MAX_MS);
-    expect(st().login('1111').ok).toBe(true);
+    expect((await tryLogin('1111')).ok).toBe(true);
   });
 
   it('o bloqueio sobrevive à reinicialização: recarrega do armazenamento e recusa o PIN certo', async () => {
@@ -113,7 +119,7 @@ describe('bloqueio progressivo do login por PIN', () => {
     await restart();
     expect(st().loginFailures).toBe(5);
     expect(st().loginLockMs).toBe(30_000);
-    expect(st().login('1111').ok).toBe(false);
+    expect((await tryLogin('1111')).ok).toBe(false);
     expect(st().currentUserId).toBeNull();
   });
 
@@ -122,11 +128,11 @@ describe('bloqueio progressivo do login por PIN', () => {
     vi.advanceTimersByTime(25_000);
     await restart();
     setClock(Date.now() + 3 * 60 * 60_000); // hora adiantada antes de reabrir não ajuda
-    expect(st().login('1111').ok).toBe(false); // começa a contar os 30 s inteiros aqui
+    expect((await tryLogin('1111')).ok).toBe(false); // começa a contar os 30 s inteiros aqui
     vi.advanceTimersByTime(29_000);
-    expect(st().login('1111').ok).toBe(false);
+    expect((await tryLogin('1111')).ok).toBe(false);
     vi.advanceTimersByTime(1_000);
-    expect(st().login('1111').ok).toBe(true);
+    expect((await tryLogin('1111')).ok).toBe(true);
     expect(st().loginFailures).toBe(0);
   });
 
@@ -137,7 +143,7 @@ describe('bloqueio progressivo do login por PIN', () => {
     window.localStorage.setItem(KEY, JSON.stringify(saved));
     act(() => useTcheStore.setState({ loginFailures: undefined, loginLockMs: undefined } as never));
     await act(async () => { await useTcheStore.persist.rehydrate(); });
-    expect(st().login('1111').ok).toBe(true);
+    expect((await tryLogin('1111')).ok).toBe(true);
   });
 
   // ---------- P1-04: o bloqueio só vale depois de gravado ----------
@@ -173,62 +179,107 @@ describe('bloqueio progressivo do login por PIN', () => {
     });
     afterEach(() => { act(() => useTcheStore.persist.setOptions({ storage: original })); });
 
-    it('o resultado da tentativa errada só sai depois da gravação; enquanto grava, nenhuma outra entra (nem o PIN certo)', async () => {
+    /** Tentativa que fica em andamento: devolve a promessa e um marcador de "já respondeu". */
+    const startAttempt = (pin: string) => {
+      const box: { settled: boolean; result?: Awaited<ReturnType<ReturnType<typeof st>['attemptLogin']>> } = { settled: false };
+      let promise!: Promise<unknown>;
+      act(() => { promise = st().attemptLogin(pin).then((r) => { box.settled = true; box.result = r; }); });
+      return { box, promise };
+    };
+    /** Libera as gravações presas até a tentativa responder (a conferência de leitura pode pedir mais de uma). */
+    const finish = async (p: Promise<unknown>) => {
+      let done = false;
+      void p.then(() => { done = true; });
+      for (let i = 0; i < 50 && !done; i++) { await release(); await act(async () => { await Promise.resolve(); }); }
+      expect(done).toBe(true);
+    };
+
+    it('PIN errado: nada é respondido antes da gravação; enquanto grava, nenhuma outra tentativa entra (nem o PIN certo)', async () => {
       mode = 'hold';
-      let first: ReturnType<typeof st>['login'] extends (p: string) => infer R ? R : never;
-      act(() => { first = st().login('0000'); });
-      // antes do commit: resposta neutra e pendente, nenhuma resposta definitiva
-      expect(first!).toMatchObject({ ok: false, pending: true, error: 'Verificando...' });
+      const first = startAttempt('0000');
+      expect(first.box.settled).toBe(false); // sem resposta (nem "errado") antes do commit
       expect(st().loginSaving).toBe(true);
-      expect(st().loginMessage).toBeNull();
       expect(stored()?.loginFailures ?? 0).toBe(0);
-      expect(st().login('1111').ok).toBe(false);
-      expect(st().login('0000').ok).toBe(false);
-      expect(st().loginFailures).toBe(1); // a segunda tentativa não foi contada nem aceita
-      expect(st().loginMessage).toBeNull();
-      await release();
-      await settle();
-      // depois do commit: gravado e só então informado
-      expect(stored()?.loginFailures).toBe(1);
-      expect(st().loginMessage).toBe('PIN não reconhecido.');
-      expect(st().login('1111').ok).toBe(true);
-    });
-
-    it('gravação que falha fecha o login (não deixa o bloqueio só na memória) e reabre quando a gravação volta', async () => {
-      mode = 'fail';
-      act(() => { st().login('0000'); });
-      await settle();
-      expect(st().loginSaveFailed).toBe(true);
-      // gravação perdida: o resultado da tentativa nunca é informado, só que o login está fechado
-      expect(st().loginMessage).toMatch(/gravar a segurança/);
-      expect(st().loginMessage).not.toMatch(/PIN não reconhecido/);
-      const refused = st().login('1111');
-      expect(refused.ok).toBe(false);
-      expect(refused.ok === false && refused.error).toMatch(/gravar a segurança/);
+      expect((await tryLogin('1111')).ok).toBe(false); // recusada: ainda gravando
       expect(st().currentUserId).toBeNull();
-      mode = 'auto'; // armazenamento voltou
-      await settle(); // a recusa acima já disparou uma nova gravação de conferência
-      expect(st().loginSaveFailed).toBe(false);
+      expect(st().loginFailures).toBe(1); // a segunda não foi contada
+      await finish(first.promise);
       expect(stored()?.loginFailures).toBe(1);
-      expect(st().login('1111').ok).toBe(true);
+      expect(first.box.result).toMatchObject({ ok: false, error: 'PIN não reconhecido.' });
+      mode = 'auto';
+      expect((await tryLogin('1111')).ok).toBe(true);
     });
 
-    it('encerramento antes do fim da gravação: perde só a tentativa em voo, e nenhuma outra entrou nesse intervalo', async () => {
+    it('P1-04: PIN certo e errado são idênticos até a gravação (sem sessão, sem resposta) e só depois divergem', async () => {
+      mode = 'hold';
+      const observe = () => ({ saving: st().loginSaving, user: st().currentUserId, failures: st().loginFailures });
+      const wrongOne = startAttempt('0000');
+      const wrongView = observe();
+      await finish(wrongOne.promise);
+      act(() => useTcheStore.setState({ loginFailures: 0, loginLockMs: 0 } as never));
+      const rightOne = startAttempt('1111');
+      const rightView = observe();
+      // antes do commit: o mesmo estado observável e nenhuma resposta, para o certo e para o errado
+      expect(rightView).toEqual(wrongView);
+      expect(rightView.user).toBeNull();
+      expect(rightOne.box.settled).toBe(false);
+      expect(st().currentUserId).toBeNull();
+      await finish(rightOne.promise);
+      expect(rightOne.box.result?.ok).toBe(true);
+      expect(st().currentUserId).not.toBeNull();
+      expect(st().loginFailures).toBe(0); // a tentativa reservada foi devolvida
+    });
+
+    it('P1-04: a sessão só abre depois que a reserva da tentativa está no disco', async () => {
+      await wrong(2);
+      mode = 'hold';
+      const right = startAttempt('1111');
+      expect(stored()?.loginFailures).toBe(2); // reserva (3) ainda não chegou ao disco
+      expect(st().currentUserId).toBeNull();
+      await release();
+      expect(stored()?.loginFailures).toBe(3); // reserva gravada...
+      await finish(right.promise);
+      expect(st().currentUserId).not.toBeNull(); // ...e só então a sessão
+    });
+
+    it('P1-04: encerrar durante a gravação não deixa obter o resultado de uma tentativa não contabilizada', async () => {
       await wrong(4); // 4 falhas gravadas
       expect(stored()?.loginFailures).toBe(4);
       mode = 'hold';
-      act(() => { st().login('0000'); }); // 5ª: bloqueio criado na memória, gravação pendente
+      const fifth = startAttempt('0000'); // 5ª: reserva só na memória
       expect(st().loginLockMs).toBe(30_000);
-      expect(st().loginMessage).toBeNull(); // nada foi informado ao usuário: a tentativa perdida nunca "existiu" para ele
-      expect(st().login('1111').ok).toBe(false);
-      expect(stored()?.loginLockMs).toBe(0); // o que está no disco ainda não tem o bloqueio
-      // o app é encerrado agora: o que vale é o disco
+      expect(fifth.box.settled).toBe(false); // quem tentou nunca recebeu resposta
+      expect(stored()?.loginLockMs).toBe(0);
+      await reopen(); // o app é encerrado agora: vale o disco
+      expect(st().loginFailures).toBe(4);
+      expect(fifth.box.settled).toBe(false); // continua sem resposta: nada vazou
+      // idem com o PIN certo: sem sessão e sem resposta
+      const right = startAttempt('1111');
+      expect(right.box.settled).toBe(false);
+      expect(st().currentUserId).toBeNull();
       await reopen();
-      expect(st().loginFailures).toBe(4); // perdeu uma, e só uma
-      expect(st().login('1111').ok).toBe(true);
+      expect(st().currentUserId).toBeNull();
+      expect(right.box.settled).toBe(false);
+      await release();
     });
 
-    it('tela de login: sem resposta definitiva antes do commit, teclado parado durante a gravação, rejeição só depois', async () => {
+    it('P1-04: gravação que falha mantém o login fechado, sem sessão e sem dizer se o PIN estava certo (certo ou errado)', async () => {
+      mode = 'fail';
+      for (const pin of ['0000', '1111']) {
+        const res = await tryLogin(pin);
+        expect(res.ok).toBe(false);
+        expect(res.ok === false && res.error).toMatch(/gravar a segurança/);
+        expect(res.ok === false && res.error).not.toMatch(/PIN não reconhecido/);
+        expect(st().currentUserId).toBeNull();
+        expect(st().loginSaveFailed).toBe(true);
+      }
+      mode = 'auto'; // armazenamento voltou
+      const back = await tryLogin('1111');
+      expect(back.ok).toBe(true);
+      expect(st().loginSaveFailed).toBe(false);
+    });
+
+    it('tela de login: PIN certo e errado ficam em "Verificando..." sem sessão nem rejeição antes do commit', async () => {
       (HTMLImageElement.prototype as unknown as { decode: () => Promise<void> }).decode = () => Promise.resolve();
       mode = 'hold';
       render(<LoginScreen />);
@@ -241,6 +292,18 @@ describe('bloqueio progressivo do login por PIN', () => {
       await settle();
       await act(async () => { await Promise.resolve(); });
       expect(screen.getByText('PIN não reconhecido.')).toBeTruthy();
+      // PIN certo: o mesmo "Verificando..." e nenhuma sessão até gravar
+      cleanup();
+      render(<LoginScreen />);
+      for (const d of ['1', '1', '1', '1']) act(() => { press2(d); });
+      expect(screen.queryByText(/PIN não reconhecido/)).toBeNull();
+      expect(screen.getByText('Verificando...')).toBeTruthy();
+      expect(st().currentUserId).toBeNull();
+      await release();
+      await settle();
+      await act(async () => { await Promise.resolve(); });
+      expect(st().currentUserId).not.toBeNull();
+      function press2(d: string) { fireEvent.click(screen.getByRole('button', { name: d })); }
     });
 
     it('bloqueio gravado sobrevive à reabertura; o que ficou pendente não aparece como confirmado', async () => {
@@ -248,7 +311,7 @@ describe('bloqueio progressivo do login por PIN', () => {
       expect(stored()?.loginLockMs).toBe(30_000);
       await reopen();
       expect(st().loginLockMs).toBe(30_000);
-      expect(st().login('1111').ok).toBe(false);
+      expect((await tryLogin('1111')).ok).toBe(false);
     });
   });
 
