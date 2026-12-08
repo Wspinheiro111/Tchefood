@@ -115,6 +115,7 @@ import {
   type CourierSettlePendingEntry,
   type CourierSettleResult,
 } from '../lib/sync/courierSettle';
+import { loginLockMs, loginLockRemainingMs, monotonicNow } from '../lib/loginLock';
 import { adaptTable, MERGE, mergeCashback, mergeRows, mergeStaffWithoutPins, mergeStaffWithPins, pendingRowKeys, type CloudCashback, type CloudSnapshot } from '../lib/sync/cloudPull';
 import { applyKegCancel, applyKegSale, resolveKegVolume, withRemaining } from '../lib/kegs';
 import { generateTicketToken, isValidTicketToken, normalizeTicketToken } from '../lib/eventTickets';
@@ -484,6 +485,19 @@ interface DeviceSlice {
   lateItemsOrderIds?: UUID[];
   managerPinFailures: number;
   managerPinLockedUntil: number | null;
+  /**
+   * Falhas seguidas do login por PIN neste aparelho e a duração (ms) da espera em vigor (loginLock.ts).
+   * A espera é medida por relógio monotônico, não pela hora do sistema. Opcionais: aparelho antigo não tem.
+   */
+  loginFailures?: number;
+  loginLockMs?: number;
+  /**
+   * Só na memória (fora do `partialize`): uma tentativa de login ainda está sendo gravada no aparelho
+   * (`loginSaving`) ou a gravação falhou (`loginSaveFailed`). Enquanto isso o login não aceita nova tentativa
+   * e nenhuma sessão é aberta nem resposta sobre o PIN é dada (GPT, rodadas 2 a 5 do PR #88, P1-04).
+   */
+  loginSaving?: boolean;
+  loginSaveFailed?: boolean;
   soundEnabled: boolean;
   hydrated: boolean;
   /** Sequencial de numeração da NFC-e (série 1) deste aparelho emissor. */
@@ -552,7 +566,13 @@ interface DeviceSlice {
 }
 
 interface Actions {
+  /** Abre a sessão pelo PIN, sem política de tentativas (uso interno e de testes). A tela usa `attemptLogin`. */
   login: (pin: string) => ActionResult<StaffUser>;
+  /**
+   * Tentativa de login da tela, com bloqueio progressivo. A tentativa é reservada (contada como falha) e gravada
+   * no aparelho ANTES de o PIN ser conferido; só depois da gravação confirmada o resultado, certo ou errado, sai.
+   */
+  attemptLogin: (pin: string) => Promise<ActionResult<StaffUser>>;
   logout: () => ActionResult;
 
   openTable: (tableId: UUID, customerCount: number, customerCpf: string | null) => ActionResult<Order>;
@@ -936,6 +956,26 @@ function initialData(): DataSlice {
   return createSeedData();
 }
 
+/**
+ * Início (relógio monotônico) da espera do login em vigor. Só existe na memória: ao abrir o app de novo
+ * ele some e a espera recomeça inteira (loginLock.ts). `failures` amarra o relógio à falha que o criou.
+ */
+/** Leitura da nuvem que chegou com o login gravando: guardada e aplicada quando ele termina (a mais nova vale). */
+let deferredCloudSnapshot: CloudSnapshot | null = null;
+/** Liga só enquanto o próprio login aplica a leitura guardada (o store a recusaria por `loginSaving`). */
+let applyingDeferredSnapshot = false;
+let loginLockClock: { failures: number; startedAt: number } | null = null;
+
+/**
+ * Política da tentativa de login (PR #88): a tentativa é reservada e gravada antes de o PIN ser conferido, igual
+ * para PIN certo e errado. Enquanto grava, `loginSaving` recusa novas tentativas e nada é informado; se a gravação
+ * falhar (armazenamento cheio, recusado, só na memória), `loginSaveFailed` fecha o login até uma gravação dar
+ * certo. Encerrar o app no meio da gravação não revela nada: o resultado nunca chegou a existir para quem tentou.
+ */
+const LOGIN_SAVE_FAILED_MESSAGE = 'Não foi possível gravar a segurança do login neste aparelho. Libere espaço, feche e abra o app e tente de novo.';
+/** Leitura da nuvem recusada só porque o login está gravando; a próxima rodada da sincronização lê de novo. */
+export const LOGIN_SYNC_DEFERRED_MESSAGE = 'Login em andamento: a leitura da nuvem será refeita em instantes.';
+
 function initialDevice(): DeviceSlice {
   return {
     currentUserId: null,
@@ -954,6 +994,10 @@ function initialDevice(): DeviceSlice {
     courierSettledRecently: [],
     managerPinFailures: 0,
     managerPinLockedUntil: null,
+    loginFailures: 0,
+    loginLockMs: 0,
+    loginSaving: false,
+    loginSaveFailed: false,
     soundEnabled: true,
     hydrated: false,
     nfceSeq: 1000,
@@ -1561,6 +1605,96 @@ export const useTcheStore = create<TcheState>()(
       // -----------------------------------------------------------------------
       // Helpers internos
       // -----------------------------------------------------------------------
+      /**
+       * Aplica a leitura da nuvem que chegou com o login gravando. O login a aplica ANTES de decidir (pontos de
+       * revalidação), então uma desativação ou troca de PIN recebida antes da conclusão vale na decisão (GPT, rodada 11,
+       * P1-11 residual). A leitura é completa e a nuvem a entrega de novo na próxima rodada, então uma interrupção
+       * antes disso não perde nada (P2-12 residual).
+       */
+      const applyDeferredSnapshot = () => {
+        if (!deferredCloudSnapshot) return;
+        const snap = deferredCloudSnapshot;
+        deferredCloudSnapshot = null;
+        applyingDeferredSnapshot = true;
+        try {
+          const r = get().applyCloudSnapshot(snap);
+          if (!r.ok) get().setPullError(r.error, 'catalog');
+        } finally {
+          applyingDeferredSnapshot = false;
+        }
+      };
+
+      /**
+       * Tentativa de login: reserva gravada, PIN conferido e, se certo, o contador zerado gravado e confirmado ANTES
+       * de a sessão abrir. A sessão NUNCA vai ao disco (fora do `partialize`): reabrir o app por completo pede o PIN
+       * de novo (decisão do Will, 08/12/2026; GPT, rodada 13 do PR #88, P1-11). Assim não existe sessão rejeitada que
+       * uma reabertura possa recuperar, e a única coisa durável do login é o contador, que a reserva já protege.
+       */
+      const runLoginAttempt = async (pin: string): Promise<ActionResult<StaffUser>> => {
+        // A tentativa anterior ainda está sendo gravada: nenhuma tentativa nova entra.
+        if (get().loginSaving) return fail('Gravando a tentativa anterior. Aguarde um instante.');
+        if (get().loginSaveFailed) {
+          // Gravação anterior falhou: o login só reabre quando uma gravação dá certo.
+          set({ loginSaving: true });
+          const retried = await awaitPersisted();
+          set({ loginSaving: false, loginSaveFailed: !retried });
+          if (!retried) return fail(LOGIN_SAVE_FAILED_MESSAGE);
+        }
+        const mono = monotonicNow();
+        const lockMs = get().loginLockMs ?? 0;
+        const failuresNow = get().loginFailures ?? 0;
+        // Espera ainda sem relógio (app recém-aberto): recomeça inteira a partir desta tentativa.
+        if (lockMs > 0 && (!loginLockClock || loginLockClock.failures !== failuresNow)) loginLockClock = { failures: failuresNow, startedAt: mono };
+        const left = loginLockRemainingMs(lockMs, lockMs > 0 ? loginLockClock?.startedAt ?? null : null, mono);
+        if (left > 0) return fail(`Muitas tentativas. Aguarde ${Math.ceil(left / 1000)}s para tentar de novo.`);
+        // Reserva: toda tentativa conta como falha e é gravada ANTES de o PIN ser conferido.
+        const failures = failuresNow + 1;
+        const ms = loginLockMs(failures);
+        // O relógio da espera só começa depois da gravação confirmada (rodada 6, P2-07).
+        loginLockClock = null;
+        set({ loginFailures: failures, loginLockMs: ms, loginSaving: true });
+        const refused = async (): Promise<ActionResult<StaffUser>> => {
+          loginLockClock = ms > 0 ? { failures, startedAt: monotonicNow() } : null;
+          set({ loginSaving: false, loginSaveFailed: false });
+          return fail(ms > 0 ? `PIN não reconhecido. Aguarde ${Math.ceil(ms / 1000)}s para tentar de novo.` : 'PIN não reconhecido.');
+        };
+        const closed = (): ActionResult<StaffUser> => {
+          set({ loginSaving: false, loginSaveFailed: true });
+          return fail(LOGIN_SAVE_FAILED_MESSAGE);
+        };
+        if (!(await awaitPersisted())) return closed(); // sem gravação durável não há sessão nem resposta
+        applyDeferredSnapshot(); // cadastros recebidos durante a gravação valem antes de conferir o PIN
+        const valid = () => get().staff.find((s) => s.active && s.pin_code === pin && s.pin_code.length === pin.length);
+        const user = valid();
+        if (!user) return refused();
+        // Conferência com os cadastros recebidos até aqui; entre ela e o início da gravação não há espera.
+        applyDeferredSnapshot();
+        const again = get().staff.find((s) => s.id === user.id && s.active && s.pin_code === pin);
+        if (!again) return refused(); // a reserva já está no disco: nada a restaurar
+        // PONTO DE AUTORIZAÇÃO DA ZERAGEM (rodada 14, P2-09). A conferência síncrona logo acima (cadastro ativo, PIN
+        // igual, com os cadastros recebidos até aqui) autoriza a gravação do contador zerado que começa nesta linha:
+        // awaitPersisted chama setItem sem nenhuma espera antes, e as repetições internas dele regravam o mesmo zero,
+        // com os cadastros parados (leitura da nuvem adiada enquanto o login grava). Nenhum outro caminho grava um
+        // contador menor que a reserva.
+        // Resultado confirmado: sucesso. Resultado ambíguo (gravação perdida, ou feita sem leitura de volta): login
+        // fechado, sem sessão, e a memória mantém a reserva; a próxima gravação que funcionar volta a gravá-la. Se
+        // nenhuma funcionar e o app reiniciar, o disco tem a reserva ou o zero, e os dois valem: o zero só existe
+        // depois de um PIN conferido, como num login certo (política da rodada 14). Não há gravação
+        // compensatória.
+        loginLockClock = null;
+        if (!(await awaitPersisted({ loginFailures: 0, loginLockMs: 0 } as Partial<TcheState>))) return closed();
+        set({ loginFailures: 0, loginLockMs: 0, currentUserId: again.id });
+        // Revogação recebida durante a gravação é posterior à conclusão (a sessão nem está no disco): tratada como a de
+        // qualquer sessão aberta e o resultado não é de sucesso.
+        applyDeferredSnapshot();
+        set({ loginSaving: false, loginSaveFailed: false });
+        if (get().currentUserId !== again.id || !valid()) {
+          set({ currentUserId: null });
+          return fail('Este acesso não está mais ativo.');
+        }
+        return { ok: true, data: again };
+      };
+
       const currentUser = (): StaffUser | null => {
         const id = get().currentUserId;
         return get().staff.find((s) => s.id === id && s.active) ?? null;
@@ -2160,6 +2294,20 @@ export const useTcheStore = create<TcheState>()(
           if (user.pin_code.length !== pin.length) return fail('PIN não reconhecido.');
           set({ currentUserId: user.id });
           return { ok: true, data: user };
+        },
+
+        attemptLogin: async (pin) => {
+          try {
+            return await runLoginAttempt(pin);
+          } finally {
+            // Atualização da nuvem que chegou com o login gravando: aplicada agora, sem descartar (GPT, rodada 10, P2-12).
+            if (!get().loginSaving && deferredCloudSnapshot) {
+              const snap = deferredCloudSnapshot;
+              deferredCloudSnapshot = null;
+              const r = get().applyCloudSnapshot(snap);
+              if (!r.ok) get().setPullError(r.error, 'catalog');
+            }
+          }
         },
 
         logout: () => {
@@ -4976,6 +5124,14 @@ export const useTcheStore = create<TcheState>()(
           if (!state.cloud || snapshot.tenant.id !== state.tenant.id || state.cloud.tenant_id !== state.tenant.id) {
             return fail('Os dados da nuvem não são da loja deste aparelho.');
           }
+          // Login gravando (alguns milissegundos): os cadastros não mudam no meio da conclusão. A leitura (já validada
+          // como desta loja) fica guardada e o login a aplica nos pontos de decisão; o resultado NÃO é de sucesso,
+          // porque nada foi aplicado ainda: o laço da nuvem registra o aviso e lê de novo na próxima rodada
+          // (GPT, rodadas 10 e 11 do PR #88, P2-12).
+          if (state.loginSaving && !applyingDeferredSnapshot) {
+            deferredCloudSnapshot = snapshot;
+            return fail(LOGIN_SYNC_DEFERRED_MESSAGE);
+          }
           const pending = pendingRowKeys([...state.outbox, ...(state.syncRejected ?? []).map((r) => r.event)]);
           const tenant: Tenant = pending.has(`tenants:${state.tenant.id}`) ? state.tenant : { ...state.tenant, ...snapshot.tenant };
           const team = mergeStaffWithoutPins(state.staff, snapshot.staff, pending);
@@ -7191,15 +7347,20 @@ export const useTcheStore = create<TcheState>()(
       // v10 = entrega própria; v11 = avaliações dos clientes; v12 = resgate de cashback pela função do servidor.
       version: 12,
       migrate: (persisted, version) => migratePersisted(persisted, version) as TcheState,
+      // Sessão de versões anteriores que ainda esteja no disco não vale: reabrir pede o PIN (PR #88, P1-11).
+      merge: (persisted, current) => ({ ...current, ...(persisted as Partial<TcheState>), currentUserId: null }),
       storage: createJSONStorage(() => idbPersistStorage),
       partialize: (s) => {
         // Persistimos dados + estado do aparelho; funções e flag de hidratação ficam de fora.
-        const { hydrated: _h, ...rest } = s;
+        // A sessão (`currentUserId`) também fica de fora: reabrir o app pede o PIN de novo (PR #88, P1-11).
+        const { hydrated: _h, loginSaving: _ls, loginSaveFailed: _lf, currentUserId: _cu, ...rest } = s;
         const data: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(rest)) if (typeof v !== 'function') data[k] = v;
         return data as Partial<TcheState>;
       },
       onRehydrateStorage: () => () => {
+        // Estado novo vindo do armazenamento: o relógio monotônico da sessão anterior não vale mais.
+        loginLockClock = null;
         // Com o fallback síncrono (localStorage), este callback roda ainda dentro de
         // create(), antes de useTcheStore existir; adiamos para depois da atribuição.
         // Sessão salva antes de cloudTenantId existir: a loja dos dados é a da sessão.
@@ -7238,7 +7399,7 @@ useTcheStore.subscribe((state) => {
  * IndexedDB e o localStorage recusaram (o adaptador do persist cai para a memória sem avisar; Codex no PR #54),
  * e quando a leitura de volta, a mesma da reabertura do app, não devolve o que foi gravado (GPT, rodada 18 do PR #54).
  */
-export async function awaitPersisted(): Promise<boolean> {
+export async function awaitPersisted(overrides?: Partial<TcheState>): Promise<boolean> {
   try {
     const o = useTcheStore.persist.getOptions();
     if (!o.storage || !o.name) return false;
@@ -7247,7 +7408,8 @@ export async function awaitPersisted(): Promise<boolean> {
     // Outra gravação do persist (a leitura da nuvem a cada 10 s) pode cair entre a gravação e a leitura de volta:
     // tenta de novo com o estado de agora, até 3 vezes.
     for (let attempt = 0; attempt < 3; attempt++) {
-      const state = o.partialize ? o.partialize(useTcheStore.getState()) : useTcheStore.getState();
+      const current = { ...useTcheStore.getState(), ...(overrides ?? {}) } as TcheState;
+      const state = o.partialize ? o.partialize(current) : current;
       const value = { state, version: o.version };
       await o.storage.setItem(o.name, value);
       if (storedOnlyInMemory(o.name) || getStorageStatus() !== 'ok') return false;
