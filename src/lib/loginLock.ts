@@ -26,7 +26,9 @@
  *    reserva (`loginTxn`), SEM sessão; 2) sessão e registro limpo, depois de uma revalidação imediata. A sessão só chega ao
  *    disco na 2ª, então o disco nunca tem sessão de autenticação rejeitada; qualquer reabertura que encontre o registro
  *    restaura a reserva e não abre sessão, sem consultar o cadastro salvo (que pode estar desatualizado). Leituras
- *    da nuvem que chegam com o login gravando são guardadas e aplicadas quando ele termina (P2-12), nunca descartadas.
+ *    da nuvem que chegam com o login gravando são recusadas com aviso (a sincronização lê de novo na rodada seguinte), guardadas
+ *    e aplicadas pelo login ANTES de decidir (antes de conferir o PIN e no ponto de conclusão); uma revogação que chegue
+ *    durante a gravação da sessão derruba o resultado (reserva volta, sem sessão) (P1-11 e P2-12, rodada 11).
  *  - Funciona sem internet. Não depende de relógio do servidor.
  * Limite desta proteção: ela é local. Quem apaga os dados do app (ou limpa o IndexedDB) zera o
  * contador, e duas abas do navegador na mesma loja contam separado. Ela segura tentativa de

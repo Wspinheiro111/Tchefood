@@ -9,7 +9,7 @@ import { createJSONStorage, type StateStorage } from 'zustand/middleware';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LOGIN_LOCK_MAX_MS, loginLockMs, loginLockRemainingMs } from '../lib/loginLock';
 import { LoginScreen } from '../screens/LoginScreen';
-import { useTcheStore } from '../store/useTcheStore';
+import { LOGIN_SYNC_DEFERRED_MESSAGE, useTcheStore } from '../store/useTcheStore';
 
 const st = () => useTcheStore.getState();
 const KEY = useTcheStore.persist.getOptions().name!;
@@ -504,25 +504,81 @@ describe('bloqueio progressivo do login por PIN', () => {
         };
         const link = () => act(() => useTcheStore.setState({ cloud: { url: 'https://x.supabase.co', anon_key: 'a', email: 'a@b', access_token: 'j', refresh_token: 'r', expires_at: 9e9, tenant_id: st().tenant.id } } as never));
 
-        it('atualização válida durante o login não é descartada: aplicada quando ele termina e a desativação vale (sem sessão)', async () => {
+        const idOf1111 = () => st().staff.find((u) => u.pin_code === '1111')!.id;
+
+        it('atualização recebida com o login gravando é identificada como adiada (não é sucesso) e não muda nada na hora', async () => {
           link();
           const right = await heldFinal();
-          const id = st().staff.find((u) => u.pin_code === '1111')!.id;
-          const res = st().applyCloudSnapshot(snapshotOfDemo(st().tenant.id, id));
-          expect(res.ok).toBe(true);
-          expect(st().staff.find((u) => u.id === id)!.active).toBe(true); // ainda não mexeu no meio da conclusão
+          const before = st().staff;
+          const res = st().applyCloudSnapshot(snapshotOfDemo(st().tenant.id, idOf1111()));
+          expect(res.ok).toBe(false);
+          expect(res.ok === false && res.error).toBe(LOGIN_SYNC_DEFERRED_MESSAGE);
+          expect(st().staff).toBe(before);
           await finish(right.promise);
-          await microtasks();
-          expect(st().staff.find((u) => u.id === id)!.active).toBe(false); // aplicada depois
-          expect(st().currentUserId).toBeNull(); // pessoa desativada não fica com a sessão
         });
 
-        it('atualização de outra loja durante o login é recusada na hora', async () => {
+        it('P1-11: desativação recebida ANTES da conclusão (durante a 1ª gravação): login recusado, 5 falhas e 30 s preservadas, sem sessão no disco nem depois de reiniciar', async () => {
+          link();
+          const right = await heldFinal();
+          const id = idOf1111();
+          st().applyCloudSnapshot(snapshotOfDemo(st().tenant.id, id));
+          await finish(right.promise);
+          expect(right.box.result?.ok).toBe(false);
+          expect(right.box.result?.ok === false && right.box.result.error).toBe('PIN não reconhecido. Aguarde 30s para tentar de novo.');
+          expect(st().staff.find((u) => u.id === id)!.active).toBe(false);
+          expect(st().currentUserId).toBeNull();
+          expect(st().loginFailures).toBe(5);
+          expect(st().loginLockMs).toBe(30_000);
+          expect(stored()?.currentUserId ?? null).toBeNull();
+          expect(stored()?.loginFailures).toBe(5);
+          await reopen();
+          expect(st().currentUserId).toBeNull();
+          expect(st().loginFailures).toBe(5);
+        });
+
+        it('P1-11: desativação recebida DURANTE a gravação da sessão: resultado de recusa, reserva preservada, nenhuma sessão na memória nem no disco', async () => {
+          link();
+          await wrong(4);
+          mode = 'holdSession';
+          const right = startAttempt('1111');
+          await microtasks();
+          const id = idOf1111();
+          expect(stored()?.currentUserId ?? null).toBeNull(); // sessão ainda não gravada
+          st().applyCloudSnapshot(snapshotOfDemo(st().tenant.id, id));
+          mode = 'auto';
+          await finish(right.promise);
+          expect(right.box.result?.ok).toBe(false);
+          expect(st().staff.find((u) => u.id === id)!.active).toBe(false);
+          expect(st().currentUserId).toBeNull();
+          expect(st().loginFailures).toBe(5);
+          expect(st().loginLockMs).toBe(30_000);
+          expect(stored()?.currentUserId ?? null).toBeNull();
+          expect(stored()?.loginFailures).toBe(5);
+          await reopen();
+          expect(st().currentUserId).toBeNull();
+          expect(st().loginFailures).toBe(5);
+        });
+
+        it('atualização sem relação com a pessoa, recebida durante o login: o login conclui e a atualização é aplicada, não descartada', async () => {
+          link();
+          const right = await heldFinal();
+          const snap = snapshotOfDemo(st().tenant.id) as { tenant: { name: string } };
+          snap.tenant = { ...snap.tenant, name: 'Nome novo da nuvem' };
+          expect(st().applyCloudSnapshot(snap as never).ok).toBe(false);
+          await finish(right.promise);
+          expect(right.box.result?.ok).toBe(true);
+          expect(st().tenant.name).toBe('Nome novo da nuvem');
+          expect(st().currentUserId).not.toBeNull();
+          expect(st().loginFailures).toBe(0);
+        });
+
+        it('atualização de outra loja durante o login é recusada na hora e não fica guardada', async () => {
           link();
           const right = await heldFinal();
           const res = st().applyCloudSnapshot(snapshotOfDemo('99999999-9999-4999-8999-999999999999'));
-          expect(res.ok).toBe(false);
+          expect(res.ok === false && res.error).toMatch(/não são da loja/);
           await finish(right.promise);
+          expect(right.box.result?.ok).toBe(true);
         });
 
         it('fora do login o comportamento original é o mesmo (aplica na hora)', () => {

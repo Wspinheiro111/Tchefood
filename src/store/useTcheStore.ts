@@ -968,6 +968,8 @@ function initialData(): DataSlice {
  */
 /** Leitura da nuvem que chegou com o login gravando: guardada e aplicada quando ele termina (a mais nova vale). */
 let deferredCloudSnapshot: CloudSnapshot | null = null;
+/** Liga só enquanto o próprio login aplica a leitura guardada (o store a recusaria por `loginSaving`). */
+let applyingDeferredSnapshot = false;
 let loginLockClock: { failures: number; startedAt: number } | null = null;
 
 /**
@@ -977,6 +979,8 @@ let loginLockClock: { failures: number; startedAt: number } | null = null;
  * certo. Encerrar o app no meio da gravação não revela nada: o resultado nunca chegou a existir para quem tentou.
  */
 const LOGIN_SAVE_FAILED_MESSAGE = 'Não foi possível gravar a segurança do login neste aparelho. Libere espaço, feche e abra o app e tente de novo.';
+/** Leitura da nuvem recusada só porque o login está gravando; a próxima rodada da sincronização lê de novo. */
+export const LOGIN_SYNC_DEFERRED_MESSAGE = 'Login em andamento: a leitura da nuvem será refeita em instantes.';
 
 function initialDevice(): DeviceSlice {
   return {
@@ -1609,6 +1613,25 @@ export const useTcheStore = create<TcheState>()(
       // Helpers internos
       // -----------------------------------------------------------------------
       /**
+       * Aplica a leitura da nuvem que chegou com o login gravando. O login a aplica ANTES de decidir (pontos de
+       * revalidação), então uma desativação ou troca de PIN recebida antes da conclusão vale na decisão (GPT, rodada 11,
+       * P1-11 residual). A leitura é completa e a nuvem a entrega de novo na próxima rodada, então uma interrupção
+       * antes disso não perde nada (P2-12 residual).
+       */
+      const applyDeferredSnapshot = () => {
+        if (!deferredCloudSnapshot) return;
+        const snap = deferredCloudSnapshot;
+        deferredCloudSnapshot = null;
+        applyingDeferredSnapshot = true;
+        try {
+          const r = get().applyCloudSnapshot(snap);
+          if (!r.ok) get().setPullError(r.error, 'catalog');
+        } finally {
+          applyingDeferredSnapshot = false;
+        }
+      };
+
+      /**
        * Tentativa de login: reserva gravada, PIN conferido e, se certo, conclusão em DUAS gravações em que a sessão só
        * chega ao disco na última, já revalidada (GPT, rodada 10 do PR #88, P1-11): 1) contador zerado + registro da
        * reserva (`loginTxn`), SEM sessão; 2) sessão, registro limpo. Qualquer reabertura que encontre o registro
@@ -1647,6 +1670,7 @@ export const useTcheStore = create<TcheState>()(
           return fail(LOGIN_SAVE_FAILED_MESSAGE);
         };
         if (!(await awaitPersisted())) return closed(); // sem gravação durável não há sessão nem resposta
+        applyDeferredSnapshot(); // cadastros recebidos durante a gravação valem antes de conferir o PIN
         const valid = () => get().staff.find((s) => s.active && s.pin_code === pin && s.pin_code.length === pin.length);
         const user = valid();
         if (!user) return refused();
@@ -1654,7 +1678,9 @@ export const useTcheStore = create<TcheState>()(
         loginLockClock = null;
         const first = await awaitPersisted({ loginFailures: 0, loginLockMs: 0, loginTxn: { failures, lockMs: ms, userId: user.id } } as Partial<TcheState>);
         if (!first) return closed();
-        // Revalidação imediata (sem espera entre ela e o início da gravação 2; a nuvem está congelada).
+        // Ponto de conclusão: cadastros recebidos até aqui valem; a revalidação e o início da gravação 2 não têm espera
+        // entre si. O que chegar depois é revogação posterior e é tratada logo após a gravação.
+        applyDeferredSnapshot();
         const again = get().staff.find((s) => s.id === user.id && s.active && s.pin_code === pin);
         if (!again) {
           // Autenticação rejeitada: a reserva volta por cima do registro. Se falhar, o registro no disco restaura.
@@ -1664,7 +1690,16 @@ export const useTcheStore = create<TcheState>()(
         // Gravação 2: a sessão. Só depois de confirmada o sucesso é informado e a memória muda.
         const second = await awaitPersisted({ loginFailures: 0, loginLockMs: 0, currentUserId: again.id, loginTxn: null } as Partial<TcheState>);
         if (!second) return closed(); // disco com o registro: a reabertura restaura a reserva, sem sessão
-        set({ loginFailures: 0, loginLockMs: 0, loginTxn: null, currentUserId: again.id, loginSaving: false, loginSaveFailed: false });
+        set({ loginFailures: 0, loginLockMs: 0, loginTxn: null, currentUserId: again.id });
+        // Revogação recebida durante a gravação da sessão: aplicada agora. Se tirou esta pessoa, o resultado não é
+        // sucesso: a reserva volta, é gravada por cima da sessão e nenhuma sessão fica.
+        applyDeferredSnapshot();
+        if (get().currentUserId !== again.id || !valid()) {
+          set({ loginFailures: failures, loginLockMs: ms, currentUserId: null });
+          if (!(await awaitPersisted())) return closed();
+          return refused();
+        }
+        set({ loginSaving: false, loginSaveFailed: false });
         return { ok: true, data: again };
       };
 
@@ -5097,12 +5132,13 @@ export const useTcheStore = create<TcheState>()(
           if (!state.cloud || snapshot.tenant.id !== state.tenant.id || state.cloud.tenant_id !== state.tenant.id) {
             return fail('Os dados da nuvem não são da loja deste aparelho.');
           }
-          // Login gravando (alguns milissegundos): os cadastros não mudam no meio da conclusão. A atualização
-          // (já validada como desta loja) fica guardada e é aplicada quando o login termina, sem descartar
-          // (GPT, rodada 10 do PR #88, P2-12). `unknownStaff` do resultado real vem na aplicação adiada.
-          if (state.loginSaving) {
+          // Login gravando (alguns milissegundos): os cadastros não mudam no meio da conclusão. A leitura (já validada
+          // como desta loja) fica guardada e o login a aplica nos pontos de decisão; o resultado NÃO é de sucesso,
+          // porque nada foi aplicado ainda: o laço da nuvem registra o aviso e lê de novo na próxima rodada
+          // (GPT, rodadas 10 e 11 do PR #88, P2-12).
+          if (state.loginSaving && !applyingDeferredSnapshot) {
             deferredCloudSnapshot = snapshot;
-            return { ok: true, data: { unknownStaff: 0 } };
+            return fail(LOGIN_SYNC_DEFERRED_MESSAGE);
           }
           const pending = pendingRowKeys([...state.outbox, ...(state.syncRejected ?? []).map((r) => r.event)]);
           const tenant: Tenant = pending.has(`tenants:${state.tenant.id}`) ? state.tenant : { ...state.tenant, ...snapshot.tenant };
