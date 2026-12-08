@@ -148,7 +148,7 @@ describe('bloqueio progressivo do login por PIN', () => {
 
   // ---------- P1-04: o bloqueio só vale depois de gravado ----------
   describe('gravação durável da tentativa errada (P1-04, rodada 2 do PR #88)', () => {
-    type Mode = 'auto' | 'hold' | 'fail' | 'holdZero' | 'dropZero';
+    type Mode = 'auto' | 'hold' | 'fail' | 'holdZero' | 'dropZero' | 'holdSession' | 'dropSession';
     const disk = new Map<string, string>();
     let mode: Mode = 'auto';
     let held: Array<() => void> = [];
@@ -162,6 +162,10 @@ describe('bloqueio progressivo do login por PIN', () => {
           // 'holdZero'/'dropZero' só mexem na gravação do contador zerado (login certo); o resto grava na hora.
           const zeroed = (JSON.parse(v) as { state?: { loginFailures?: number; loginLockMs?: number } }).state;
           const isZero = (zeroed?.loginFailures ?? 0) === 0 && (zeroed?.loginLockMs ?? 0) === 0;
+          // 'holdSession'/'dropSession' só mexem na gravação que traz a SESSÃO (a última da conclusão do login certo).
+          const hasSession = (JSON.parse(v) as { state?: { currentUserId?: string | null } }).state?.currentUserId != null;
+          if (mode === 'dropSession' && hasSession) return resolve();
+          if (mode === 'holdSession' && hasSession) { held.push(commit); return; }
           if (mode === 'dropZero' && isZero) return resolve();
           if (mode === 'hold' || (mode === 'holdZero' && isZero)) held.push(commit); else commit();
         }),
@@ -285,7 +289,7 @@ describe('bloqueio progressivo do login por PIN', () => {
 
     const microtasks = async (n = 30) => { for (let i = 0; i < n; i++) await act(async () => { await Promise.resolve(); }); };
 
-    describe('conclusão do login por PIN certo como uma única gravação (P2-06, P2-09, P2-10)', () => {
+    describe('conclusão do login por PIN certo: a sessão só chega ao disco na última gravação, já revalidada (P2-06, P2-09 a P2-11)', () => {
       const invalidate = {
         'desativação': () => act(() => useTcheStore.setState({ staff: st().staff.map((u) => (u.pin_code === '1111' ? { ...u, active: false } : u)) } as never)),
         'troca de PIN': () => act(() => useTcheStore.setState({ staff: st().staff.map((u) => (u.pin_code === '1111' ? { ...u, pin_code: '1212' } : u)) } as never)),
@@ -313,7 +317,7 @@ describe('bloqueio progressivo do login por PIN', () => {
         expect(right.box.result?.ok).toBe(true);
       });
 
-      it('sucesso informado só com a conclusão já no disco (sessão, contador zerado e registro) e reinício logo depois dá contador zerado', async () => {
+      it('sucesso informado só com a sessão e o contador zerado já no disco (registro limpo) e reinício logo depois dá sessão consistente', async () => {
         const right = await heldFinal();
         await finish(right.promise);
         expect(right.box.result?.ok).toBe(true);
@@ -321,7 +325,7 @@ describe('bloqueio progressivo do login por PIN', () => {
         expect(right.box.storedAtAnswer?.loginFailures).toBe(0);
         expect(right.box.storedAtAnswer?.loginLockMs).toBe(0);
         expect(right.box.storedAtAnswer?.currentUserId).not.toBeNull();
-        expect(right.box.storedAtAnswer?.loginTxn).toMatchObject({ failures: 5, lockMs: 30_000 });
+        expect(right.box.storedAtAnswer?.loginTxn ?? null).toBeNull();
         // reinício imediato, sem esperar nenhuma gravação posterior
         await reopen();
         expect(st().loginFailures).toBe(0);
@@ -394,30 +398,71 @@ describe('bloqueio progressivo do login por PIN', () => {
         });
       }
 
-      it('falha durante a recuperação (a regravação da reserva não grava): login fechado agora; o disco tem a conclusão válida e a reabertura a trata como concluída', async () => {
+      it('P1-11: pessoa desativada depois da primeira gravação e a regravação da reserva não grava: login fechado, sem sessão no disco, e a reabertura NÃO recupera sessão', async () => {
         const right = await heldFinal();
         invalidate['desativação']();
-        mode = 'fail'; // a regravação da reserva não grava; no disco fica a conclusão com o registro
+        mode = 'fail'; // a regravação da reserva não grava; no disco fica só o registro (zerado, sem sessão)
         await release();
         await finish(right.promise);
         expect(right.box.result?.ok === false && right.box.result.error).toMatch(/gravar a segurança/);
         expect(st().currentUserId).toBeNull();
         expect(st().loginSaveFailed).toBe(true);
-        expect(stored()?.loginFailures).toBe(0); // disco: conclusão (zerado + sessão + registro)
-        // o disco guarda o cadastro de antes da mudança da nuvem: a pessoa lá é válida, então a conclusão vale e o
-        // registro só é descartado (a próxima leitura da nuvem tira a sessão se ela de fato foi desativada)
-        await reopen();
-        expect(st().loginFailures).toBe(0);
+        expect(stored()?.currentUserId ?? null).toBeNull(); // nenhuma sessão chegou ao disco
+        expect(stored()?.loginTxn).toMatchObject({ failures: 5, lockMs: 30_000 });
+        await reopen(); // cadastro do disco ainda mostra a pessoa ativa: não vale como prova
+        expect(st().currentUserId).toBeNull();
+        expect(st().loginFailures).toBe(5);
+        expect(st().loginLockMs).toBe(30_000);
         expect(st().loginTxn ?? null).toBeNull();
-        expect(st().currentUserId).not.toBeNull();
       });
 
-      it('reabertura com registro de uma pessoa que não está mais ativa no disco: reserva restaurada e nenhuma sessão', async () => {
+      it('P1-11: troca de PIN depois da primeira gravação e regravação falha: reinício offline sem sessão', async () => {
+        const right = await heldFinal();
+        invalidate['troca de PIN']();
+        mode = 'fail';
+        await release();
+        await finish(right.promise);
+        expect(st().currentUserId).toBeNull();
+        await reopen();
+        expect(st().currentUserId).toBeNull();
+        expect(st().loginFailures).toBe(5);
+      });
+
+      it('encerramento entre as duas gravações (registro no disco, sessão retida): reabertura restaura a reserva, sem sessão', async () => {
         await wrong(4);
-        const staff = st().staff.map((u) => (u.pin_code === '1111' ? { ...u, active: false } : u));
+        mode = 'holdSession';
+        const right = startAttempt('1111');
+        await microtasks();
+        expect(right.box.settled).toBe(false);
+        expect(stored()?.loginTxn).toMatchObject({ failures: 5, lockMs: 30_000 });
+        expect(stored()?.currentUserId ?? null).toBeNull();
+        expect(st().currentUserId).toBeNull();
+        await reopen();
+        expect(st().loginFailures).toBe(5);
+        expect(st().loginLockMs).toBe(30_000);
+        expect(st().currentUserId).toBeNull();
+        mode = 'auto';
+        await release();
+      });
+
+      it('gravação da sessão perdida: nenhum sucesso, login fechado, reabertura com a reserva e sem sessão', async () => {
+        await wrong(4);
+        mode = 'dropSession';
+        const res = await tryLogin('1111');
+        expect(res.ok === false && res.error).toMatch(/gravar a segurança/);
+        expect(st().currentUserId).toBeNull();
+        expect(st().loginFailures).toBe(5);
+        await reopen();
+        expect(st().currentUserId).toBeNull();
+        expect(st().loginFailures).toBe(5);
+        expect(st().loginLockMs).toBe(30_000);
+      });
+
+      it('registro de conclusão no disco: reabertura sempre restaura a reserva, mesmo com a pessoa ativa no cadastro salvo', async () => {
+        await wrong(4);
+        const id = st().staff.find((u) => u.pin_code === '1111')!.id;
         const snapshot = JSON.parse(disk.get(KEY)!);
-        snapshot.state = { ...snapshot.state, staff, loginFailures: 0, loginLockMs: 0, currentUserId: st().staff.find((u) => u.pin_code === '1111')!.id, loginTxn: { failures: 5, lockMs: 30_000, userId: st().staff.find((u) => u.pin_code === '1111')!.id } };
-        disk.set(KEY, JSON.stringify(snapshot));
+        snapshot.state = { ...snapshot.state, loginFailures: 0, loginLockMs: 0, currentUserId: null, loginTxn: { failures: 5, lockMs: 30_000, userId: id } };
         act(() => useTcheStore.setState({ loginFailures: 0, loginLockMs: 0, currentUserId: null } as never));
         disk.set(KEY, JSON.stringify(snapshot));
         await act(async () => { await useTcheStore.persist.rehydrate(); });
@@ -444,13 +489,48 @@ describe('bloqueio progressivo do login por PIN', () => {
         expect(blocked.ok === false && blocked.error).toBe('Muitas tentativas. Aguarde 30s para tentar de novo.');
       });
 
-      it('leitura da nuvem durante o login gravando é adiada: os cadastros não mudam no meio da conclusão', async () => {
-        const right = await heldFinal();
-        const before = st().staff;
-        const res = st().applyCloudSnapshot({} as never);
-        expect(res.ok).toBe(true);
-        expect(st().staff).toBe(before);
-        await finish(right.promise);
+      describe('leitura da nuvem durante o login (P2-12)', () => {
+        const snapshotOfDemo = (tenantId: string, deactivate?: string) => {
+          const s = st();
+          const { focus_nfe_token: _f, csc_id: _i, csc_token: _c, ...tenant } = s.tenant;
+          return {
+            tenant: { ...tenant, id: tenantId },
+            staff: s.staff.map(({ pin_code: _p, ...u }) => (u.id === deactivate ? { ...u, active: false } : u)),
+            terminals: s.terminals, categories: s.categories, products: s.products, modifierGroups: s.modifierGroups,
+            modifierOptions: s.modifierOptions, productModifierGroups: s.productModifierGroups, priceSchedules: s.priceSchedules,
+            tables: s.tables, rolePermissions: s.rolePermissions, suppliers: s.suppliers, supplierProductLinks: s.supplierProductLinks,
+            purchaseInvoices: s.purchaseInvoices, deliveryZones: s.deliveryZones, couriers: s.couriers,
+          } as never;
+        };
+        const link = () => act(() => useTcheStore.setState({ cloud: { url: 'https://x.supabase.co', anon_key: 'a', email: 'a@b', access_token: 'j', refresh_token: 'r', expires_at: 9e9, tenant_id: st().tenant.id } } as never));
+
+        it('atualização válida durante o login não é descartada: aplicada quando ele termina e a desativação vale (sem sessão)', async () => {
+          link();
+          const right = await heldFinal();
+          const id = st().staff.find((u) => u.pin_code === '1111')!.id;
+          const res = st().applyCloudSnapshot(snapshotOfDemo(st().tenant.id, id));
+          expect(res.ok).toBe(true);
+          expect(st().staff.find((u) => u.id === id)!.active).toBe(true); // ainda não mexeu no meio da conclusão
+          await finish(right.promise);
+          await microtasks();
+          expect(st().staff.find((u) => u.id === id)!.active).toBe(false); // aplicada depois
+          expect(st().currentUserId).toBeNull(); // pessoa desativada não fica com a sessão
+        });
+
+        it('atualização de outra loja durante o login é recusada na hora', async () => {
+          link();
+          const right = await heldFinal();
+          const res = st().applyCloudSnapshot(snapshotOfDemo('99999999-9999-4999-8999-999999999999'));
+          expect(res.ok).toBe(false);
+          await finish(right.promise);
+        });
+
+        it('fora do login o comportamento original é o mesmo (aplica na hora)', () => {
+          link();
+          const id = st().staff.find((u) => u.pin_code === '1111')!.id;
+          expect(st().applyCloudSnapshot(snapshotOfDemo(st().tenant.id, id)).ok).toBe(true);
+          expect(st().staff.find((u) => u.id === id)!.active).toBe(false);
+        });
       });
     });
 

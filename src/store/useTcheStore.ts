@@ -966,6 +966,8 @@ function initialData(): DataSlice {
  * Início (relógio monotônico) da espera do login em vigor. Só existe na memória: ao abrir o app de novo
  * ele some e a espera recomeça inteira (loginLock.ts). `failures` amarra o relógio à falha que o criou.
  */
+/** Leitura da nuvem que chegou com o login gravando: guardada e aplicada quando ele termina (a mais nova vale). */
+let deferredCloudSnapshot: CloudSnapshot | null = null;
 let loginLockClock: { failures: number; startedAt: number } | null = null;
 
 /**
@@ -1606,6 +1608,66 @@ export const useTcheStore = create<TcheState>()(
       // -----------------------------------------------------------------------
       // Helpers internos
       // -----------------------------------------------------------------------
+      /**
+       * Tentativa de login: reserva gravada, PIN conferido e, se certo, conclusão em DUAS gravações em que a sessão só
+       * chega ao disco na última, já revalidada (GPT, rodada 10 do PR #88, P1-11): 1) contador zerado + registro da
+       * reserva (`loginTxn`), SEM sessão; 2) sessão, registro limpo. Qualquer reabertura que encontre o registro
+       * restaura a reserva e não abre sessão, então uma autenticação não concluída nunca vira sessão.
+       */
+      const runLoginAttempt = async (pin: string): Promise<ActionResult<StaffUser>> => {
+        // A tentativa anterior ainda está sendo gravada: nenhuma tentativa nova entra.
+        if (get().loginSaving) return fail('Gravando a tentativa anterior. Aguarde um instante.');
+        if (get().loginSaveFailed) {
+          // Gravação anterior falhou: o login só reabre quando uma gravação dá certo.
+          set({ loginSaving: true });
+          const retried = await awaitPersisted();
+          set({ loginSaving: false, loginSaveFailed: !retried });
+          if (!retried) return fail(LOGIN_SAVE_FAILED_MESSAGE);
+        }
+        const mono = monotonicNow();
+        const lockMs = get().loginLockMs ?? 0;
+        const failuresNow = get().loginFailures ?? 0;
+        // Espera ainda sem relógio (app recém-aberto): recomeça inteira a partir desta tentativa.
+        if (lockMs > 0 && (!loginLockClock || loginLockClock.failures !== failuresNow)) loginLockClock = { failures: failuresNow, startedAt: mono };
+        const left = loginLockRemainingMs(lockMs, lockMs > 0 ? loginLockClock?.startedAt ?? null : null, mono);
+        if (left > 0) return fail(`Muitas tentativas. Aguarde ${Math.ceil(left / 1000)}s para tentar de novo.`);
+        // Reserva: toda tentativa conta como falha e é gravada ANTES de o PIN ser conferido.
+        const failures = failuresNow + 1;
+        const ms = loginLockMs(failures);
+        // O relógio da espera só começa depois da gravação confirmada (rodada 6, P2-07).
+        loginLockClock = null;
+        set({ loginFailures: failures, loginLockMs: ms, loginSaving: true });
+        const refused = async (): Promise<ActionResult<StaffUser>> => {
+          loginLockClock = ms > 0 ? { failures, startedAt: monotonicNow() } : null;
+          set({ loginSaving: false, loginSaveFailed: false });
+          return fail(ms > 0 ? `PIN não reconhecido. Aguarde ${Math.ceil(ms / 1000)}s para tentar de novo.` : 'PIN não reconhecido.');
+        };
+        const closed = (): ActionResult<StaffUser> => {
+          set({ loginSaving: false, loginSaveFailed: true });
+          return fail(LOGIN_SAVE_FAILED_MESSAGE);
+        };
+        if (!(await awaitPersisted())) return closed(); // sem gravação durável não há sessão nem resposta
+        const valid = () => get().staff.find((s) => s.active && s.pin_code === pin && s.pin_code.length === pin.length);
+        const user = valid();
+        if (!user) return refused();
+        // Gravação 1: contador zerado + registro da reserva, sem sessão. A memória segue com a reserva.
+        loginLockClock = null;
+        const first = await awaitPersisted({ loginFailures: 0, loginLockMs: 0, loginTxn: { failures, lockMs: ms, userId: user.id } } as Partial<TcheState>);
+        if (!first) return closed();
+        // Revalidação imediata (sem espera entre ela e o início da gravação 2; a nuvem está congelada).
+        const again = get().staff.find((s) => s.id === user.id && s.active && s.pin_code === pin);
+        if (!again) {
+          // Autenticação rejeitada: a reserva volta por cima do registro. Se falhar, o registro no disco restaura.
+          if (!(await awaitPersisted())) return closed();
+          return refused();
+        }
+        // Gravação 2: a sessão. Só depois de confirmada o sucesso é informado e a memória muda.
+        const second = await awaitPersisted({ loginFailures: 0, loginLockMs: 0, currentUserId: again.id, loginTxn: null } as Partial<TcheState>);
+        if (!second) return closed(); // disco com o registro: a reabertura restaura a reserva, sem sessão
+        set({ loginFailures: 0, loginLockMs: 0, loginTxn: null, currentUserId: again.id, loginSaving: false, loginSaveFailed: false });
+        return { ok: true, data: again };
+      };
+
       const currentUser = (): StaffUser | null => {
         const id = get().currentUserId;
         return get().staff.find((s) => s.id === id && s.active) ?? null;
@@ -2208,73 +2270,17 @@ export const useTcheStore = create<TcheState>()(
         },
 
         attemptLogin: async (pin) => {
-          // A tentativa anterior ainda está sendo gravada: nenhuma tentativa nova entra.
-          if (get().loginSaving) return fail('Gravando a tentativa anterior. Aguarde um instante.');
-          if (get().loginSaveFailed) {
-            // Gravação anterior falhou: o login só reabre quando uma gravação dá certo.
-            set({ loginSaving: true });
-            const retried = await awaitPersisted();
-            set({ loginSaving: false, loginSaveFailed: !retried });
-            if (!retried) return fail(LOGIN_SAVE_FAILED_MESSAGE);
-          }
-          const mono = monotonicNow();
-          const lockMs = get().loginLockMs ?? 0;
-          const failuresNow = get().loginFailures ?? 0;
-          // Espera ainda sem relógio (app recém-aberto): recomeça inteira a partir desta tentativa.
-          if (lockMs > 0 && (!loginLockClock || loginLockClock.failures !== failuresNow)) loginLockClock = { failures: failuresNow, startedAt: mono };
-          const left = loginLockRemainingMs(lockMs, lockMs > 0 ? loginLockClock?.startedAt ?? null : null, mono);
-          if (left > 0) return fail(`Muitas tentativas. Aguarde ${Math.ceil(left / 1000)}s para tentar de novo.`);
-          // Reserva: toda tentativa conta como falha e é gravada ANTES de o PIN ser conferido.
-          const failures = failuresNow + 1;
-          const ms = loginLockMs(failures);
-          // O relógio da espera só começa depois da gravação confirmada: o tempo de gravação não consome a espera
-          // informada (GPT, rodada 6 do PR #88, P2-07). Enquanto grava, `loginSaving` já recusa novas tentativas.
-          loginLockClock = null;
-          set({ loginFailures: failures, loginLockMs: ms, loginSaving: true });
-          const saved = await awaitPersisted();
-          if (!saved) {
-            // Sem gravação durável não há sessão nem resposta sobre o PIN: o login fica fechado.
-            set({ loginSaving: false, loginSaveFailed: true });
-            return fail(LOGIN_SAVE_FAILED_MESSAGE);
-          }
-          const user = get().staff.find((s) => s.active && s.pin_code === pin);
-          if (!user || user.pin_code.length !== pin.length) {
-            loginLockClock = ms > 0 ? { failures, startedAt: monotonicNow() } : null;
-            set({ loginSaving: false, loginSaveFailed: false });
-            return fail(ms > 0 ? `PIN não reconhecido. Aguarde ${Math.ceil(ms / 1000)}s para tentar de novo.` : 'PIN não reconhecido.');
-          }
-          // PIN certo: a conclusão é UMA gravação (sessão, contador zerado e registro da reserva juntos) feita
-          // sobre o estado de agora, sem tocar na memória. O sucesso só é informado e a sessão só abre depois
-          // de ela estar confirmada no disco (GPT, rodadas 6 e 9, P2-06 e P2-10); interrompida antes disso,
-          // o disco ainda tem a reserva (5 falhas e a espera). Com o login gravando, a leitura da nuvem não troca
-          // os cadastros (applyCloudSnapshot), então a pessoa validada não muda no meio da conclusão.
-          loginLockClock = null;
-          const finished = await awaitPersisted({
-            loginFailures: 0,
-            loginLockMs: 0,
-            currentUserId: user.id,
-            loginTxn: { failures, lockMs: ms, userId: user.id },
-          } as Partial<TcheState>);
-          if (!finished) {
-            // A reserva continua intacta na memória; sem gravação o login fica fechado, sem sessão.
-            set({ loginSaving: false, loginSaveFailed: true });
-            return fail(LOGIN_SAVE_FAILED_MESSAGE);
-          }
-          // Defesa: se mesmo assim a pessoa deixou de valer, a reserva é regravada por cima da conclusão. Se essa
-          // gravação falhar, o registro `loginTxn` no disco faz a reabertura restaurar a reserva sem abrir sessão.
-          const stillThere = get().staff.find((s) => s.id === user.id && s.active && s.pin_code === pin);
-          if (!stillThere) {
-            const restored = await awaitPersisted();
-            if (!restored) {
-              set({ loginSaving: false, loginSaveFailed: true });
-              return fail(LOGIN_SAVE_FAILED_MESSAGE);
+          try {
+            return await runLoginAttempt(pin);
+          } finally {
+            // Atualização da nuvem que chegou com o login gravando: aplicada agora, sem descartar (GPT, rodada 10, P2-12).
+            if (!get().loginSaving && deferredCloudSnapshot) {
+              const snap = deferredCloudSnapshot;
+              deferredCloudSnapshot = null;
+              const r = get().applyCloudSnapshot(snap);
+              if (!r.ok) get().setPullError(r.error, 'catalog');
             }
-            loginLockClock = ms > 0 ? { failures, startedAt: monotonicNow() } : null;
-            set({ loginSaving: false, loginSaveFailed: false });
-            return fail(ms > 0 ? `PIN não reconhecido. Aguarde ${Math.ceil(ms / 1000)}s para tentar de novo.` : 'PIN não reconhecido.');
           }
-          set({ loginFailures: 0, loginLockMs: 0, loginTxn: null, currentUserId: stillThere.id, loginSaving: false, loginSaveFailed: false });
-          return { ok: true, data: stillThere };
         },
 
         logout: () => {
@@ -5088,11 +5094,15 @@ export const useTcheStore = create<TcheState>()(
 
         applyCloudSnapshot: (snapshot) => {
           const state = get();
-          // Login gravando (alguns milissegundos): os cadastros não mudam no meio da conclusão; a próxima leitura
-          // da nuvem aplica (GPT, rodada 9 do PR #88: coordenar a atualização dos funcionários com o login).
-          if (state.loginSaving) return { ok: true, data: { unknownStaff: 0 } };
           if (!state.cloud || snapshot.tenant.id !== state.tenant.id || state.cloud.tenant_id !== state.tenant.id) {
             return fail('Os dados da nuvem não são da loja deste aparelho.');
+          }
+          // Login gravando (alguns milissegundos): os cadastros não mudam no meio da conclusão. A atualização
+          // (já validada como desta loja) fica guardada e é aplicada quando o login termina, sem descartar
+          // (GPT, rodada 10 do PR #88, P2-12). `unknownStaff` do resultado real vem na aplicação adiada.
+          if (state.loginSaving) {
+            deferredCloudSnapshot = snapshot;
+            return { ok: true, data: { unknownStaff: 0 } };
           }
           const pending = pendingRowKeys([...state.outbox, ...(state.syncRejected ?? []).map((r) => r.event)]);
           const tenant: Tenant = pending.has(`tenants:${state.tenant.id}`) ? state.tenant : { ...state.tenant, ...snapshot.tenant };
@@ -7328,12 +7338,11 @@ export const useTcheStore = create<TcheState>()(
         queueMicrotask(() =>
           useTcheStore.setState((s) => ({
             hydrated: true,
-            // Registro da conclusão do login (P2-09/P2-10 do PR #88): pessoa ainda ativa = autenticação valeu, só
-            // descarta o registro; senão volta a reserva e nenhuma sessão abre.
+            // Registro da conclusão do login (P2-09 a P2-11 do PR #88): a sessão só vai ao disco depois de o registro
+            // ser limpo, então registro presente = conclusão interrompida. Volta a reserva e nenhuma sessão abre,
+            // sem consultar o cadastro (que pode estar desatualizado).
             ...(s.loginTxn
-              ? s.staff.some((u) => u.id === s.loginTxn!.userId && u.active)
-                ? { loginTxn: null }
-                : { loginFailures: s.loginTxn.failures, loginLockMs: s.loginTxn.lockMs, loginTxn: null, currentUserId: null }
+              ? { loginFailures: s.loginTxn.failures, loginLockMs: s.loginTxn.lockMs, loginTxn: null, currentUserId: null }
               : {}),
             cloudTenantId: inferCloudTenantId(s),
             ...(s.cloud && s.cloudLinkedTenantId === undefined ? { cloudLinkedTenantId: s.cloud.tenant_id } : {}),
