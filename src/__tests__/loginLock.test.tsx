@@ -148,12 +148,13 @@ describe('bloqueio progressivo do login por PIN', () => {
 
   // ---------- P1-04: o bloqueio só vale depois de gravado ----------
   describe('gravação durável da tentativa errada (P1-04, rodada 2 do PR #88)', () => {
-    type Mode = 'auto' | 'hold' | 'fail' | 'holdZero' | 'dropZero' | 'holdSession' | 'dropSession';
+    type Mode = 'auto' | 'hold' | 'fail' | 'holdZero' | 'dropZero' | 'holdSession' | 'dropSession' | 'holdConfirm' | 'confirmNoReadBack';
     const disk = new Map<string, string>();
     let mode: Mode = 'auto';
+    let failReads = 0;
     let held: Array<() => void> = [];
     const fake: StateStorage = {
-      getItem: async (k) => disk.get(k) ?? null,
+      getItem: async (k) => { if (failReads > 0) { failReads--; return null; } return disk.get(k) ?? null; },
       setItem: (k, v) =>
         new Promise<void>((resolve) => {
           // 'fail' = gravação perdida: responde que gravou e não grava (a conferência de leitura acusa).
@@ -164,8 +165,12 @@ describe('bloqueio progressivo do login por PIN', () => {
           const isZero = (zeroed?.loginFailures ?? 0) === 0 && (zeroed?.loginLockMs ?? 0) === 0;
           // 'holdSession'/'dropSession' só mexem na gravação que traz a SESSÃO (a última da conclusão do login certo).
           const hasSession = (JSON.parse(v) as { state?: { currentUserId?: string | null } }).state?.currentUserId != null;
-          if (mode === 'dropSession' && hasSession) return resolve();
-          if (mode === 'holdSession' && hasSession) { held.push(commit); return; }
+          const provisional = (JSON.parse(v) as { state?: { loginTxn?: unknown } }).state?.loginTxn != null;
+          // Gravação provisória (sessão + registro) e confirmação (sessão sem registro) separadas.
+          if (mode === 'holdConfirm' && hasSession && !provisional) { held.push(commit); return; }
+          if (mode === 'confirmNoReadBack' && hasSession && !provisional) { commit(); failReads = 3; return; }
+          if (mode === 'dropSession' && hasSession && provisional) return resolve();
+          if (mode === 'holdSession' && hasSession && provisional) { held.push(commit); return; }
           if (mode === 'dropZero' && isZero) return resolve();
           if (mode === 'hold' || (mode === 'holdZero' && isZero)) held.push(commit); else commit();
         }),
@@ -181,7 +186,7 @@ describe('bloqueio progressivo do login por PIN', () => {
       await act(async () => { await useTcheStore.persist.rehydrate(); });
     };
     beforeEach(() => {
-      disk.clear(); held = []; mode = 'auto';
+      disk.clear(); held = []; mode = 'auto'; failReads = 0;
       act(() => useTcheStore.persist.setOptions({ storage: createJSONStorage(() => fake) }));
       act(() => useTcheStore.setState({ currentUserId: null, loginFailures: 0, loginLockMs: 0 } as never));
     });
@@ -294,6 +299,21 @@ describe('bloqueio progressivo do login por PIN', () => {
         'desativação': () => act(() => useTcheStore.setState({ staff: st().staff.map((u) => (u.pin_code === '1111' ? { ...u, active: false } : u)) } as never)),
         'troca de PIN': () => act(() => useTcheStore.setState({ staff: st().staff.map((u) => (u.pin_code === '1111' ? { ...u, pin_code: '1212' } : u)) } as never)),
       };
+      const snapshotOfDemo = (tenantId: string, deactivate?: string) => {
+        const s = st();
+        const { focus_nfe_token: _f, csc_id: _i, csc_token: _c, ...tenant } = s.tenant;
+        return {
+          tenant: { ...tenant, id: tenantId },
+          staff: s.staff.map(({ pin_code: _p, ...u }) => (u.id === deactivate ? { ...u, active: false } : u)),
+          terminals: s.terminals, categories: s.categories, products: s.products, modifierGroups: s.modifierGroups,
+          modifierOptions: s.modifierOptions, productModifierGroups: s.productModifierGroups, priceSchedules: s.priceSchedules,
+          tables: s.tables, rolePermissions: s.rolePermissions, suppliers: s.suppliers, supplierProductLinks: s.supplierProductLinks,
+          purchaseInvoices: s.purchaseInvoices, deliveryZones: s.deliveryZones, couriers: s.couriers,
+        } as never;
+      };
+      const link = () => act(() => useTcheStore.setState({ cloud: { url: 'https://x.supabase.co', anon_key: 'a', email: 'a@b', access_token: 'j', refresh_token: 'r', expires_at: 9e9, tenant_id: st().tenant.id } } as never));
+
+      const idOf1111 = () => st().staff.find((u) => u.pin_code === '1111')!.id;
       /** 4 falhas gravadas e a 5ª tentativa (PIN certo) com a gravação final retida. */
       const heldFinal = async () => {
         await wrong(4);
@@ -458,6 +478,80 @@ describe('bloqueio progressivo do login por PIN', () => {
         expect(st().loginLockMs).toBe(30_000);
       });
 
+      it('P1-11 (r12): sessão provisória no disco (com registro): reabertura descarta a sessão e restaura a reserva', async () => {
+        await wrong(4);
+        mode = 'holdSession';
+        const right = startAttempt('1111');
+        await microtasks();
+        mode = 'holdConfirm';
+        await release(); // a gravação provisória chega ao disco, a confirmação fica retida
+        await microtasks();
+        expect(stored()?.currentUserId).not.toBeNull();
+        expect(stored()?.loginTxn).toMatchObject({ failures: 5, lockMs: 30_000 });
+        expect(right.box.settled).toBe(false); // sem sucesso informado antes da confirmação
+        await reopen();
+        expect(st().currentUserId).toBeNull();
+        expect(st().loginFailures).toBe(5);
+        expect(st().loginLockMs).toBe(30_000);
+        mode = 'auto';
+        await release();
+      });
+
+      it('P1-11 (r12): revogação durante a gravação da sessão e a compensação falha: login recusado e, ao reiniciar offline, sem sessão e com 5 falhas e 30 s', async () => {
+        link();
+        await wrong(4);
+        mode = 'holdSession';
+        const right = startAttempt('1111');
+        await microtasks();
+        const id = idOf1111();
+        st().applyCloudSnapshot(snapshotOfDemo(st().tenant.id, id));
+        mode = 'fail'; // a regravação da reserva (compensação) não grava
+        await release(); // a gravação provisória chega ao disco
+        await finish(right.promise);
+        expect(right.box.result?.ok).toBe(false);
+        expect(st().currentUserId).toBeNull();
+        expect(st().loginSaveFailed).toBe(true);
+        expect(stored()?.currentUserId).not.toBeNull(); // a sessão provisória ficou no disco...
+        expect(stored()?.loginTxn).toMatchObject({ failures: 5 }); // ...com o registro que a invalida
+        await reopen();
+        expect(st().currentUserId).toBeNull();
+        expect(st().loginFailures).toBe(5);
+        expect(st().loginLockMs).toBe(30_000);
+        expect(st().loginTxn ?? null).toBeNull();
+      });
+
+      it('gravação da confirmação efetuada, mas a leitura de volta falha: login fechado, nenhum sucesso e a reabertura não recupera sessão', async () => {
+        await wrong(4);
+        mode = 'confirmNoReadBack';
+        const res = await tryLogin('1111');
+        expect(res.ok === false && res.error).toMatch(/gravar a segurança/);
+        expect(st().currentUserId).toBeNull();
+        failReads = 0;
+        await reopen();
+        // o login fechado grava o estado da memória (reserva, sem sessão) por cima: o par volta consistente
+        expect(st().loginTxn ?? null).toBeNull();
+        expect(st().loginFailures).toBe(5);
+        expect(st().loginLockMs).toBe(30_000);
+        expect(st().currentUserId).toBeNull();
+      });
+
+      it('revogação recebida depois da confirmação (durante a última gravação): conclusão válida, o acesso é tirado como qualquer revogação posterior, sem bloqueio residual', async () => {
+        link();
+        await wrong(4);
+        mode = 'holdConfirm';
+        const right = startAttempt('1111');
+        await microtasks();
+        const id = idOf1111();
+        st().applyCloudSnapshot(snapshotOfDemo(st().tenant.id, id));
+        mode = 'auto';
+        await finish(right.promise);
+        expect(right.box.result?.ok === false && right.box.result.error).toBe('Este acesso não está mais ativo.');
+        expect(st().currentUserId).toBeNull();
+        expect(st().staff.find((u) => u.id === id)!.active).toBe(false);
+        expect(st().loginFailures).toBe(0); // a autenticação concluiu: sem bloqueio residual
+        expect(st().loginTxn ?? null).toBeNull();
+      });
+
       it('registro de conclusão no disco: reabertura sempre restaura a reserva, mesmo com a pessoa ativa no cadastro salvo', async () => {
         await wrong(4);
         const id = st().staff.find((u) => u.pin_code === '1111')!.id;
@@ -490,21 +584,6 @@ describe('bloqueio progressivo do login por PIN', () => {
       });
 
       describe('leitura da nuvem durante o login (P2-12)', () => {
-        const snapshotOfDemo = (tenantId: string, deactivate?: string) => {
-          const s = st();
-          const { focus_nfe_token: _f, csc_id: _i, csc_token: _c, ...tenant } = s.tenant;
-          return {
-            tenant: { ...tenant, id: tenantId },
-            staff: s.staff.map(({ pin_code: _p, ...u }) => (u.id === deactivate ? { ...u, active: false } : u)),
-            terminals: s.terminals, categories: s.categories, products: s.products, modifierGroups: s.modifierGroups,
-            modifierOptions: s.modifierOptions, productModifierGroups: s.productModifierGroups, priceSchedules: s.priceSchedules,
-            tables: s.tables, rolePermissions: s.rolePermissions, suppliers: s.suppliers, supplierProductLinks: s.supplierProductLinks,
-            purchaseInvoices: s.purchaseInvoices, deliveryZones: s.deliveryZones, couriers: s.couriers,
-          } as never;
-        };
-        const link = () => act(() => useTcheStore.setState({ cloud: { url: 'https://x.supabase.co', anon_key: 'a', email: 'a@b', access_token: 'j', refresh_token: 'r', expires_at: 9e9, tenant_id: st().tenant.id } } as never));
-
-        const idOf1111 = () => st().staff.find((u) => u.pin_code === '1111')!.id;
 
         it('atualização recebida com o login gravando é identificada como adiada (não é sucesso) e não muda nada na hora', async () => {
           link();

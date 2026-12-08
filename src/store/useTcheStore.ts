@@ -1678,8 +1678,7 @@ export const useTcheStore = create<TcheState>()(
         loginLockClock = null;
         const first = await awaitPersisted({ loginFailures: 0, loginLockMs: 0, loginTxn: { failures, lockMs: ms, userId: user.id } } as Partial<TcheState>);
         if (!first) return closed();
-        // Ponto de conclusão: cadastros recebidos até aqui valem; a revalidação e o início da gravação 2 não têm espera
-        // entre si. O que chegar depois é revogação posterior e é tratada logo após a gravação.
+        // Revalidação com os cadastros recebidos até aqui (a nuvem está congelada entre ela e o início da gravação 2).
         applyDeferredSnapshot();
         const again = get().staff.find((s) => s.id === user.id && s.active && s.pin_code === pin);
         if (!again) {
@@ -1687,19 +1686,27 @@ export const useTcheStore = create<TcheState>()(
           if (!(await awaitPersisted())) return closed();
           return refused();
         }
-        // Gravação 2: a sessão. Só depois de confirmada o sucesso é informado e a memória muda.
-        const second = await awaitPersisted({ loginFailures: 0, loginLockMs: 0, currentUserId: again.id, loginTxn: null } as Partial<TcheState>);
-        if (!second) return closed(); // disco com o registro: a reabertura restaura a reserva, sem sessão
-        set({ loginFailures: 0, loginLockMs: 0, loginTxn: null, currentUserId: again.id });
-        // Revogação recebida durante a gravação da sessão: aplicada agora. Se tirou esta pessoa, o resultado não é
-        // sucesso: a reserva volta, é gravada por cima da sessão e nenhuma sessão fica.
+        // Gravação 2: a sessão, ainda PROVISÓRIA: o registro `loginTxn` segue no disco junto dela. Enquanto o registro
+        // existir, qualquer reabertura descarta a sessão e restaura a reserva (GPT, rodada 12, P1-11): uma falha daqui
+        // para frente nunca deixa uma sessão recuperável como definitiva.
+        const second = await awaitPersisted({ loginFailures: 0, loginLockMs: 0, currentUserId: again.id, loginTxn: { failures, lockMs: ms, userId: again.id } } as Partial<TcheState>);
+        if (!second) return closed();
+        // Revogação recebida durante a gravação provisória vale como antes da conclusão: a reserva volta por cima e,
+        // se essa gravação falhar, o registro no disco ainda descarta a sessão provisória na reabertura.
         applyDeferredSnapshot();
-        if (get().currentUserId !== again.id || !valid()) {
-          set({ loginFailures: failures, loginLockMs: ms, currentUserId: null });
+        if (!valid()) {
           if (!(await awaitPersisted())) return closed();
           return refused();
         }
+        // Gravação 3: confirmação (registro limpo). O ponto de conclusão é ela estar confirmada no disco: só então a
+        // sessão é definitiva, o contador zerado e o sucesso informado. Falha aqui deixa o registro: reabertura restaura.
+        const third = await awaitPersisted({ loginFailures: 0, loginLockMs: 0, currentUserId: again.id, loginTxn: null } as Partial<TcheState>);
+        if (!third) return closed();
+        set({ loginFailures: 0, loginLockMs: 0, loginTxn: null, currentUserId: again.id });
+        // Daqui em diante é revogação posterior à conclusão: o mesmo tratamento de qualquer sessão aberta.
+        applyDeferredSnapshot();
         set({ loginSaving: false, loginSaveFailed: false });
+        if (get().currentUserId !== again.id) return fail('Este acesso não está mais ativo.');
         return { ok: true, data: again };
       };
 
