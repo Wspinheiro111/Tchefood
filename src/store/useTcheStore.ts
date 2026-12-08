@@ -492,12 +492,6 @@ interface DeviceSlice {
   loginFailures?: number;
   loginLockMs?: number;
   /**
-   * Registro da conclusão do login, gravado numa única escrita junto com a sessão e o contador zerado: guarda a
-   * reserva (falhas e espera) e quem entrou. Na reabertura, se a pessoa continua ativa a autenticação valeu e o
-   * registro só é descartado; se não, a reserva volta e a sessão não abre (GPT, rodadas 8 e 9 do PR #88).
-   */
-  loginTxn?: { failures: number; lockMs: number; userId: UUID } | null;
-  /**
    * Só na memória (fora do `partialize`): uma tentativa de login ainda está sendo gravada no aparelho
    * (`loginSaving`) ou a gravação falhou (`loginSaveFailed`). Enquanto isso o login não aceita nova tentativa
    * e nenhuma sessão é aberta nem resposta sobre o PIN é dada (GPT, rodadas 2 a 5 do PR #88, P1-04).
@@ -1002,7 +996,6 @@ function initialDevice(): DeviceSlice {
     managerPinLockedUntil: null,
     loginFailures: 0,
     loginLockMs: 0,
-    loginTxn: null,
     loginSaving: false,
     loginSaveFailed: false,
     soundEnabled: true,
@@ -1632,10 +1625,10 @@ export const useTcheStore = create<TcheState>()(
       };
 
       /**
-       * Tentativa de login: reserva gravada, PIN conferido e, se certo, conclusão em DUAS gravações em que a sessão só
-       * chega ao disco na última, já revalidada (GPT, rodada 10 do PR #88, P1-11): 1) contador zerado + registro da
-       * reserva (`loginTxn`), SEM sessão; 2) sessão, registro limpo. Qualquer reabertura que encontre o registro
-       * restaura a reserva e não abre sessão, então uma autenticação não concluída nunca vira sessão.
+       * Tentativa de login: reserva gravada, PIN conferido e, se certo, o contador zerado gravado e confirmado ANTES
+       * de a sessão abrir. A sessão NUNCA vai ao disco (fora do `partialize`): reabrir o app por completo pede o PIN
+       * de novo (decisão do Will, 08/12/2026; GPT, rodada 13 do PR #88, P1-11). Assim não existe sessão rejeitada que
+       * uma reabertura possa recuperar, e a única coisa durável do login é o contador, que a reserva já protege.
        */
       const runLoginAttempt = async (pin: string): Promise<ActionResult<StaffUser>> => {
         // A tentativa anterior ainda está sendo gravada: nenhuma tentativa nova entra.
@@ -1674,39 +1667,22 @@ export const useTcheStore = create<TcheState>()(
         const valid = () => get().staff.find((s) => s.active && s.pin_code === pin && s.pin_code.length === pin.length);
         const user = valid();
         if (!user) return refused();
-        // Gravação 1: contador zerado + registro da reserva, sem sessão. A memória segue com a reserva.
-        loginLockClock = null;
-        const first = await awaitPersisted({ loginFailures: 0, loginLockMs: 0, loginTxn: { failures, lockMs: ms, userId: user.id } } as Partial<TcheState>);
-        if (!first) return closed();
-        // Revalidação com os cadastros recebidos até aqui (a nuvem está congelada entre ela e o início da gravação 2).
+        // Conferência com os cadastros recebidos até aqui; entre ela e o início da gravação não há espera.
         applyDeferredSnapshot();
         const again = get().staff.find((s) => s.id === user.id && s.active && s.pin_code === pin);
-        if (!again) {
-          // Autenticação rejeitada: a reserva volta por cima do registro. Se falhar, o registro no disco restaura.
-          if (!(await awaitPersisted())) return closed();
-          return refused();
-        }
-        // Gravação 2: a sessão, ainda PROVISÓRIA: o registro `loginTxn` segue no disco junto dela. Enquanto o registro
-        // existir, qualquer reabertura descarta a sessão e restaura a reserva (GPT, rodada 12, P1-11): uma falha daqui
-        // para frente nunca deixa uma sessão recuperável como definitiva.
-        const second = await awaitPersisted({ loginFailures: 0, loginLockMs: 0, currentUserId: again.id, loginTxn: { failures, lockMs: ms, userId: again.id } } as Partial<TcheState>);
-        if (!second) return closed();
-        // Revogação recebida durante a gravação provisória vale como antes da conclusão: a reserva volta por cima e,
-        // se essa gravação falhar, o registro no disco ainda descarta a sessão provisória na reabertura.
-        applyDeferredSnapshot();
-        if (!valid()) {
-          if (!(await awaitPersisted())) return closed();
-          return refused();
-        }
-        // Gravação 3: confirmação (registro limpo). O ponto de conclusão é ela estar confirmada no disco: só então a
-        // sessão é definitiva, o contador zerado e o sucesso informado. Falha aqui deixa o registro: reabertura restaura.
-        const third = await awaitPersisted({ loginFailures: 0, loginLockMs: 0, currentUserId: again.id, loginTxn: null } as Partial<TcheState>);
-        if (!third) return closed();
-        set({ loginFailures: 0, loginLockMs: 0, loginTxn: null, currentUserId: again.id });
-        // Daqui em diante é revogação posterior à conclusão: o mesmo tratamento de qualquer sessão aberta.
+        if (!again) return refused(); // a reserva já está no disco: nada a restaurar
+        // Contador zerado, gravado e conferido antes de informar sucesso. Falha: login fechado, reserva na memória.
+        loginLockClock = null;
+        if (!(await awaitPersisted({ loginFailures: 0, loginLockMs: 0 } as Partial<TcheState>))) return closed();
+        set({ loginFailures: 0, loginLockMs: 0, currentUserId: again.id });
+        // Revogação recebida durante a gravação é posterior à conclusão (a sessão nem está no disco): tratada como a de
+        // qualquer sessão aberta e o resultado não é de sucesso.
         applyDeferredSnapshot();
         set({ loginSaving: false, loginSaveFailed: false });
-        if (get().currentUserId !== again.id) return fail('Este acesso não está mais ativo.');
+        if (get().currentUserId !== again.id || !valid()) {
+          set({ currentUserId: null });
+          return fail('Este acesso não está mais ativo.');
+        }
         return { ok: true, data: again };
       };
 
@@ -7362,10 +7338,13 @@ export const useTcheStore = create<TcheState>()(
       // v10 = entrega própria; v11 = avaliações dos clientes; v12 = resgate de cashback pela função do servidor.
       version: 12,
       migrate: (persisted, version) => migratePersisted(persisted, version) as TcheState,
+      // Sessão de versões anteriores que ainda esteja no disco não vale: reabrir pede o PIN (PR #88, P1-11).
+      merge: (persisted, current) => ({ ...current, ...(persisted as Partial<TcheState>), currentUserId: null }),
       storage: createJSONStorage(() => idbPersistStorage),
       partialize: (s) => {
         // Persistimos dados + estado do aparelho; funções e flag de hidratação ficam de fora.
-        const { hydrated: _h, loginSaving: _ls, loginSaveFailed: _lf, ...rest } = s;
+        // A sessão (`currentUserId`) também fica de fora: reabrir o app pede o PIN de novo (PR #88, P1-11).
+        const { hydrated: _h, loginSaving: _ls, loginSaveFailed: _lf, currentUserId: _cu, ...rest } = s;
         const data: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(rest)) if (typeof v !== 'function') data[k] = v;
         return data as Partial<TcheState>;
@@ -7381,12 +7360,6 @@ export const useTcheStore = create<TcheState>()(
         queueMicrotask(() =>
           useTcheStore.setState((s) => ({
             hydrated: true,
-            // Registro da conclusão do login (P2-09 a P2-11 do PR #88): a sessão só vai ao disco depois de o registro
-            // ser limpo, então registro presente = conclusão interrompida. Volta a reserva e nenhuma sessão abre,
-            // sem consultar o cadastro (que pode estar desatualizado).
-            ...(s.loginTxn
-              ? { loginFailures: s.loginTxn.failures, loginLockMs: s.loginTxn.lockMs, loginTxn: null, currentUserId: null }
-              : {}),
             cloudTenantId: inferCloudTenantId(s),
             ...(s.cloud && s.cloudLinkedTenantId === undefined ? { cloudLinkedTenantId: s.cloud.tenant_id } : {}),
           })),

@@ -22,15 +22,13 @@
  *    sobre o PIN) até uma gravação dar certo. O PIN certo só abre a sessão depois de o contador zerado
  *    também estar gravado (rodada 6, P2-06), e a espera só começa a contar depois da gravação confirmada,
  *    para a mensagem e o bloqueio valerem o mesmo (rodada 6, P2-07). Encerrar o app no meio da gravação não revela nada, porque o
- *    resultado só existe depois dela. A conclusão do PIN certo tem três gravações (rodadas 8 a 12, P2-09 a P2-11): 1) contador zerado + registro da
- *    reserva (`loginTxn`), SEM sessão; 2) sessão PROVISÓRIA, com o registro ainda no disco, depois de uma revalidação;
- *    3) confirmação (registro limpo), depois de revalidar de novo. Enquanto o registro existir, qualquer reabertura
- *    descarta a sessão e restaura a reserva, sem consultar o cadastro salvo; assim nenhuma falha entre as gravações
- *    (nem a da regravação da reserva) deixa uma sessão rejeitada recuperável. O ponto de conclusão é a confirmação
- *    (3) gravada: revogação recebida até ali recusa o login e preserva a reserva; depois dela é revogação posterior,
- *    tratada como a de qualquer sessão aberta. Leituras da nuvem que chegam com o login gravando são recusadas com
- *    aviso (a sincronização lê de novo na rodada seguinte), guardadas e aplicadas pelo login nos pontos de decisão
- *    (P1-11 e P2-12).
+ *    resultado só existe depois dela. A sessão NUNCA vai ao disco (decisão do Will, 08/12/2026; GPT, rodadas 8 a 13, P1-11): reabrir o app por
+ *    completo pede o PIN de novo. O que o login grava de durável é só o contador: a reserva (antes de conferir o PIN)
+ *    e, se o PIN está certo, o contador zerado, conferido por leitura de volta antes de a sessão abrir na memória.
+ *    Sem sessão no disco não existe sessão rejeitada que uma reabertura possa recuperar. Leituras da nuvem que
+ *    chegam com o login gravando são recusadas com aviso (a sincronização lê de novo na rodada seguinte), guardadas
+ *    e aplicadas pelo login antes de conferir o PIN e de novo depois da gravação: cadastro revogado até a conferência
+ *    recusa o login e preserva a reserva; revogado depois, a sessão (só na memória) cai como a de qualquer revogação.
  *  - Funciona sem internet. Não depende de relógio do servidor.
  * Limite desta proteção: ela é local. Quem apaga os dados do app (ou limpa o IndexedDB) zera o
  * contador, e duas abas do navegador na mesma loja contam separado. Ela segura tentativa de
