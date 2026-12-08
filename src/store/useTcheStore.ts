@@ -492,11 +492,11 @@ interface DeviceSlice {
   loginFailures?: number;
   loginLockMs?: number;
   /**
-   * Registro da autenticação em andamento (PIN certo, contador já zerado no disco): guarda a reserva (falhas e
-   * espera) para a reabertura restaurá-la se a autenticação não chegar ao fim. Some quando a sessão abre ou a
-   * reserva é restaurada (GPT, rodada 8 do PR #88, P2-09).
+   * Registro da conclusão do login, gravado numa única escrita junto com a sessão e o contador zerado: guarda a
+   * reserva (falhas e espera) e quem entrou. Na reabertura, se a pessoa continua ativa a autenticação valeu e o
+   * registro só é descartado; se não, a reserva volta e a sessão não abre (GPT, rodadas 8 e 9 do PR #88).
    */
-  loginTxn?: { failures: number; lockMs: number } | null;
+  loginTxn?: { failures: number; lockMs: number; userId: UUID } | null;
   /**
    * Só na memória (fora do `partialize`): uma tentativa de login ainda está sendo gravada no aparelho
    * (`loginSaving`) ou a gravação falhou (`loginSaveFailed`). Enquanto isso o login não aceita nova tentativa
@@ -2243,25 +2243,27 @@ export const useTcheStore = create<TcheState>()(
             set({ loginSaving: false, loginSaveFailed: false });
             return fail(ms > 0 ? `PIN não reconhecido. Aguarde ${Math.ceil(ms / 1000)}s para tentar de novo.` : 'PIN não reconhecido.');
           }
-          // PIN certo: devolve a tentativa reservada e só abre a sessão depois de o contador zerado estar gravado
-          // (GPT, rodada 6, P2-06). A reserva fica gravada junto (`loginTxn`) até a sessão abrir: se o app fechar
-          // ou a gravação falhar em qualquer ponto daqui até lá, a reabertura restaura as falhas e a espera
-          // (GPT, rodada 8, P2-09); nenhuma interrupção apaga o histórico.
+          // PIN certo: a conclusão é UMA gravação (sessão, contador zerado e registro da reserva juntos) feita
+          // sobre o estado de agora, sem tocar na memória. O sucesso só é informado e a sessão só abre depois
+          // de ela estar confirmada no disco (GPT, rodadas 6 e 9, P2-06 e P2-10); interrompida antes disso,
+          // o disco ainda tem a reserva (5 falhas e a espera). Com o login gravando, a leitura da nuvem não troca
+          // os cadastros (applyCloudSnapshot), então a pessoa validada não muda no meio da conclusão.
           loginLockClock = null;
-          set({ loginTxn: { failures, lockMs: ms }, loginFailures: 0, loginLockMs: 0 });
-          const cleared = await awaitPersisted();
-          if (!cleared) {
-            set({ loginTxn: null, loginFailures: failures, loginLockMs: ms, loginSaving: false, loginSaveFailed: true });
+          const finished = await awaitPersisted({
+            loginFailures: 0,
+            loginLockMs: 0,
+            currentUserId: user.id,
+            loginTxn: { failures, lockMs: ms, userId: user.id },
+          } as Partial<TcheState>);
+          if (!finished) {
+            // A reserva continua intacta na memória; sem gravação o login fica fechado, sem sessão.
+            set({ loginSaving: false, loginSaveFailed: true });
             return fail(LOGIN_SAVE_FAILED_MESSAGE);
           }
-          // Durante a segunda gravação a leitura da nuvem pode ter desativado a pessoa ou trocado o PIN dela:
-          // confere de novo antes de abrir a sessão (Codex, PR #88 rodada 6).
+          // Defesa: se mesmo assim a pessoa deixou de valer, a reserva é regravada por cima da conclusão. Se essa
+          // gravação falhar, o registro `loginTxn` no disco faz a reabertura restaurar a reserva sem abrir sessão.
           const stillThere = get().staff.find((s) => s.id === user.id && s.active && s.pin_code === pin);
           if (!stillThere) {
-            // Recusa sem sessão: a reserva volta (contador e bloqueio) e é gravada antes de responder
-            // (GPT, rodada 7, P2-08). Se essa gravação falhar o login fecha, e o registro `loginTxn` que
-            // ficou no disco faz a reabertura restaurar a reserva do mesmo jeito.
-            set({ loginTxn: null, loginFailures: failures, loginLockMs: ms });
             const restored = await awaitPersisted();
             if (!restored) {
               set({ loginSaving: false, loginSaveFailed: true });
@@ -2271,7 +2273,7 @@ export const useTcheStore = create<TcheState>()(
             set({ loginSaving: false, loginSaveFailed: false });
             return fail(ms > 0 ? `PIN não reconhecido. Aguarde ${Math.ceil(ms / 1000)}s para tentar de novo.` : 'PIN não reconhecido.');
           }
-          set({ loginTxn: null, currentUserId: stillThere.id, loginSaving: false, loginSaveFailed: false });
+          set({ loginFailures: 0, loginLockMs: 0, loginTxn: null, currentUserId: stillThere.id, loginSaving: false, loginSaveFailed: false });
           return { ok: true, data: stillThere };
         },
 
@@ -5086,6 +5088,9 @@ export const useTcheStore = create<TcheState>()(
 
         applyCloudSnapshot: (snapshot) => {
           const state = get();
+          // Login gravando (alguns milissegundos): os cadastros não mudam no meio da conclusão; a próxima leitura
+          // da nuvem aplica (GPT, rodada 9 do PR #88: coordenar a atualização dos funcionários com o login).
+          if (state.loginSaving) return { ok: true, data: { unknownStaff: 0 } };
           if (!state.cloud || snapshot.tenant.id !== state.tenant.id || state.cloud.tenant_id !== state.tenant.id) {
             return fail('Os dados da nuvem não são da loja deste aparelho.');
           }
@@ -7323,8 +7328,13 @@ export const useTcheStore = create<TcheState>()(
         queueMicrotask(() =>
           useTcheStore.setState((s) => ({
             hydrated: true,
-            // Autenticação interrompida antes de a sessão abrir: volta a reserva da tentativa (P2-09 do PR #88).
-            ...(s.loginTxn ? { loginFailures: s.loginTxn.failures, loginLockMs: s.loginTxn.lockMs, loginTxn: null } : {}),
+            // Registro da conclusão do login (P2-09/P2-10 do PR #88): pessoa ainda ativa = autenticação valeu, só
+            // descarta o registro; senão volta a reserva e nenhuma sessão abre.
+            ...(s.loginTxn
+              ? s.staff.some((u) => u.id === s.loginTxn!.userId && u.active)
+                ? { loginTxn: null }
+                : { loginFailures: s.loginTxn.failures, loginLockMs: s.loginTxn.lockMs, loginTxn: null, currentUserId: null }
+              : {}),
             cloudTenantId: inferCloudTenantId(s),
             ...(s.cloud && s.cloudLinkedTenantId === undefined ? { cloudLinkedTenantId: s.cloud.tenant_id } : {}),
           })),
@@ -7355,7 +7365,7 @@ useTcheStore.subscribe((state) => {
  * IndexedDB e o localStorage recusaram (o adaptador do persist cai para a memória sem avisar; Codex no PR #54),
  * e quando a leitura de volta, a mesma da reabertura do app, não devolve o que foi gravado (GPT, rodada 18 do PR #54).
  */
-export async function awaitPersisted(): Promise<boolean> {
+export async function awaitPersisted(overrides?: Partial<TcheState>): Promise<boolean> {
   try {
     const o = useTcheStore.persist.getOptions();
     if (!o.storage || !o.name) return false;
@@ -7364,7 +7374,8 @@ export async function awaitPersisted(): Promise<boolean> {
     // Outra gravação do persist (a leitura da nuvem a cada 10 s) pode cair entre a gravação e a leitura de volta:
     // tenta de novo com o estado de agora, até 3 vezes.
     for (let attempt = 0; attempt < 3; attempt++) {
-      const state = o.partialize ? o.partialize(useTcheStore.getState()) : useTcheStore.getState();
+      const current = { ...useTcheStore.getState(), ...(overrides ?? {}) } as TcheState;
+      const state = o.partialize ? o.partialize(current) : current;
       const value = { state, version: o.version };
       await o.storage.setItem(o.name, value);
       if (storedOnlyInMemory(o.name) || getStorageStatus() !== 'ok') return false;

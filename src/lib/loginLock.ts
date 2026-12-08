@@ -22,7 +22,10 @@
  *    sobre o PIN) até uma gravação dar certo. O PIN certo só abre a sessão depois de o contador zerado
  *    também estar gravado (rodada 6, P2-06), e a espera só começa a contar depois da gravação confirmada,
  *    para a mensagem e o bloqueio valerem o mesmo (rodada 6, P2-07). Encerrar o app no meio da gravação não revela nada, porque o
- *    resultado só existe depois dela.
+ *    resultado só existe depois dela. A conclusão do PIN certo é UMA gravação só (rodadas 8 e 9, P2-09 e
+ *    P2-10): contador zerado, sessão e registro da reserva (`loginTxn`) vão juntos; falha mantém a
+ *    reserva e o login fechado, e a reabertura restaura a reserva se a pessoa do registro já não está
+ *    ativa. Leituras da nuvem ficam congeladas enquanto o login grava (applyCloudSnapshot).
  *  - Funciona sem internet. Não depende de relógio do servidor.
  * Limite desta proteção: ela é local. Quem apaga os dados do app (ou limpa o IndexedDB) zera o
  * contador, e duas abas do navegador na mesma loja contam separado. Ela segura tentativa de
