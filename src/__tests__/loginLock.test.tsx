@@ -299,6 +299,10 @@ describe('bloqueio progressivo do login por PIN', () => {
       await finish(fifthRight.promise);
       expect(fifthRight.box.result?.ok).toBe(true);
       expect(stored()?.loginFailures).toBe(0);
+      mode = 'auto';
+      await release(); // a gravação de depois da sessão aberta (que limpa o registro da autenticação) termina
+      await microtasks();
+      expect(stored()?.loginTxn ?? null).toBeNull();
       await reopen(); // reinicializa o store: sem bloqueio indevido
       expect(st().loginFailures).toBe(0);
       expect(st().loginLockMs).toBe(0);
@@ -363,6 +367,56 @@ describe('bloqueio progressivo do login por PIN', () => {
         expect(st().currentUserId).toBeNull();
         expect(st().loginSaveFailed).toBe(true);
         expect(st().loginFailures).toBe(5); // a reserva fica em memória; nada de contador zerado
+      });
+
+      describe('P2-09: a falha ou a interrupção da restauração não apagam o histórico depois de reiniciar', () => {
+        it('falha na gravação da restauração seguida de reinicialização: 5 falhas e 30 s de bloqueio preservadas, sem sessão', async () => {
+          await wrong(4);
+          mode = 'holdZero';
+          const right = startAttempt('1111');
+          await microtasks();
+          invalidate['desativação']();
+          mode = 'fail'; // a restauração não grava; o disco fica com o contador zerado e o registro da reserva
+          await release();
+          await finish(right.promise);
+          expect(stored()?.loginFailures).toBe(0);
+          expect(stored()?.loginTxn).toEqual({ failures: 5, lockMs: 30_000 });
+          await reopen();
+          expect(st().loginFailures).toBe(5);
+          expect(st().loginLockMs).toBe(30_000);
+          expect(st().currentUserId).toBeNull();
+          expect((await tryLogin('1111')).ok).toBe(false); // bloqueado
+        });
+
+        it('encerramento durante a restauração: o disco tem o registro e a reabertura restaura a reserva', async () => {
+          await wrong(4);
+          mode = 'holdZero';
+          const right = startAttempt('1111');
+          await microtasks();
+          invalidate['desativação']();
+          mode = 'hold'; // a restauração fica presa e o app é encerrado nesse ponto
+          await release();
+          await microtasks();
+          expect(right.box.settled).toBe(false);
+          await reopen();
+          expect(st().loginFailures).toBe(5);
+          expect(st().loginLockMs).toBe(30_000);
+          expect(st().currentUserId).toBeNull();
+          mode = 'auto';
+          await release();
+        });
+
+        it('armazenamento indisponível desde a reserva: login fechado, sem sessão; reabrir mantém o que estava gravado', async () => {
+          await wrong(4);
+          mode = 'fail';
+          const res = await tryLogin('1111');
+          expect(res.ok === false && res.error).toMatch(/gravar a segurança/);
+          expect(st().currentUserId).toBeNull();
+          expect(stored()?.loginFailures).toBe(4);
+          await reopen();
+          expect(st().loginFailures).toBe(4);
+          expect(st().currentUserId).toBeNull();
+        });
       });
     });
 
