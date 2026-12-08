@@ -148,7 +148,7 @@ describe('bloqueio progressivo do login por PIN', () => {
 
   // ---------- P1-04: o bloqueio só vale depois de gravado ----------
   describe('gravação durável da tentativa errada (P1-04, rodada 2 do PR #88)', () => {
-    type Mode = 'auto' | 'hold' | 'fail' | 'holdZero' | 'dropZero' | 'zeroNoReadBack';
+    type Mode = 'auto' | 'hold' | 'fail' | 'holdZero' | 'dropZero' | 'zeroNoReadBack' | 'zeroThenDead' | 'dropZeroThenDead';
     const disk = new Map<string, string>();
     let mode: Mode = 'auto';
     let failReads = 0;
@@ -165,6 +165,10 @@ describe('bloqueio progressivo do login por PIN', () => {
           const isZero = (zeroed?.loginFailures ?? 0) === 0 && (zeroed?.loginLockMs ?? 0) === 0;
           // 'zeroNoReadBack': a gravação do contador zerado É efetuada, mas a leitura de volta falha.
           if (mode === 'zeroNoReadBack' && isZero) { commit(); failReads = 3; return; }
+          // 'zeroThenDead' (rodada 14, P2-09): a gravação do zero É efetuada, a leitura de volta falha e, a partir
+          // daí, NENHUMA gravação funciona ('dropZeroThenDead': o zero se perde e nada mais grava).
+          if (mode === 'zeroThenDead' && isZero) { commit(); failReads = 3; mode = 'fail'; return; }
+          if (mode === 'dropZeroThenDead' && isZero) { mode = 'fail'; return resolve(); }
           if (mode === 'dropZero' && isZero) return resolve();
           if (mode === 'hold' || (mode === 'holdZero' && isZero)) held.push(commit); else commit();
         }),
@@ -315,6 +319,45 @@ describe('bloqueio progressivo do login por PIN', () => {
         await microtasks();
         return right;
       };
+      /**
+       * Reinicialização de verdade, sem internet (rodada 14): o módulo do store é carregado de novo, então memória,
+       * relógio da espera, leituras adiadas e marcas de gravação somem; o novo store lê o disco como ele ficou.
+       * O disco não é tocado aqui (nada corrige o armazenamento por fora).
+       */
+      const restartOffline = async () => {
+        const onDisk = disk.get(KEY) ?? null;
+        window.localStorage.clear();
+        vi.resetModules();
+        const fresh = (await import('../store/useTcheStore')).useTcheStore;
+        expect(fresh).not.toBe(useTcheStore); // outra instância: nada da memória anterior sobrevive
+        act(() => fresh.persist.setOptions({ storage: createJSONStorage(() => fake) }));
+        await act(async () => { await fresh.persist.rehydrate(); });
+        expect(disk.get(KEY) ?? null).toBe(onDisk);
+        const login = async (pin: string) => {
+          let res!: Awaited<ReturnType<ReturnType<typeof fresh.getState>['attemptLogin']>>;
+          await act(async () => { res = await fresh.getState().attemptLogin(pin); });
+          return res;
+        };
+        return { fresh, login };
+      };
+      /** Caixa aberto com suprimento, comanda com item enviado e fila, como na loja. */
+      const operate = () => {
+        expect(st().login('5555').ok).toBe(true);
+        expect(st().openCashSession(150).ok).toBe(true);
+        expect(st().addCashSupply(40, 'troco do banco').ok).toBe(true);
+        act(() => st().logout());
+        expect(st().login('1111').ok).toBe(true);
+        const table = st().tables.find((t) => t.kind !== 'KIOSK')!;
+        const order = st().openTable(table.id, 2, null);
+        if (!order.ok) throw new Error('mesa não abriu');
+        const p = st().products.find((x) => x.active && !x.requires_meat_doneness)!;
+        expect(st().addToTray({ order_id: order.data.id, product_id: p.id, half_product_ids: [], quantity: 2, unit_price: p.price, modifiers: [], modifiers_unit_price: 0, meat_doneness: null, quick_tags: [], free_notes: 'sem cebola', sector: p.sector }).ok).toBe(true);
+        expect(st().dispatchTray(order.data.id).ok).toBe(true);
+        act(() => st().logout());
+      };
+      const operational = (s: ReturnType<typeof st>) => JSON.parse(JSON.stringify({
+        orders: s.orders, orderItems: s.orderItems, cashSessions: s.cashSessions, cashMovements: s.cashMovements, outbox: s.outbox,
+      }));
       /** 4 falhas gravadas e a 5ª tentativa com a gravação da RESERVA retida (a conferência do PIN ainda não ocorreu). */
       const heldReserve = async () => {
         await wrong(4);
@@ -415,6 +458,64 @@ describe('bloqueio progressivo do login por PIN', () => {
         expect(st().loginLockMs).toBe(30_000);
       });
 
+      it('P2-09 (rodada 14): zeragem gravada, leitura de volta falha e TODAS as gravações seguintes falham; reinício offline segue a política: sem sessão, contador zerado só porque o PIN foi conferido, sem bloqueio residual, operação intacta', async () => {
+        operate();
+        await microtasks();
+        await wrong(4);
+        expect(stored()?.loginFailures).toBe(4);
+        const before = operational(st());
+        expect(before.cashSessions).toHaveLength(1);
+        expect(before.orderItems.length).toBeGreaterThan(0);
+        expect(before.outbox.length).toBeGreaterThan(0);
+        mode = 'zeroThenDead';
+        const res = await tryLogin('1111');
+        // reprodução do P2-09 (igual no c13a6ab): o zero chegou ao disco, a confirmação não, nenhum sucesso informado
+        expect(res.ok === false && res.error).toMatch(/gravar a segurança/);
+        expect(st().currentUserId).toBeNull();
+        expect(st().loginSaveFailed).toBe(true);
+        expect(st().loginFailures).toBe(5); // a memória mantém a reserva
+        expect(stored()?.loginFailures).toBe(0);
+        expect(stored()?.loginLockMs).toBe(0);
+        expect(mode).toBe('fail'); // daqui em diante nada grava
+        const retry = await tryLogin('1111');
+        expect(retry.ok === false && retry.error).toMatch(/gravar a segurança/);
+        expect(st().currentUserId).toBeNull();
+        expect(stored()?.loginFailures).toBe(0);
+        const { fresh, login } = await restartOffline();
+        expect(fresh.getState().currentUserId).toBeNull();
+        expect(fresh.getState().loginFailures).toBe(0); // zero autorizado pelo PIN conferido antes da gravação
+        expect(fresh.getState().loginLockMs).toBe(0);
+        expect(fresh.getState().loginSaving).toBe(false);
+        expect(fresh.getState().loginSaveFailed).toBe(false);
+        expect(operational(fresh.getState())).toEqual(before); // caixa, comanda, pagamentos e fila
+        mode = 'auto'; // armazenamento voltou
+        const ok = await login('1111');
+        expect(ok.ok).toBe(true); // sem bloqueio residual
+        expect(fresh.getState().loginFailures).toBe(0);
+        expect(fresh.getState().loginLockMs).toBe(0);
+      });
+
+      it('P2-09 (rodada 14): zeragem perdida e TODAS as gravações seguintes falham; reinício offline mantém a reserva (5 falhas, 30 s), sem sessão, e o PIN certo só entra depois da espera', async () => {
+        await wrong(4);
+        mode = 'dropZeroThenDead';
+        const res = await tryLogin('1111');
+        expect(res.ok === false && res.error).toMatch(/gravar a segurança/);
+        expect(st().currentUserId).toBeNull();
+        expect(stored()?.loginFailures).toBe(5);
+        expect(stored()?.loginLockMs).toBe(30_000);
+        expect(mode).toBe('fail');
+        const { fresh, login } = await restartOffline();
+        expect(fresh.getState().currentUserId).toBeNull();
+        expect(fresh.getState().loginFailures).toBe(5);
+        expect(fresh.getState().loginLockMs).toBe(30_000);
+        mode = 'auto';
+        const blocked = await login('1111');
+        expect(blocked.ok === false && blocked.error).toBe('Muitas tentativas. Aguarde 30s para tentar de novo.');
+        vi.advanceTimersByTime(30_000);
+        expect((await login('1111')).ok).toBe(true);
+        expect(fresh.getState().loginFailures).toBe(0);
+      });
+
       it('armazenamento indisponível desde a reserva: login fechado, sem sessão, o que estava gravado fica', async () => {
         await wrong(4);
         mode = 'fail';
@@ -453,8 +554,30 @@ describe('bloqueio progressivo do login por PIN', () => {
           expect(right.box.result?.ok).toBe(false);
           expect(st().currentUserId).toBeNull();
           expect('currentUserId' in (stored() ?? {})).toBe(false); // sessão nunca foi ao disco
-          await reopen();
+          // o zero foi autorizado pela conferência antes da gravação; a revogação chegou depois
+          expect(stored()?.loginFailures).toBe(0);
+          expect(stored()?.loginLockMs).toBe(0);
+          const { fresh } = await restartOffline();
+          expect(fresh.getState().currentUserId).toBeNull();
+          expect(fresh.getState().loginFailures).toBe(0);
+          expect(fresh.getState().loginLockMs).toBe(0);
+        });
+
+        it(`${name} DURANTE a gravação do contador zerado, leitura de volta falha e as gravações seguintes falham: sem sessão, reinício offline conforme a política`, async () => {
+          const right = await heldFinal();
+          change();
+          mode = 'fail'; // nada mais grava depois daqui
+          failReads = 3; // e a leitura de volta da gravação retida falha
+          await release();
+          await finish(right.promise);
+          expect(right.box.result?.ok === false && right.box.result.error).toMatch(/gravar a segurança/);
           expect(st().currentUserId).toBeNull();
+          expect(st().loginFailures).toBe(5);
+          expect(stored()?.loginFailures).toBe(0);
+          const { fresh } = await restartOffline();
+          expect(fresh.getState().currentUserId).toBeNull();
+          expect(fresh.getState().loginFailures).toBe(0);
+          expect(fresh.getState().loginLockMs).toBe(0);
         });
       }
 

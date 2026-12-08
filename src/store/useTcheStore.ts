@@ -1671,7 +1671,16 @@ export const useTcheStore = create<TcheState>()(
         applyDeferredSnapshot();
         const again = get().staff.find((s) => s.id === user.id && s.active && s.pin_code === pin);
         if (!again) return refused(); // a reserva já está no disco: nada a restaurar
-        // Contador zerado, gravado e conferido antes de informar sucesso. Falha: login fechado, reserva na memória.
+        // PONTO DE AUTORIZAÇÃO DA ZERAGEM (rodada 14, P2-09). A conferência síncrona logo acima (cadastro ativo, PIN
+        // igual, com os cadastros recebidos até aqui) autoriza a gravação do contador zerado que começa nesta linha:
+        // awaitPersisted chama setItem sem nenhuma espera antes, e as repetições internas dele regravam o mesmo zero,
+        // com os cadastros parados (leitura da nuvem adiada enquanto o login grava). Nenhum outro caminho grava um
+        // contador menor que a reserva.
+        // Resultado confirmado: sucesso. Resultado ambíguo (gravação perdida, ou feita sem leitura de volta): login
+        // fechado, sem sessão, e a memória mantém a reserva; a próxima gravação que funcionar volta a gravá-la. Se
+        // nenhuma funcionar e o app reiniciar, o disco tem a reserva ou o zero, e os dois valem: o zero só existe
+        // depois de um PIN conferido, como num login certo (política da rodada 14). Não há gravação
+        // compensatória.
         loginLockClock = null;
         if (!(await awaitPersisted({ loginFailures: 0, loginLockMs: 0 } as Partial<TcheState>))) return closed();
         set({ loginFailures: 0, loginLockMs: 0, currentUserId: again.id });

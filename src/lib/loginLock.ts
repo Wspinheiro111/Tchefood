@@ -29,6 +29,12 @@
  *    chegam com o login gravando são recusadas com aviso (a sincronização lê de novo na rodada seguinte), guardadas
  *    e aplicadas pelo login antes de conferir o PIN e de novo depois da gravação: cadastro revogado até a conferência
  *    recusa o login e preserva a reserva; revogado depois, a sessão (só na memória) cai como a de qualquer revogação.
+ *  - Zeragem do contador (rodada 14, P2-09): só a conferência do PIN contra um cadastro ativo, feita sem espera
+ *    imediatamente antes de a gravação começar, autoriza gravar o contador zerado. Se essa gravação tem resultado
+ *    ambíguo (perdida, ou feita sem leitura de volta), o login fica fechado e sem sessão, e a memória mantém a
+ *    reserva para a próxima gravação que funcionar. Se nenhuma funcionar e o app reiniciar, o disco tem a reserva ou
+ *    o zero, e os dois são resultados válidos: o zero só é gravado depois de um PIN conferido, como num login certo
+ *    (política da rodada 14). Não há gravação compensatória, e a sessão continua fora do disco.
  *  - Funciona sem internet. Não depende de relógio do servidor.
  * Limite desta proteção: ela é local. Quem apaga os dados do app (ou limpa o IndexedDB) zera o
  * contador, e duas abas do navegador na mesma loja contam separado. Ela segura tentativa de
