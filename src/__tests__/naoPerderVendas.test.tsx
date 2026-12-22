@@ -5,6 +5,7 @@
  * P0-4: "Restaurar seed" aparecia para o caixa em loja de verdade sem nuvem e apagava tudo.
  * P1-22: falha ao abrir os dados salvos mostrava a demonstração e a gravação seguinte cobria a loja.
  * P2-24: aparelho cheio (nada gravado) não avisava na tela.
+ * GPT, rodada 1 do PR #92: não conseguir ler o aparelho nunca prova que ele está vazio.
  */
 import { createElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
@@ -234,6 +235,7 @@ function fakeIndexedDB() {
         left++;
         const req: { onsuccess?: () => void; onerror?: () => void; result?: unknown; error?: unknown } = {};
         setTimeout(() => {
+          if (t.error) return; // transação abortada: o resto dela não acontece
           if ((mode === 'readonly' && broken === 'lê') || (mode === 'readwrite' && writesFail)) {
             req.error = t.error = new DOMException('disco com defeito', 'UnknownError');
             req.onerror?.();
@@ -322,6 +324,7 @@ describe('P1-22: dados salvos que não abrem nunca são cobertos pela demonstra�
         expect(alert).toContain('Nada foi apagado');
         expect(alert).toContain('não limpe os dados do app');
         expect(alert).toMatch(/Para o suporte: \w*Error/);
+        expect(screen.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual(['Recarregar']);
       });
     }
   }
@@ -352,17 +355,6 @@ describe('P1-22: dados salvos que não abrem nunca são cobertos pela demonstra�
     });
   }
 
-  it('aparelho novo onde o IndexedDB nunca funcionou: abre a demonstração como antes', async () => {
-    vi.stubGlobal('indexedDB', fakeIndexedDB());
-    broken = 'abre';
-    const { S, store, idb } = await openApp();
-    expect(S.getState().hydrated).toBe(true);
-    expect(idb.getStorageStatus()).toBe('ok');
-    expect(await store.awaitPersisted()).toBe(true); // na cópia de emergência do localStorage
-    const again = await openApp();
-    expect(again.S.getState().hydrated).toBe(true);
-  });
-
   it('erro de um ouvinte depois de uma abertura boa não bloqueia o app', async () => {
     vi.stubGlobal('indexedDB', fakeIndexedDB());
     disk.set(KEY, savedStore());
@@ -374,6 +366,359 @@ describe('P1-22: dados salvos que não abrem nunca são cobertos pela demonstra�
     expect(S.getState().hydrated).toBe(true);
     expect(S.getState().tenant.name).toBe('Bar de Verdade');
     expect(idb.getStorageStatus()).toBe('ok');
+  });
+});
+
+describe('GPT, rodada 1 do PR #92: não conseguir ler não é aparelho vazio', () => {
+  const MARK = `${KEY}::gravado`;
+  const realGet = Storage.prototype.getItem;
+  const realSet = Storage.prototype.setItem;
+  beforeEach(() => {
+    disk.clear();
+    localStorage.clear();
+    broken = 'não';
+    writesFail = false;
+    vi.stubGlobal('indexedDB', fakeIndexedDB());
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    Storage.prototype.getItem = realGet;
+    Storage.prototype.setItem = realSet;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+  /** O navegador passa a negar o localStorage (leitura e gravação), como com o armazenamento bloqueado. */
+  const denyLocalStorage = (deny: boolean) => {
+    const refuse = () => { throw new DOMException('negado', 'SecurityError'); };
+    Storage.prototype.getItem = deny ? refuse : realGet;
+    Storage.prototype.setItem = deny ? refuse : realSet;
+  };
+  /** Loja com venda, gravada pela versão anterior: está no IndexedDB e não há marca. */
+  const sold = (over: Record<string, unknown> = {}) => savedStore({ outbox: [pending('VENDA-REAL')], ...over });
+  const copies = () => Object.keys(localStorage).filter((k) => k.startsWith(`${KEY}::copia`)).map((k) => JSON.parse(realGet.call(localStorage, k)!) as { v: string });
+  const conflicts = () => Object.keys(localStorage).filter((k) => k.startsWith(`${KEY}::conflito`)).map((k) => JSON.parse(realGet.call(localStorage, k)!) as { v: string });
+  const showGuard = async () => {
+    const { StorageGuard } = await import('../components/StorageGuard');
+    render(createElement(StorageGuard));
+    return screen.getByRole('alertdialog');
+  };
+  /** Os dois toques de quem decide começar do zero. */
+  const startOver = async (first: RegExp, second: RegExp) => {
+    fireEvent.click(screen.getByRole('button', { name: first }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: second })); await tick(80); });
+  };
+  const asFirstUse = () => startOver(/primeiro uso neste aparelho/, /Continuar como aparelho novo/);
+  const expectRealStore = async () => {
+    const { S, idb } = await openApp();
+    expect(idb.getStorageStatus()).toBe('ok');
+    expect(S.getState().hydrated).toBe(true);
+    expect(S.getState().tenant.name).toBe('Bar de Verdade');
+    expect(S.getState().outbox.map((e) => e.id)).toContain('VENDA-REAL');
+    return S;
+  };
+
+  for (const how of ['abre', 'lê'] as const) {
+    for (const mark of ['sem a marca', 'com o localStorage negado'] as const) {
+      it(`P0-01: IndexedDB que não ${how}, ${mark}: a demonstração não abre, nada é gravado e a loja volta`, async () => {
+        disk.set(KEY, sold());
+        broken = how;
+        if (mark !== 'sem a marca') denyLocalStorage(true);
+        const { S, store, idb } = await openApp();
+        expect(S.getState().hydrated).toBe(false);
+        expect(idb.getStorageStatus()).toBe('failed');
+        expect(idb.loadFailure()).toMatchObject({ reason: 'unknown' });
+        broken = 'não';
+        denyLocalStorage(false);
+        S.setState({ soundEnabled: false });
+        S.getState().resetDemo();
+        expect(await store.awaitPersisted()).toBe(false);
+        await tick(80);
+        expect(disk.get(KEY)).toBe(sold());
+        expect(copies()).toEqual([]);
+        await expectRealStore();
+      });
+    }
+
+    it(`P0-01/P0-02: "primeiro uso" confirmado por engano com IndexedDB que não ${how}: ao voltar, a loja não é coberta`, async () => {
+      disk.set(KEY, sold());
+      broken = how;
+      const { S, store, idb } = await openApp();
+      expect((await showGuard()).textContent).toContain('não sabe se já existe uma loja salva aqui');
+      await asFirstUse();
+      expect(S.getState().hydrated).toBe(true);
+      expect(idb.getStorageStatus()).toBe('ok');
+      expect(await store.awaitPersisted()).toBe(true); // na cópia do localStorage
+      expect(disk.get(KEY)).toBe(sold());
+      // O banco volta com o app aberto na demonstração: a primeira gravação lê antes e para tudo.
+      broken = 'não';
+      S.setState({ soundEnabled: false });
+      await tick(80);
+      expect(disk.get(KEY)).toBe(sold());
+      expect(idb.getStorageStatus()).toBe('blocked');
+      expect(await store.awaitPersisted()).toBe(false);
+      S.setState({ soundEnabled: true });
+      await tick(80);
+      expect(disk.get(KEY)).toBe(sold());
+      await expectRealStore();
+      expect(conflicts().length).toBeGreaterThan(0); // o que foi lançado nesse meio tempo ficou guardado
+    });
+
+    it(`"primeiro uso" por engano e app fechado antes de o banco voltar (não ${how}): abre a loja, não a cópia da demonstração`, async () => {
+      disk.set(KEY, sold());
+      broken = how;
+      const { store } = await openApp();
+      await showGuard();
+      await asFirstUse();
+      expect(await store.awaitPersisted()).toBe(true);
+      expect(copies()).toHaveLength(1);
+      broken = 'não';
+      await expectRealStore();
+      expect(disk.get(KEY)).toContain('VENDA-REAL');
+      expect(copies()).toEqual([]);
+      expect(conflicts()).toHaveLength(1);
+    });
+  }
+
+  it('o banco volta antes do segundo toque: abre a loja, não a demonstração', async () => {
+    disk.set(KEY, sold());
+    broken = 'abre';
+    const { S, idb } = await openApp();
+    await showGuard();
+    broken = 'não';
+    await asFirstUse();
+    expect(S.getState().tenant.name).toBe('Bar de Verdade');
+    expect(idb.getStorageStatus()).toBe('ok');
+    S.setState({ soundEnabled: false });
+    await tick(80);
+    expect(disk.get(KEY)).toContain('VENDA-REAL');
+    expect(disk.get(KEY)).toContain('"soundEnabled":false');
+  });
+
+  it('aparelho mesmo novo com IndexedDB que nunca abre: pergunta uma vez, trabalha na cópia e não pergunta de novo', async () => {
+    broken = 'abre';
+    const { S, store, idb } = await openApp();
+    const alert = await showGuard();
+    expect(alert.textContent).toContain('Para o suporte: StorageUnreadableError: o banco do aparelho não abriu (não abriu)');
+    // Um toque só não decide nada, e dá para voltar.
+    fireEvent.click(screen.getByRole('button', { name: /primeiro uso neste aparelho/ }));
+    expect(S.getState().hydrated).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Voltar' }));
+    expect(screen.getByRole('button', { name: 'Recarregar' })).toBeTruthy();
+    await asFirstUse();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(S.getState().hydrated).toBe(true);
+    S.setState({ soundEnabled: false });
+    await tick(80);
+    expect(await store.awaitPersisted()).toBe(true);
+    expect(idb.getStorageStatus()).toBe('ok');
+    const again = await openApp();
+    expect(again.S.getState().hydrated).toBe(true);
+    expect(again.S.getState().soundEnabled).toBe(false);
+    // O banco passa a funcionar e está vazio: a cópia entra nele e o app segue.
+    broken = 'não';
+    again.S.setState({ soundEnabled: true });
+    await tick(120);
+    expect(again.idb.getStorageStatus()).toBe('ok');
+    expect(disk.get(KEY)).toContain('"soundEnabled":true');
+    expect(copies()).toEqual([]);
+  });
+
+  it('aparelho novo com IndexedDB bom (lido e vazio): abre direto, sem perguntar', async () => {
+    const { S, idb } = await openApp();
+    expect(S.getState().hydrated).toBe(true);
+    expect(idb.getStorageStatus()).toBe('ok');
+    S.setState({ soundEnabled: false });
+    await tick(80);
+    expect(disk.get(KEY)).toContain('"soundEnabled":false');
+  });
+
+  it('P0-02: aberto por uma cópia antiga, o banco volta com venda mais nova: a cópia não cobre a venda', async () => {
+    disk.set(KEY, sold());
+    disk.set(`${KEY}::seq`, '500:x'); // texto de uma gravação posterior à cópia
+    localStorage.setItem(`${KEY}::copia::1.a`, JSON.stringify({ seq: 400, id: 'a', v: savedStore(), base: 'outro texto' }));
+    broken = 'abre';
+    const { S, idb } = await openApp();
+    expect(S.getState().tenant.name).toBe('Bar de Verdade');
+    expect(S.getState().outbox).toEqual([]);
+    S.setState({ soundEnabled: false }); // só na cópia
+    await tick(80);
+    broken = 'não';
+    S.setState({ soundEnabled: true });
+    await tick(80);
+    expect(disk.get(KEY)).toBe(sold());
+    expect(idb.getStorageStatus()).toBe('blocked');
+    await expectRealStore();
+  });
+
+  it('continuidade: cópia feita em cima do que está no banco segue valendo com ele fora, com o app aberto ou reaberto', async () => {
+    disk.set(KEY, sold());
+    const first = await openApp();
+    await tick(80);
+    writesFail = true; // a gravação falha: a venda vai para a cópia
+    first.S.setState({ outbox: [pending('VENDA-REAL'), pending('VENDA-2')] });
+    await tick(80);
+    expect(copies()).toHaveLength(1);
+    broken = 'abre';
+    const second = await openApp();
+    expect(second.S.getState().outbox).toHaveLength(2);
+    second.S.setState({ outbox: [pending('VENDA-REAL'), pending('VENDA-2'), pending('VENDA-3')] });
+    await tick(80);
+    expect(disk.get(KEY)).not.toContain('VENDA-2');
+    // Reaberto com o banco bom: vale a cópia, que nasceu do texto que está nele.
+    broken = 'não';
+    writesFail = false;
+    const third = await openApp();
+    expect(third.S.getState().outbox.map((e) => e.id)).toEqual(['VENDA-REAL', 'VENDA-2', 'VENDA-3']);
+    expect(third.idb.getStorageStatus()).toBe('ok');
+    expect(conflicts()).toEqual([]);
+    // E sem reabrir: o banco volta no meio do uso e a gravação seguinte entra nele.
+    await tick(80);
+    writesFail = true;
+    third.S.setState({ soundEnabled: false });
+    await tick(80);
+    broken = 'abre';
+    const fourth = await openApp();
+    broken = 'não';
+    writesFail = false;
+    fourth.S.setState({ outbox: [...fourth.S.getState().outbox, pending('VENDA-4')] });
+    await tick(150);
+    expect(fourth.idb.getStorageStatus()).toBe('ok');
+    expect(disk.get(KEY)).toContain('VENDA-4');
+    expect(copies()).toEqual([]);
+  });
+
+  it('cópia da demonstração deixada por uma versão anterior que abriu com o banco fora não cobre a loja', async () => {
+    disk.set(KEY, sold());
+    localStorage.setItem(`${KEY}::copia::zz.velha`, JSON.stringify({ seq: Date.now(), id: 'velha', v: savedStore({ tenant: { id: 'demo', name: 'Demonstração' } }), base: null }));
+    await expectRealStore();
+    expect(conflicts().map((c) => c.v).join()).toContain('Demonstração');
+  });
+
+  it('mudança de estado antes de a abertura terminar não vai para o disco', async () => {
+    disk.set(KEY, sold());
+    vi.resetModules();
+    const { useTcheStore: S } = await import('../store/useTcheStore');
+    const seen = new Set<unknown>();
+    const watch = setInterval(() => seen.add(disk.get(KEY)), 0);
+    S.setState({ soundEnabled: false });
+    await tick(120);
+    clearInterval(watch);
+    expect(S.getState().tenant.name).toBe('Bar de Verdade');
+    for (const text of seen) expect(String(text)).toContain('VENDA-REAL');
+  });
+
+  it('P1-01: banco lido e vazio num aparelho que já teve dados: avisa que os dados sumiram e só abre com confirmação', async () => {
+    disk.set(KEY, sold());
+    const first = await openApp();
+    expect(await first.store.awaitPersisted()).toBe(true);
+    expect(localStorage.getItem(MARK)).not.toBeNull();
+    disk.delete(KEY);
+    const { S, store, idb } = await openApp();
+    expect(S.getState().hydrated).toBe(false);
+    expect(idb.loadFailure()).toMatchObject({ reason: 'missing' });
+    S.setState({ soundEnabled: false });
+    await tick(80);
+    expect(disk.has(KEY)).toBe(false);
+    const alert = await showGuard();
+    expect(alert.textContent).toContain('Os dados salvos não foram encontrados');
+    expect(alert.textContent).toContain('pode haver venda que só existia neste aparelho');
+    await startOver(/Começar de novo neste aparelho/, /Começar sem os dados antigos/);
+    expect(S.getState().hydrated).toBe(true);
+    expect(await store.awaitPersisted()).toBe(true);
+    expect(disk.has(KEY)).toBe(true);
+    const again = await openApp();
+    expect(again.S.getState().hydrated).toBe(true);
+    expect(again.idb.getStorageStatus()).toBe('ok');
+  });
+
+  it('banco lido e vazio, mas sem conseguir ler a marca: pergunta em vez de supor que é novo', async () => {
+    denyLocalStorage(true);
+    const { S, idb } = await openApp();
+    expect(S.getState().hydrated).toBe(false);
+    expect(idb.loadFailure()).toMatchObject({ reason: 'unknown' });
+  });
+
+  it('dados que não foram lidos num aparelho com a marca: sem o botão de começar do zero', async () => {
+    disk.set(KEY, sold());
+    localStorage.setItem(MARK, '1');
+    broken = 'abre';
+    const { idb } = await openApp();
+    expect(idb.loadFailure()).toMatchObject({ reason: 'unreadable' });
+    await showGuard();
+    expect(screen.getAllByRole('button').map((b) => b.textContent?.trim())).toEqual(['Recarregar']);
+  });
+
+  it('P2-01: a marca só sai depois de o IndexedDB confirmar a exclusão', async () => {
+    disk.set(KEY, sold());
+    const { idb } = await openApp();
+    await tick(80);
+    expect(localStorage.getItem(MARK)).not.toBeNull();
+    writesFail = true;
+    await idb.idbStorage.removeItem(KEY);
+    expect(disk.has(KEY)).toBe(true);
+    expect(localStorage.getItem(MARK)).not.toBeNull();
+    // Não apagou: o que ficou lá também não é coberto pela gravação seguinte.
+    writesFail = false;
+    await expect(idb.idbStorage.setItem(KEY, savedStore())).rejects.toThrow();
+    expect(disk.get(KEY)).toContain('VENDA-REAL');
+    const again = await openApp();
+    await again.idb.idbStorage.removeItem(KEY);
+    expect(disk.has(KEY)).toBe(false);
+    expect(localStorage.getItem(MARK)).toBeNull();
+  });
+
+  it('metas, taxas e cardápio AR: sem ler, abrem com o padrão, que não cobre o que estava salvo', async () => {
+    const { useOwnerSettings } = await import('../store/useOwnerSettings');
+    const { useArStore } = await import('../store/useArStore');
+    vi.resetModules();
+    for (const name of [useOwnerSettings.persist.getOptions().name!, useArStore.persist.getOptions().name!]) {
+      const { idbSettingsStorage: settings, idbStorage, getStorageStatus } = await import('../lib/idbStorage');
+      disk.set(name, 'salvo');
+      broken = 'lê';
+      expect(await settings.getItem(name)).toBeNull();
+      await settings.setItem(name, 'padrão'); // com o banco fora, só na cópia
+      expect(await idbStorage.getItem(name)).toBe('padrão');
+      expect(disk.get(name)).toBe('salvo');
+      broken = 'não';
+      await settings.setItem(name, 'padrão mudado');
+      expect(disk.get(name)).toBe('salvo');
+      expect(getStorageStatus()).toBe('blocked');
+      vi.resetModules();
+      expect(await (await import('../lib/idbStorage')).idbSettingsStorage.getItem(name)).toBe('salvo');
+      vi.resetModules();
+    }
+  });
+
+  it('sem IndexedDB e com o localStorage negado: mesma regra', async () => {
+    vi.stubGlobal('indexedDB', undefined);
+    localStorage.setItem(KEY, sold());
+    denyLocalStorage(true);
+    const { S, idb } = await openApp();
+    expect(S.getState().hydrated).toBe(false);
+    expect(idb.loadFailure()).toMatchObject({ reason: 'unknown' });
+    await showGuard();
+    await asFirstUse();
+    expect(S.getState().hydrated).toBe(true);
+    denyLocalStorage(false);
+    S.setState({ soundEnabled: false });
+    await tick(80);
+    expect(localStorage.getItem(KEY)).toBe(sold());
+    expect(idb.getStorageStatus()).toBe('blocked');
+    await expectRealStore();
+  });
+
+  it('demonstração embutida em outra página, com o armazenamento negado: abre direto, só na memória', async () => {
+    broken = 'abre';
+    denyLocalStorage(true);
+    const top = vi.spyOn(window, 'self', 'get').mockReturnValue({} as Window & typeof globalThis);
+    const { S, idb } = await openApp();
+    expect(S.getState().hydrated).toBe(true);
+    expect(idb.getStorageStatus()).toBe('ok');
+    top.mockRestore();
+    // Página normal com o mesmo erro pergunta.
+    const normal = await openApp();
+    expect(normal.S.getState().hydrated).toBe(false);
   });
 });
 
@@ -427,15 +772,6 @@ describe('P2-24: aparelho sem espaço avisa, e a loja pede armazenamento protegi
     await act(async () => { S.setState({ soundEnabled: false }); await tick(80); });
     expect(idb.storedOnlyInMemory(KEY)).toBe(true);
     expect(screen.queryByRole('alert')).toBeNull();
-  });
-
-  it('banco que não abriu uma vez é aberto de novo na gravação seguinte', async () => {
-    broken = 'abre';
-    const { S } = await openApp();
-    broken = 'não';
-    S.setState({ soundEnabled: false });
-    await tick(80);
-    expect(String(disk.get(KEY))).toContain('"soundEnabled":false');
   });
 
   it('requestPersistentStorage: pede uma vez, respeita o que já foi dado e nunca lança', async () => {

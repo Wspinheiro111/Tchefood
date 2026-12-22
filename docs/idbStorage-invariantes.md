@@ -33,17 +33,19 @@ C. **`select` (getItem) só conclui numa seleção estável**: depois de qualque
 | Instância sem o lock (ou pedido do lock rejeitado) | `getItem` só lê; `setItem` lança; `removeItem` não faz nada; tela bloqueada | não muda disco nem cópias; nada aparenta gravado | r26 segunda instância, **r27 P1-01, P1-02** |
 | `setItem`, IndexedDB bom (`writeDb`) | `retire` das cópias lidas | mesmo escritor anterior: sem registro; outras: conflito; chave antiga: fica | r24 P2-02/P2-03, r26 P3-01 |
 | `setItem` com seleção provisória | lança (a menos que a seleção estável devolva o hidratado); se devolver outra coisa, segue provisório | provisório nunca vira definitivo; tela bloqueada | r26 P2-02, **r27 P1-02** |
-| `setItem`, IndexedDB recusando | grava chave nova `{seq,id,v,base}`; `retire` das lidas | chave por gravação; tamanho constante, sem histórico | r23 vizinho, r24 P2-03, **r26 P2-04** |
+| `setItem`, IndexedDB recusando | grava chave nova `{seq,id,v,base}` (com `blind: true` se a sessão ainda não leu o IndexedDB); `retire` das lidas | chave por gravação; tamanho constante, sem histórico | r23 vizinho, r24 P2-03, **r26 P2-04** |
 | `setItem`, as duas recusando | guarda na memória (com `base`) | memória só desta instância; cópias ficam | falha total devolve false |
 | `select` escolhe o IndexedDB | `retire` das cópias lidas | conflito para as de conteúdo diferente | r24 P2-03, r25 P2-01 |
 | `select`: texto de versão anterior vence (foreign) | `retire` com vencedor sem escritor | a feita em cima dele ganha; as outras vão para conflito | r21 P2-01, r25 P2-01 |
 | `select` escolhe uma cópia (`healFromCopy`) | grava no IndexedDB só se `k`/`k::seq` não mudaram; texto bifurcado do IndexedDB vai para conflito antes; depois `retire` | se mudou, relê; cópia que chegou no meio, relê | r21 P2-02, r24 P2-01, r25 P2-04 |
 | `select`, recuperação **recusada** | relê o IndexedDB: mudou texto/número ou cópia → escolhe de novo; igual → devolve sem apagar; ilegível → provisório | atualização concorrente do IndexedDB não é sobrescrita | r25 P2-03, **r26 P2-03** |
-| `select`, leitura do IndexedDB recusada (`snap` nulo) | escolhe entre cópias e memória; não apaga | empate com conteúdo diferente: o de id maior vale, o outro vai para conflito na próxima gravação boa | r25 P2-02 |
+| `select`, leitura do IndexedDB recusada (`snap` nulo) | escolhe entre cópias e memória; não apaga; a chave entra em `unread`. Sem nenhuma cópia: lança `StorageUnreadableError` (nunca devolve "vazio" sozinho) | empate com conteúdo diferente: o de id maior vale, o outro vai para conflito na próxima gravação boa | r25 P2-02, **#92 r1 P0-01** |
+| `select`, IndexedDB lido e vazio, sem cópias, com a marca `::gravado` | lança `StorageUnreadableError('missing')` | a pessoa decide na tela; nada é gravado | **#92 r1 P1-01** |
+| `setItem`/`removeItem` numa chave de `unread` (`mayTouchDb`) | lê o IndexedDB antes: ilegível → só a cópia; lido e igual ao da memória → grava; lido e diferente → provisório, lança | o texto que não foi lido nunca é coberto | **#92 r1 P0-02** |
 | `select`, 6 seleções instáveis | devolve o mais novo visto, provisório | nada apagado; gravação recusada | r25 P2-04, **r26 P2-02** |
 | Chave antiga `::copia` trocada por outra instância | nunca removida por `retire` | conteúdo novo continua lá e é candidato | **r26 P2-01a/b** |
 | Hidratação do Zustand + gravação automática | grava o estado hidratado só se a seleção foi estável | ver provisório | r24 P2-01 e r25 P2-03 com a store real |
-| `removeItem` (só escritor) | apaga estado, cópias, conflitos e a marca `::gravado` | decisão explícita de limpar a loja | — |
+| `removeItem` (só escritor) | apaga estado, cópias e conflitos; a marca `::gravado` sai só depois de a exclusão no IndexedDB ser confirmada | decisão explícita de limpar a loja; exclusão que falhou deixa a marca e a chave em `unread` | **#92 r1 P2-01** |
 
 ## O que foi antecipado para o piloto (rodada 29)
 
@@ -121,12 +123,36 @@ Testes: `src/__tests__/naoPerderVendas.test.tsx`.
   `markLoadFailed(chave, erro)`. `hydrated` continua false, o status vira `failed`, `idbPersistStorage` não grava nem apaga a
   chave até recarregar e o `StorageGuard` mostra o aviso com o motivo técnico para o suporte. Antes o app abria com a
   demonstração em memória e a primeira gravação cobria a loja.
-- **Ilegível não é vazio.** `<nome>::gravado` no localStorage diz que este aparelho já teve o estado no IndexedDB (posta pela
-  escritora ao ler ou gravar; sai no `removeItem`). Com ela, IndexedDB ilegível e sem cópias vira `StorageUnreadableError` em vez
-  de null. Sem ela (aparelho novo, ou onde o IndexedDB nunca funcionou) nada muda.
-- **Abertura do IndexedDB recusada não fica guardada**: a operação seguinte tenta abrir de novo.
+- **Não conseguir ler nunca prova que o aparelho é novo** (GPT, rodada 1 do PR #92). Sem nenhum texto para abrir, só é
+  aparelho novo quando o IndexedDB foi lido, está vazio e a marca `<nome>::gravado` do localStorage não existe. A marca é posta
+  pela escritora ao ler ou gravar e sai no `removeItem`, depois de confirmada a exclusão. Nos outros casos a abertura falha com um
+  motivo, e a tela depende dele:
+
+  | IndexedDB | marca | motivo | tela |
+  |---|---|---|---|
+  | lido, vazio | não existe | (aparelho novo) | abre |
+  | lido, vazio | existe | `missing` | avisa que os dados sumiram; Recarregar, ou começar sem eles em dois toques |
+  | lido, vazio | localStorage não lê | `unknown` | avisa que não sabe; Recarregar, ou "é o primeiro uso" em dois toques |
+  | não lido | não existe, ou localStorage não lê | `unknown` | idem |
+  | não lido | existe | `unreadable` | só Recarregar |
+  | lido, mas o texto não abre | qualquer | `corrupt` | só Recarregar |
+
+- **Começar do zero é decisão da pessoa** (`openAsNewDevice` → `confirmNewDevice`): nunca sozinho, não apaga nada e não libera a
+  escrita. Se os dados voltarem a ser lidos nessa hora, é a loja que abre.
+- **Sessão aberta sem ler o IndexedDB** (`unread`: por uma cópia, ou do zero confirmado). Enquanto ele não é lido, as gravações
+  vão só para a cópia, com a `base` da cópia de origem e `blind: true`. Antes da primeira gravação ou exclusão nele, `mayTouchDb`
+  lê e compara com a memória; se for outro texto, a sessão fica provisória (tela bloqueada) e a próxima abertura mostra o do IndexedDB.
+- **Cópia feita às cegas não vence pelo número** (`pick`): com `blind`, ou `base` null das versões anteriores, ela só vale mais do
+  que o IndexedDB se a `base` for o texto que está lá agora. A que perde vai para `::conflito`.
+- **Abertura do IndexedDB recusada não fica guardada**: a operação seguinte tenta abrir de novo, com a conferência acima.
+- **Antes da primeira abertura nada é gravado** (`openedKeys`): uma mudança de estado nessa janela levaria a demonstração ao disco.
+- **Metas/taxas do dono e cardápio AR** (`idbSettingsStorage`) não têm tela de bloqueio: sem ler, abrem com o padrão, e a regra de
+  `unread` impede que o padrão cubra o que está salvo.
+- **Sem IndexedDB** (WebView antiga) o localStorage é o armazenamento e segue a mesma regra (`localOnly`).
+- **Demonstração embutida em outra página** (iframe em que o navegador nega o localStorage por política, `deniedInFrame`): nada pode
+  ser lido nem gravado ali, então ela abre direto, só na memória.
 - Loja de verdade pede `navigator.storage.persist()` ao abrir (o navegador pode negar; é só uma proteção a mais).
 
-Limites: na primeira abertura depois desta atualização a marca ainda não existe, então um IndexedDB ilegível justamente nela se
-comporta como antes. `failed` vale só para o estado principal (`STATE_KEY`); cardápio AR e metas/taxas do dono têm armazenamento
-próprio e seguem como estavam. Se o sistema apagar o IndexedDB e o localStorage juntos, não há o que recuperar no aparelho.
+Limites: se o sistema apagar o IndexedDB e o localStorage juntos, não há como saber que o aparelho já teve uma loja, e ele abre como
+novo. Se a pessoa confirma "primeiro uso" num aparelho que tinha loja, o que ela lançar fica guardado na cópia (depois em
+`::conflito`), mas não entra na loja quando ela voltar a abrir; o texto da confirmação diz isso.

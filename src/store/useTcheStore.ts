@@ -86,7 +86,7 @@ import {
 import { can, PERMISSION_LABEL } from '../lib/permissions';
 import { nowISO, stableUuid, uuid } from '../lib/ids';
 import { MAX_REVIEW_COMMENT } from '../lib/reviews';
-import { clearLoadFailed, getStorageStatus, idbPersistStorage, markLoadFailed, storedOnlyInMemory } from '../lib/idbStorage';
+import { clearLoadFailed, confirmNewDevice, getStorageStatus, idbPersistStorage, markLoadFailed, storedOnlyInMemory } from '../lib/idbStorage';
 import { createSeedData, DEMO_TENANT_ID, isQrSelfService, KIOSK_TABLE_ID, QR_SELF_SERVICE_PIN, SEED_STAFF, SEED_TENANT, SEED_TERMINALS } from '../data/seed';
 import { nextPickupNumber, sanitizePickupName } from '../lib/kiosk';
 import { clearReviewHold, getReviewHold, getReviewHoldByKey, reviewHoldKey, setReviewHold } from '../lib/payments/reviewHolds';
@@ -7448,6 +7448,15 @@ useTcheStore.subscribe((state) => {
   activeConnection = next;
   cloudConnectionChanged();
 });
+
+/**
+ * Quem está no aparelho confirmou, na tela de falha ao abrir, que ele começa do zero: abre de novo. Se nesse meio tempo
+ * os dados voltarem a ser lidos, é a loja que abre, não a demonstração.
+ */
+export async function openAsNewDevice(): Promise<void> {
+  confirmNewDevice(STATE_KEY);
+  await useTcheStore.persist.rehydrate();
+}
 
 /**
  * Grava agora o estado atual no aparelho (IndexedDB) e espera a gravação terminar. O persist
