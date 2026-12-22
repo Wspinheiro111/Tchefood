@@ -2,18 +2,23 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTcheStore } from '../store/useTcheStore';
 import type { Category, Product } from '../types';
+import { isLocalPhoto, knownPhotoUrl } from './productPhoto';
 
-/** Só o que o cliente consegue pedir agora: no cardápio, não esgotado, fora da balança, e com foto. */
-export function showcaseProducts(products: readonly Product[], categories: readonly Category[]): Product[] {
+/**
+ * Só o que o cliente consegue pedir agora: no cardápio, não esgotado, fora da balança, e com foto que este aparelho
+ * consegue mostrar (a que está só na nuvem precisa da loja conectada).
+ */
+export function showcaseProducts(products: readonly Product[], categories: readonly Category[], cloudUrl: string | null): Product[] {
   const open = new Set(categories.filter((c) => c.active).map((c) => c.id));
-  return products.filter((p) => p.photo_url && p.active && p.available && !p.sold_by_weight && open.has(p.category_id));
+  return products.filter((p) => (isLocalPhoto(p.photo_path) || knownPhotoUrl(p.photo_path, cloudUrl)) && p.active && p.available && !p.sold_by_weight && open.has(p.category_id));
 }
 
 /** O prato da vez, trocado a cada `everyMs`. Sem nenhum prato com foto: undefined (a tela fica como era). */
 export function useShowcase(everyMs: number): Product | undefined {
   const products = useTcheStore((s) => s.products);
   const categories = useTcheStore((s) => s.categories);
-  const list = useMemo(() => showcaseProducts(products, categories), [products, categories]);
+  const cloudUrl = useTcheStore((s) => s.cloud?.url ?? null);
+  const list = useMemo(() => showcaseProducts(products, categories, cloudUrl), [products, categories, cloudUrl]);
   const [turn, setTurn] = useState(0);
   const rotating = list.length > 1;
   useEffect(() => {

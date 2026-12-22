@@ -97,7 +97,7 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
   /** Foto do produto; sem foto, o ícone na cor da categoria. */
   const thumb = (p: Product | undefined, box: string, icon: string) => (
     <ProductPhoto
-      photo={p?.photo_url}
+      photo={p?.photo_path}
       className={`shrink-0 ${box}`}
       fallback={
         <span className={`grid shrink-0 place-items-center text-white/90 ${box} ${tileColor(cats.findIndex((c) => c.id === p?.category_id))}`}>

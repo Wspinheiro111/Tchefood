@@ -1,13 +1,15 @@
-/** Foto do produto. Sem foto, com o arquivo sumido ou sem internet para abrir o link, mostra o `fallback`. */
+/** Foto do produto. Sem foto, com o arquivo sumido ou sem internet (ou nuvem) para abrir, mostra o `fallback`. */
 import { useEffect, useState, type ReactNode } from 'react';
-import { knownPhotoUrl, resolvePhotoUrl } from '../lib/productPhoto';
+import { isLocalPhoto, knownPhotoUrl, resolvePhotoUrl } from '../lib/productPhoto';
+import { useTcheStore } from '../store/useTcheStore';
 
 /** Link para o <img>: a foto só deste aparelho (idb:…) precisa ser lida antes. */
 function usePhotoSrc(photo: string | null | undefined): string | null {
   const [resolved, setResolved] = useState<{ photo: string; src: string | null } | null>(null);
-  const known = knownPhotoUrl(photo);
+  // O endereço da nuvem é o da sessão da loja, nunca o do cadastro.
+  const known = knownPhotoUrl(photo, useTcheStore((s) => s.cloud?.url ?? null));
   useEffect(() => {
-    if (!photo || known) return;
+    if (!isLocalPhoto(photo) || known) return;
     let live = true;
     void resolvePhotoUrl(photo).then((src) => { if (live) setResolved({ photo, src }); });
     return () => { live = false; };

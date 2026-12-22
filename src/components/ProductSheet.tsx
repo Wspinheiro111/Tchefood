@@ -134,7 +134,7 @@ export function ProductSheet({ product, onClose, onConfirm, confirmLabel = 'Adic
       }
     >
       {/* Só para o cliente: o garçom conhece o prato e precisa das opções sem rolar. */}
-      {audience === 'customer' && <ProductPhoto photo={product.photo_url} alt={product.name} className="-mx-4 -mt-3 mb-3 aspect-[16/10] w-[calc(100%+2rem)] max-w-none" fallback={null} />}
+      {audience === 'customer' && <ProductPhoto photo={product.photo_path} alt={product.name} className="-mx-4 -mt-3 mb-3 aspect-[16/10] w-[calc(100%+2rem)] max-w-none" fallback={null} />}
       {product.description && <p className="mb-3 text-sm text-slate-500">{product.description}</p>}
 
       {needsDoneness && (

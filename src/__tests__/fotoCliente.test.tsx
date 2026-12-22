@@ -13,9 +13,11 @@ import type { Product } from '../types';
 
 const st = () => useTcheStore.getState();
 const byCode = (code: string) => st().products.find((p) => p.code === code)!;
-const url = (p: Product) => `https://loja.test/storage/v1/object/public/product-photos/${p.tenant_id}/${p.id}/0b8f1c52-6a1e-4c0a-9d3b-3f0f6a3c1d11.jpg`;
+const path = (p: Product) => `${p.tenant_id}/${p.id}/0b8f1c52-6a1e-4c0a-9d3b-3f0f6a3c1d11.jpg`;
+const CLOUD = 'https://loja.test';
+const url = (p: Product) => `${CLOUD}/storage/v1/object/public/product-photos/${path(p)}`;
 const edit = (code: string, change: Partial<Product>) => act(() => useTcheStore.setState({ products: st().products.map((p) => (p.code === code ? { ...p, ...change } : p)) }));
-const withPhoto = (...codes: string[]) => codes.forEach((c) => edit(c, { photo_url: url(byCode(c)) }));
+const withPhoto = (...codes: string[]) => codes.forEach((c) => edit(c, { photo_path: path(byCode(c)) }));
 const photos = () => [...document.querySelectorAll('img')].map((i) => i.getAttribute('src')).filter((s) => s?.includes('/product-photos/'));
 const resize = (width: number, height: number) => act(() => { window.innerWidth = width; window.innerHeight = height; window.dispatchEvent(new Event('resize')); });
 
@@ -24,6 +26,7 @@ beforeEach(() => {
   HTMLImageElement.prototype.decode = () => Promise.resolve();
   localStorage.clear();
   st().resetDemo();
+  useTcheStore.setState({ cloud: { url: CLOUD, anon_key: 'anon', email: 'loja@teste', access_token: 'jwt', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, tenant_id: st().tenant.id } });
   resize(1920, 1080);
 });
 afterEach(() => {
@@ -34,10 +37,13 @@ afterEach(() => {
 describe('quais pratos entram na vitrine', () => {
   it('só com foto, no cardápio, não esgotado, fora da balança e de categoria ativa', () => {
     const base = byCode('101');
-    const ok = { ...base, photo_url: url(base) };
-    const pick = (p: Product, cats = st().categories) => showcaseProducts([p], cats).length;
+    const ok = { ...base, photo_path: path(base) };
+    const pick = (p: Product, cats = st().categories, cloud: string | null = CLOUD) => showcaseProducts([p], cats, cloud).length;
     expect(pick(ok)).toBe(1);
-    expect(pick({ ...ok, photo_url: null })).toBe(0);
+    expect(pick({ ...ok, photo_path: null })).toBe(0);
+    // Aparelho fora da nuvem: a foto que está só lá não abre; a deste aparelho, sim.
+    expect(pick(ok, st().categories, null)).toBe(0);
+    expect(pick({ ...ok, photo_path: 'idb:0b8f1c52-6a1e-4c0a-9d3b-3f0f6a3c1d11' }, st().categories, null)).toBe(1);
     expect(pick({ ...ok, available: false })).toBe(0);
     expect(pick({ ...ok, active: false })).toBe(0);
     expect(pick({ ...ok, sold_by_weight: true })).toBe(0);
@@ -182,7 +188,7 @@ describe('painel de TV', () => {
     expect(senhas()).toHaveLength(7);
     cleanup();
     resize(1920, 1080);
-    edit('101', { photo_url: null });
+    edit('101', { photo_path: null });
     render(<OrderBoardScreen />);
     expect(screen.queryByText('Peça hoje')).toBeNull();
     expect(senhas()).toHaveLength(7);

@@ -29,6 +29,7 @@ import { ProductSheet } from '../components/ProductSheet';
 import { ProductShowcase } from '../components/ProductShowcase';
 import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
 import { usePickupCart, usePickupMenu } from '../components/pickup/usePickupCart';
+import { MemoryOnlyBanner } from '../components/UnsavedStorageBanner';
 import { toast } from '../components/ui';
 import { CategoryIcon } from './OrderScreen';
 import { useSalePrice } from '../lib/useSalePrice';
@@ -181,6 +182,7 @@ export function KioskScreen() {
 
   return (
     <div className="fixed inset-0 z-40 flex select-none flex-col bg-[#fff8ef] text-neutral-900">
+      <MemoryOnlyBanner />
       {/* Topo */}
       {step.name !== 'welcome' && (
         <header className="flex items-center gap-3 border-b border-orange-200 bg-white/70 px-5 py-3">
@@ -252,7 +254,7 @@ export function KioskScreen() {
                       className="flex flex-col overflow-hidden rounded-3xl border-2 border-orange-100 bg-white text-left shadow-sm active:scale-[0.98] active:border-brasa disabled:opacity-40"
                     >
                       <ProductPhoto
-                        photo={p.photo_url}
+                        photo={p.photo_path}
                         className="aspect-[16/10] w-full"
                         fallback={
                           <span className="grid aspect-[16/10] w-full place-items-center bg-amber-100 text-brasa">
@@ -289,7 +291,7 @@ export function KioskScreen() {
             <ul className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto">
               {cart.lines.map((l) => (
                 <li key={l.key} className="flex items-center gap-3 rounded-3xl bg-white p-4 shadow-sm">
-                  <ProductPhoto photo={sellable.find((p) => p.id === l.product_id)?.photo_url} className="h-20 w-20 shrink-0" fallback={null} />
+                  <ProductPhoto photo={sellable.find((p) => p.id === l.product_id)?.photo_path} className="h-20 w-20 shrink-0" fallback={null} />
                   <div className="min-w-0 flex-1">
                     <div className="text-xl font-black leading-tight">{l.label}</div>
                     {l.details.map((d) => <div key={d} className="text-sm text-neutral-500">{d}</div>)}

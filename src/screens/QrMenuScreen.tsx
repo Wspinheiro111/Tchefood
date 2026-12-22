@@ -170,7 +170,7 @@ function CustomerPhone({ tableId }: { tableId: string }) {
                 <button key={p.id} disabled={!p.available} onClick={open} className="flex w-full items-center gap-3 rounded-2xl bg-white p-3 text-left shadow disabled:opacity-40">
                   <span className="relative h-20 w-24 shrink-0">
                     <ProductPhoto
-                      photo={p.photo_url}
+                      photo={p.photo_path}
                       className="h-full w-full"
                       fallback={<span className="grid h-full w-full place-items-center rounded-xl bg-rose-50 text-rose-600"><CategoryIcon name={catIcon} className="h-8 w-8" /></span>}
                     />

@@ -6,7 +6,7 @@
  *
  * Cobre o que a sincronização usa:
  *  - POST /rest/v1/<tabela>?on_conflict=<cols> com Prefer resolution=merge|ignore-duplicates
- *  - PATCH /rest/v1/<tabela>?id=eq.<id>
+ *  - PATCH /rest/v1/<tabela>?id=eq.<id>, com outros filtros (eq. e is.null); com select=, devolve as linhas mudadas
  *  - DELETE /rest/v1/<tabela>?<col>=eq.<v>&...
  *  - POST /rest/v1/rpc/<função> com argumentos nomeados
  * Coluna que não existe na tabela é recusada (PGRST204), como no PostgREST.
@@ -182,6 +182,7 @@ export function postgrestFetch(t: PgTarget, db: string, claims: Record<string, u
     const filters = [...u.searchParams.entries()].filter(([k]) => !RESERVED.includes(k));
     const where = filters
       .map(([k, v]) => {
+        if (v === 'is.null') return `${ident(k)} IS NULL`;
         if (!v.startsWith('eq.')) throw new Error(`filtro não suportado: ${k}=${v}`);
         return `${ident(k)} = ${lit(v.slice(3))}`;
       })
@@ -216,7 +217,14 @@ export function postgrestFetch(t: PgTarget, db: string, claims: Record<string, u
 
     if (init.method === 'PATCH') {
       const sets = keys.map((k) => `${ident(k)} = (${src}).${ident(k)}`).join(', ');
-      const r = run(`UPDATE public.${ident(table)} SET ${sets} WHERE ${where};`);
+      const update = `UPDATE public.${ident(table)} SET ${sets} WHERE ${where}`;
+      const returning = u.searchParams.get('select')?.split(',').map((c) => ident(c.trim())).join(', ');
+      if (returning) {
+        const r = run(`WITH q AS (${update} RETURNING ${returning}) SELECT coalesce(jsonb_agg(to_jsonb(q)), '[]'::jsonb) FROM q;`);
+        if (!r.ok) return done(statusFor(r.sqlstate), { code: r.sqlstate, message: r.message, details: r.details ?? null }, r.message ?? undefined);
+        return done(200, JSON.parse(r.out.split('\n').filter(Boolean).pop() ?? '[]'));
+      }
+      const r = run(`${update};`);
       return r.ok ? done(204) : done(statusFor(r.sqlstate), { code: r.sqlstate, message: r.message, details: r.details ?? null }, r.message ?? undefined);
     }
 

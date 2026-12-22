@@ -10,8 +10,10 @@ import { SECTORS, SECTOR_NAME, WEEKDAY_SHORT, activeSchedule } from '../../lib/c
 import { formatBRL } from '../../lib/money';
 import { Badge, Btn, Sheet, toast } from '../../components/ui';
 import { ProductPhoto } from '../../components/ProductPhoto';
-import { PHOTO_ACCEPT, deletePhoto, isLocalPhoto, preparePhoto, storePhoto } from '../../lib/productPhoto';
-import { discardPhoto, pendingPhotos, sendProductPhoto } from '../../lib/productPhotoSync';
+import { PHOTO_ACCEPT, cloudPathOf, deletePhoto, hasPhotoConflict, preparePhoto, storePhoto } from '../../lib/productPhoto';
+import { discardPhoto, pendingPhotos, photoConflicts, sendProductPhoto } from '../../lib/productPhotoSync';
+import { SettingsGate } from '../../components/SettingsGate';
+import { useArStore } from '../../store/useArStore';
 import { Field, FormError, Panel, Select, TextInput, Toggle, moneyToInput, parseIntInput, parseMoneyInput } from './fields';
 import { ArAdmin } from './ArAdmin';
 
@@ -44,7 +46,7 @@ export function MenuAdmin() {
       {sub === 'categories' && canManage && <CategoriesPanel />}
       {sub === 'modifiers' && canManage && <ModifiersPanel />}
       {sub === 'schedules' && canManage && <SchedulesPanel />}
-      {sub === 'ar' && canManage && <ArAdmin />}
+      {sub === 'ar' && canManage && <SettingsGate store={useArStore} what="os modelos 3D salvos"><ArAdmin /></SettingsGate>}
     </div>
   );
 }
@@ -61,7 +63,7 @@ function ProductsPanel({ canManage }: { canManage: boolean }) {
   const [q, setQ] = useState('');
   const [showInactive, setShowInactive] = useState(false);
   const [editing, setEditing] = useState<Product | 'new' | null>(null);
-  // Loja na nuvem: foto que não subiu (sem internet na hora de salvar, ou loja conectada depois).
+  // Loja na nuvem: troca de foto que não subiu (sem internet na hora de salvar, ou loja conectada depois).
   const hasCloud = useTcheStore((s) => s.cloud !== null);
   const pending = hasCloud ? pendingPhotos(products) : [];
   const [sending, setSending] = useState(false);
@@ -70,13 +72,14 @@ function ProductsPanel({ canManage }: { canManage: boolean }) {
     let sent = 0;
     let error: string | null = null;
     for (const p of pending) {
-      error = await sendProductPhoto(p.id);
-      if (error) break;
-      sent++;
+      const r = await sendProductPhoto(p.id);
+      // Conflito não para os outros: ele aparece na lista, à espera da escolha.
+      if (r.status === 'failed') { error = r.error; break; }
+      if (r.status === 'done') sent++;
     }
     setSending(false);
     if (error) toast.error(`${sent > 0 ? `${sent} foto(s) enviada(s). ` : ''}Faltou enviar: ${error}`);
-    else toast.success(sent === 1 ? 'Foto enviada para a nuvem.' : `${sent} fotos enviadas para a nuvem.`);
+    else if (sent > 0) toast.success(sent === 1 ? 'Foto enviada para a nuvem.' : `${sent} fotos enviadas para a nuvem.`);
   };
 
   const groups = useMemo(() => {
@@ -113,10 +116,11 @@ function ProductsPanel({ canManage }: { canManage: boolean }) {
       </div>
       {canManage && pending.length > 0 && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border border-amarelo bg-amarelo/20 p-2 text-sm">
-          <span>{pending.length === 1 ? '1 foto está só neste aparelho.' : `${pending.length} fotos estão só neste aparelho.`} Os outros aparelhos ainda não mostram.</span>
+          <span>{pending.length === 1 ? '1 troca de foto está só neste aparelho.' : `${pending.length} trocas de foto estão só neste aparelho.`} Os outros aparelhos ainda não mostram.</span>
           <Btn variant="secondary" disabled={sending} onClick={() => void sendPending()}><CloudUpload className="h-4 w-4" /> {sending ? 'Enviando…' : 'Enviar fotos'}</Btn>
         </div>
       )}
+      {canManage && photoConflicts(products).map((p) => <PhotoConflict key={p.id} product={p} />)}
       {groups.length === 0 && <p className="p-4 text-center text-sm text-slate-500">Nenhum produto encontrado.</p>}
       {groups.map((g) => (
         <div key={g.category.id} className="mb-4">
@@ -127,7 +131,7 @@ function ProductsPanel({ canManage }: { canManage: boolean }) {
               return (
                 <div key={p.id} className={`flex flex-wrap items-center gap-3 p-3 ${p.active ? '' : 'opacity-50'}`}>
                   <ProductPhoto
-                    photo={p.photo_url}
+                    photo={p.photo_path}
                     className="h-12 w-12 shrink-0 border border-slate-300"
                     fallback={<span className="grid h-12 w-12 shrink-0 place-items-center border border-dashed border-slate-300 text-slate-400" title="Sem foto"><Camera className="h-4 w-4" /></span>}
                   />
@@ -169,6 +173,47 @@ function ProductsPanel({ canManage }: { canManage: boolean }) {
   );
 }
 
+/** Este aparelho e outro mudaram a foto do mesmo produto: as duas lado a lado, e a pessoa escolhe qual fica. */
+function PhotoConflict({ product }: { product: Product }) {
+  const resolve = useTcheStore((s) => s.resolvePhotoConflict);
+  const mine = product.photo_path ?? null;
+  const choose = (keep: 'mine' | 'cloud') => {
+    const r = resolve(product.id, keep);
+    if (!r.ok) return toast.error(r.error);
+    if (keep === 'cloud') {
+      void discardPhoto(mine);
+      return toast.success(`${product.name}: ficou a foto do outro aparelho.`);
+    }
+    void sendProductPhoto(product.id).then((s) => {
+      if (s.status === 'done') toast.success(`${product.name}: ficou a foto deste aparelho.`);
+      else if (s.status === 'failed') toast.alert(`A foto de ${product.name} está só neste aparelho. ${s.error} Envie de novo em Cardápio › Produtos.`);
+    });
+  };
+  const side = (label: string, photo: string | null, keep: 'mine' | 'cloud') => (
+    <div role="group" aria-label={label} className="flex items-center gap-2">
+      <ProductPhoto
+        photo={photo}
+        alt={label}
+        className="h-16 w-20 shrink-0 border border-slate-300"
+        fallback={<span className="grid h-16 w-20 shrink-0 place-items-center border border-dashed border-slate-300 bg-base text-center text-xs text-slate-500">{photo ? 'Foto não abriu' : 'Sem foto'}</span>}
+      />
+      <div>
+        <div className="mb-1 text-xs font-semibold">{label}</div>
+        <Btn variant="secondary" onClick={() => choose(keep)}>{photo ? 'Usar esta foto' : 'Deixar sem foto'}</Btn>
+      </div>
+    </div>
+  );
+  return (
+    <div role="group" aria-label={`Escolher a foto de ${product.name}`} className="mb-3 border border-brasa bg-brasa/10 p-2 text-sm">
+      <p className="mb-2"><b>{product.name}</b>: a foto foi mudada aqui e em outro aparelho. Nada foi apagado. Qual fica?</p>
+      <div className="flex flex-wrap gap-4">
+        {side('Deste aparelho', mine, 'mine')}
+        {side('Do outro aparelho', product.photo_pending?.cloud ?? null, 'cloud')}
+      </div>
+    </div>
+  );
+}
+
 interface ProductForm {
   category_id: string;
   code: string;
@@ -193,6 +238,8 @@ type PhotoChoice = { kind: 'keep' } | { kind: 'new'; blob: Blob; preview: string
 
 interface PhotoFieldProps {
   current: string | null;
+  /** O que falta para a nuvem ter esta foto: enviar, ou a escolha entre ela e a de outro aparelho. */
+  state: 'saved' | 'pending' | 'conflict';
   choice: PhotoChoice;
   onChange: (c: PhotoChoice) => void;
   /** Foto escolhida ainda sendo preparada: o editor não salva, senão o cadastro sairia com a foto antiga. */
@@ -200,7 +247,7 @@ interface PhotoFieldProps {
   setBusy: (busy: boolean) => void;
 }
 
-function PhotoField({ current, choice, onChange, busy, setBusy }: PhotoFieldProps) {
+function PhotoField({ current, state, choice, onChange, busy, setBusy }: PhotoFieldProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
   const preview = choice.kind === 'new' ? choice.preview : null;
@@ -226,10 +273,11 @@ function PhotoField({ current, choice, onChange, busy, setBusy }: PhotoFieldProp
     <div role="group" aria-label="Foto do produto" className="mb-3">
       <span className="mb-1 block text-sm font-semibold text-slate-700">Foto</span>
       <div className="flex flex-wrap items-center gap-3">
-        {has ? <ProductPhoto photo={preview ?? current} alt="Foto do produto" className="h-24 w-32 shrink-0 border border-slate-300" fallback={empty} /> : empty}
+        {preview ? <img src={preview} alt="Foto do produto" className="block h-24 w-32 shrink-0 border border-slate-300 object-cover" />
+          : has ? <ProductPhoto photo={current} alt="Foto do produto" className="h-24 w-32 shrink-0 border border-slate-300" fallback={empty} /> : empty}
         <div className="flex flex-wrap gap-2">
-          <Btn variant="secondary" disabled={busy} onClick={() => inputRef.current?.click()}><Camera className="h-4 w-4" /> {busy ? 'Preparando…' : has ? 'Trocar foto' : 'Escolher foto'}</Btn>
-          {has && <Btn variant="ghost" disabled={busy} onClick={() => { setError(null); onChange(current === null ? { kind: 'keep' } : { kind: 'remove' }); }}><Trash2 className="h-4 w-4" /> Remover foto</Btn>}
+          <Btn variant="secondary" disabled={busy || state === 'conflict'} onClick={() => inputRef.current?.click()}><Camera className="h-4 w-4" /> {busy ? 'Preparando…' : has ? 'Trocar foto' : 'Escolher foto'}</Btn>
+          {has && <Btn variant="ghost" disabled={busy || state === 'conflict'} onClick={() => { setError(null); onChange(current === null ? { kind: 'keep' } : { kind: 'remove' }); }}><Trash2 className="h-4 w-4" /> Remover foto</Btn>}
         </div>
       </div>
       <input
@@ -246,7 +294,8 @@ function PhotoField({ current, choice, onChange, busy, setBusy }: PhotoFieldProp
         }}
       />
       {error ? <p role="alert" className="mt-1 text-xs font-semibold text-brasa">{error}</p>
-        : <p className="mt-1 text-xs text-slate-500">Aparece no PDV, no totem, no cardápio do cliente e no painel de TV. Use uma foto deitada, com o prato no centro: as bordas podem ser cortadas.{isLocalPhoto(current) && choice.kind === 'keep' ? ' Esta foto está só neste aparelho.' : ''}</p>}
+        : state === 'conflict' ? <p className="mt-1 text-xs font-semibold text-brasa">Outro aparelho também mudou esta foto. Escolha qual fica, na lista de produtos.</p>
+        : <p className="mt-1 text-xs text-slate-500">Aparece no PDV, no totem, no cardápio do cliente e no painel de TV. Use uma foto deitada, com o prato no centro: as bordas podem ser cortadas.{state === 'pending' && choice.kind === 'keep' ? ' Esta troca está só neste aparelho.' : ''}</p>}
     </div>
   );
 }
@@ -283,12 +332,21 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
   const [saving, setSaving] = useState(false);
   const [photo, setPhoto] = useState<PhotoChoice>({ kind: 'keep' });
   const [preparing, setPreparing] = useState(false);
+  // A foto pode mudar com esta tela aberta (leitura da nuvem, envio terminando): aqui aparece sempre a de agora.
+  const live = useTcheStore((s) => s.products.find((p) => p.id === product?.id));
+  const livePhoto = live?.photo_path ?? null;
+  const photoInCloud = live ? cloudPathOf(live, livePhoto) : null;
+  const [seenPhoto, setSeenPhoto] = useState(photoInCloud);
   const up = <K extends keyof ProductForm>(k: K, v: ProductForm[K]) => setF((x) => ({ ...x, [k]: v }));
 
   const save = async () => {
     if (saving || preparing) return;
     const price = parseMoneyInput(f.price);
     if (Number.isNaN(price)) return setError('Preço inválido. Use o formato 49,90.');
+    if (photo.kind !== 'keep' && photoInCloud !== seenPhoto) {
+      setSeenPhoto(photoInCloud);
+      return setError(`Outro aparelho mudou a foto deste produto enquanto esta tela estava aberta (agora ${photoInCloud ? 'há outra foto' : 'está sem foto'}). Nada foi salvo. Toque em Salvar de novo para ${photo.kind === 'new' ? 'usar a sua' : 'deixar sem foto'}.`);
+    }
     // A foto nova é gravada no aparelho antes do cadastro que aponta para ela.
     let newRef: string | null = null;
     if (photo.kind === 'new') {
@@ -318,17 +376,18 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
       cfop: f.cfop,
       csosn_cst: f.csosn_cst,
       unit: f.unit,
-      ...(photo.kind === 'keep' ? {} : { photo_url: newRef }),
+      ...(photo.kind === 'keep' ? {} : { photo_path: newRef }),
     });
     if (!res.ok) {
       void deletePhoto(newRef);
       return setError(res.error);
     }
-    if (photo.kind !== 'keep') void discardPhoto(product?.photo_url);
-    if (newRef && useTcheStore.getState().cloud) {
+    if (photo.kind !== 'keep') void discardPhoto(livePhoto);
+    if (photo.kind !== 'keep' && useTcheStore.getState().cloud) {
       const { id, name } = res.data;
-      void sendProductPhoto(id).then((err) => {
-        if (err) toast.alert(`A foto de ${name} está só neste aparelho. ${err} Envie de novo em Cardápio › Produtos.`);
+      void sendProductPhoto(id).then((r) => {
+        if (r.status === 'failed') toast.alert(`A troca de foto de ${name} está só neste aparelho. ${r.error} Envie de novo em Cardápio › Produtos.`);
+        if (r.status === 'conflict') toast.alert(`Outro aparelho também mudou a foto de ${name}. Escolha qual fica em Cardápio › Produtos.`);
       });
     }
     const linkRes = setLinks(res.data.id, f.groupIds);
@@ -343,7 +402,7 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
   return (
     <Sheet open onClose={onClose} wide title={product ? `Editar ${product.name}` : 'Novo produto'} footer={<Btn block size="lg" disabled={saving || preparing} onClick={() => void save()}>{preparing ? 'Preparando a foto…' : 'Salvar produto'}</Btn>}>
       <FormError error={error} />
-      <PhotoField current={product?.photo_url ?? null} choice={photo} onChange={setPhoto} busy={preparing} setBusy={setPreparing} />
+      <PhotoField current={livePhoto} state={!live?.photo_pending ? 'saved' : hasPhotoConflict(live) ? 'conflict' : 'pending'} choice={photo} onChange={setPhoto} busy={preparing} setBusy={setPreparing} />
       <div className="grid gap-x-3 sm:grid-cols-2">
         <Field label="Nome"><TextInput value={f.name} maxLength={150} onChange={(e) => up('name', e.target.value)} /></Field>
         <Field label="Código" hint="Usado na busca rápida do garçom. Único na loja."><TextInput value={f.code} maxLength={20} onChange={(e) => up('code', e.target.value)} /></Field>

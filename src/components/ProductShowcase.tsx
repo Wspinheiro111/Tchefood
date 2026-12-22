@@ -16,7 +16,7 @@ export function ProductShowcase({ product, className = '', top, children }: { pr
   return (
     <div className={`relative flex flex-col justify-between overflow-hidden bg-neutral-950 text-white ${className}`}>
       <ProductPhoto
-        photo={product.photo_url}
+        photo={product.photo_path}
         className={FRAME}
         fallback={<span className={`${FRAME} grid place-items-center bg-brasa text-white/30`}><CategoryIcon name={icon} className="h-40 w-40" /></span>}
       />

@@ -562,7 +562,7 @@ describe('GPT r18 P1-01: o acerto só sai com o estado que volta depois de reini
       afterGet = (key) => {
         if (key !== name) return;
         afterGet = null;
-        localStorage.setItem(name + '::copia', JSON.stringify({ seq: 300, v: 'S9', base: null })); // outra aba escreve entre a leitura e a recuperação
+        localStorage.setItem(name + '::copia', JSON.stringify({ seq: 300, v: 'S9', base: fp('S0') })); // outra aba escreve entre a leitura e a recuperação
       };
       expect(await idbStorage.getItem(name)).toBe('S9'); // a leitura recomeça e vê a troca
       await tick();
