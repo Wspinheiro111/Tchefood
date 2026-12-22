@@ -1,6 +1,7 @@
 import { useEffect, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { create } from 'zustand';
+import { useAndroidBack } from '../lib/androidBack';
 
 // ---------------------------------------------------------------------------
 // Botão com alvo de toque mínimo de 48px (thumb-zone)
@@ -54,6 +55,11 @@ export function Sheet({ open, onClose, title, children, footer, wide, tone = 'de
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
+  // Voltar do Android fecha a janela, igual a tocar fora dela.
+  useAndroidBack(open, () => {
+    onClose();
+    return true;
+  });
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 sm:items-center" onClick={onClose}>
@@ -120,6 +126,18 @@ export const toast = {
   info: (t: string) => useToast.getState().push('info', t),
   alert: (t: string) => useToast.getState().push('alert', t),
 };
+
+/**
+ * Voltar do Android nas telas de cobrança: igual ao botão Voltar delas (a conta fica pendente). Com a cobrança em
+ * andamento não troca de tela, senão o resultado chegaria sem ninguém olhando.
+ */
+export function useCheckoutBack(busy: boolean, leave: () => void) {
+  useAndroidBack(true, () => {
+    if (busy) toast.info('Cobrança em andamento. Espere terminar.');
+    else leave();
+    return true;
+  });
+}
 
 const TOAST_STYLE: Record<ToastKind, string> = {
   success: 'bg-stone text-white',

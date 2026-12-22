@@ -1,5 +1,6 @@
 import { BellRing, Bluetooth, Network, RotateCcw, Scissors, Smartphone, X } from 'lucide-react';
 import { toast } from './ui';
+import { useAndroidBack } from '../lib/androidBack';
 import { QrCode } from './QrCode';
 import printLogoUrl from '../assets/brand/logo-print.png';
 import { COLUMNS, type PaperWidth, type PreviewEvent } from '../services/printer/escposBuilder';
@@ -95,6 +96,10 @@ function TicketBlock({ t, index }: { t: RenderedTicket; index: number }) {
 /** Modal de simulação térmica lado a lado 80mm vs 58mm. */
 export function PrintSimulatorModal() {
   const { tickets, clear } = usePrintPreview();
+  useAndroidBack(tickets.length > 0, () => {
+    clear();
+    return true;
+  });
   if (tickets.length === 0) return null;
   return (
     <div className="fixed inset-0 z-[70] flex items-end justify-center bg-black/80 sm:items-center" onClick={clear}>

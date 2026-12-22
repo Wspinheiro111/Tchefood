@@ -125,6 +125,28 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
 - A maquininha tem de ter os apps Stone instalados e estar ativada (StoneCode); o APK de revenda comum só instala
   por `adb`/fontes desconhecidas se a Stone liberar o modelo (processo de parceria).
 
+## O que a casca faz além de mostrar o sistema
+
+- **Botão Voltar.** O sistema não muda o endereço da página, então a WebView nunca tem "página anterior". A casca pergunta
+  à página (`window.tchefoodVoltar()`, `src/lib/androidBack.ts`) e quem abriu por último responde: janela fecha, tela de
+  cobrança volta como o botão Voltar dela, qualquer outra tela vai ao mapa (cozinha: KDS). Com cobrança em andamento e no
+  totem o toque é ignorado. Na tela inicial, dois toques seguidos em 2,5 s mandam o app para segundo plano sem fechar (não
+  perde o login); tocar na tela, digitar ou voltar uma tela entre os dois recomeça a conta (`BackPress.java`, testado em
+  `BackPressTest.java`). Janela nova que não usa o `Sheet` de `src/components/ui.tsx` precisa chamar `useAndroidBack`.
+- **Página que cai** (falta de memória, erro do Chrome do aparelho): no Android 8 ou mais novo o app refaz a página e avisa
+  para conferir a última cobrança. Três quedas em 1 minuto param o laço e mostram o botão "Abrir de novo". No Android 7 o
+  sistema ainda fecha o app, como antes (o Android só avisa o app a partir do 8).
+- **Escolha de arquivo** (`<input type="file">`): abre o seletor do Android com todos os tipos, porque ele não reconhece
+  `.xml` nem `.glb` como filtro. Quem confere o conteúdo é a página. Só aceita `content://`.
+  Cada pedido tem um número próprio (`FileRequest.java`, testado em `FileRequestTest.java`): o resultado de um pedido que
+  já acabou (a página caiu ou a tela foi recriada com o seletor aberto) é descartado, e nunca vai para outro campo.
+- **`alert`, `confirm` e `prompt` não abrem e valem "cancelar"**, de propósito: há ações que apagam dados do aparelho
+  protegidas só por `confirm`. Ação nova que precise de confirmação no APK usa uma janela do próprio sistema (`Sheet`).
+- **Tema escuro, tamanho de letra, idioma, teclado ou leitor USB e janela dividida** não recriam a tela
+  (`configChanges`): recriar recarrega o sistema e pede o PIN de novo.
+- **PagBank sem PlugPag.** Se a biblioteca não carregar, ou se o aparelho não tiver o serviço de pagamento da PagBank
+  (celular comum), o app abre sem a ponte e avisa, em vez de fechar ao abrir ou travar ao cobrar.
+
 A WebView só navega na origem do app. Links externos (WhatsApp, consulta da NFC-e) abrem fora, para as pontes
 nunca ficarem visíveis a uma página de terceiros.
 
