@@ -6,6 +6,7 @@ import type { ModifierGroup, ModifierOption, Product, SelectedModifier, TrayItem
 import { computeItemTotal, formatBRL, halfAndHalfPrice } from '../lib/money';
 import { MEAT_DONENESS_OPTIONS, QUICK_TAGS } from '../data/seed';
 import { comboNeedsDoneness } from '../lib/combos';
+import { ProductPhoto } from './ProductPhoto';
 import { Btn, Sheet, Stepper } from './ui';
 
 export type ProductDraft = Omit<TrayItem, 'tray_id' | 'added_at' | 'order_id'>;
@@ -132,6 +133,8 @@ export function ProductSheet({ product, onClose, onConfirm, confirmLabel = 'Adic
         </div>
       }
     >
+      {/* Só para o cliente: o garçom conhece o prato e precisa das opções sem rolar. */}
+      {audience === 'customer' && <ProductPhoto photo={product.photo_url} alt={product.name} className="-mx-4 -mt-3 mb-3 aspect-[16/10] w-[calc(100%+2rem)] max-w-none" fallback={null} />}
       {product.description && <p className="mb-3 text-sm text-slate-500">{product.description}</p>}
 
       {needsDoneness && (

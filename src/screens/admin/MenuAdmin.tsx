@@ -246,7 +246,7 @@ function PhotoField({ current, choice, onChange, busy, setBusy }: PhotoFieldProp
         }}
       />
       {error ? <p role="alert" className="mt-1 text-xs font-semibold text-brasa">{error}</p>
-        : <p className="mt-1 text-xs text-slate-500">Aparece no PDV. Use uma foto deitada, com o prato no centro: as bordas podem ser cortadas.{isLocalPhoto(current) && choice.kind === 'keep' ? ' Esta foto está só neste aparelho.' : ''}</p>}
+        : <p className="mt-1 text-xs text-slate-500">Aparece no PDV, no totem, no cardápio do cliente e no painel de TV. Use uma foto deitada, com o prato no centro: as bordas podem ser cortadas.{isLocalPhoto(current) && choice.kind === 'keep' ? ' Esta foto está só neste aparelho.' : ''}</p>}
     </div>
   );
 }
