@@ -79,7 +79,7 @@ async function send({ id, tenant_id }: Product, photo: string | null, rawFetch: 
     if (hasPhotoConflict(now)) return { status: 'conflict' };
     let cloudPhoto = await swapCloudPhoto(cfg, id, now.photo_pending.base, path, fetchFn);
     // Um envio anterior daqui tinha chegado, com a resposta perdida: a troca de agora vale por cima dele.
-    if (cloudPhoto && cloudPhoto !== path && isOwnEarlierPhoto(now.photo_pending, cloudPhoto)) cloudPhoto = await swapCloudPhoto(cfg, id, cloudPhoto, path, fetchFn);
+    if (cloudPhoto !== undefined && cloudPhoto !== path && isOwnEarlierPhoto(now.photo_pending, cloudPhoto)) cloudPhoto = await swapCloudPhoto(cfg, id, cloudPhoto, path, fetchFn);
     if (cloudPhoto === undefined) return failed('A nuvem ainda não tem este produto. Tente de novo em instantes.');
     useTcheStore.getState().applyCloudPhoto(id, photo, cloudPhoto);
     return cloudPhoto === path ? DONE : { status: 'conflict' };

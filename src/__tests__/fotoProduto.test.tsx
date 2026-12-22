@@ -505,6 +505,25 @@ describe('envio para a nuvem', () => {
     expect(cloud.photos.get(p.id)).toBe(pathOf(p, ultima.slice(4)));
   });
 
+  it.each(['envio', 'leitura'] as const)('a remoção chegou à nuvem, a resposta se perdeu e a pessoa escolheu outra foto: não é conflito com outro aparelho (%s primeiro)', async (primeiro) => {
+    connect();
+    const p = product();
+    patch(p.id, { photo_path: pathOf(p) });
+    const cloud = fakeCloud(now(p.id));
+    choosePhoto(p.id, null);
+    cloud.loseReply = true;
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toMatchObject({ status: 'failed' });
+    expect(cloud.photos.get(p.id)).toBeNull();
+    const nova = await storePhoto(jpeg('nova'));
+    choosePhoto(p.id, nova);
+    if (primeiro === 'leitura') {
+      pull(cloud, p.id);
+      expect(photoConflicts(st().products)).toEqual([]);
+    }
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'done' });
+    expect(cloud.photos.get(p.id)).toBe(pathOf(p, nova.slice(4)));
+  });
+
   it('removida depois de uma resposta perdida, e outro aparelho trocou por cima: a do outro não some', async () => {
     connect();
     const p = product();
