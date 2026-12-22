@@ -12,6 +12,8 @@ import { Badge, Btn, Sheet, toast } from '../../components/ui';
 import { ProductPhoto } from '../../components/ProductPhoto';
 import { PHOTO_ACCEPT, cloudPathOf, deletePhoto, hasPhotoConflict, preparePhoto, storePhoto } from '../../lib/productPhoto';
 import { discardPhoto, pendingPhotos, photoConflicts, sendProductPhoto } from '../../lib/productPhotoSync';
+import { SettingsGate } from '../../components/SettingsGate';
+import { useArStore } from '../../store/useArStore';
 import { Field, FormError, Panel, Select, TextInput, Toggle, moneyToInput, parseIntInput, parseMoneyInput } from './fields';
 import { ArAdmin } from './ArAdmin';
 
@@ -44,7 +46,7 @@ export function MenuAdmin() {
       {sub === 'categories' && canManage && <CategoriesPanel />}
       {sub === 'modifiers' && canManage && <ModifiersPanel />}
       {sub === 'schedules' && canManage && <SchedulesPanel />}
-      {sub === 'ar' && canManage && <ArAdmin />}
+      {sub === 'ar' && canManage && <SettingsGate store={useArStore} what="os modelos 3D salvos"><ArAdmin /></SettingsGate>}
     </div>
   );
 }
