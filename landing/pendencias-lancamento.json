@@ -1,0 +1,130 @@
+{
+  "itens": [
+    {
+      "id": "qr-mesa",
+      "grupo": "construir",
+      "naPagina": "Cardápio QR Code na mesa",
+      "falta": "O QR da mesa ainda não abre nenhuma página para o cliente. Existe só a tela de demonstração.",
+      "estado": "falta"
+    },
+    {
+      "id": "cardapio-3d",
+      "grupo": "construir",
+      "naPagina": "Cardápio 3D e realidade aumentada",
+      "falta": "Depende do cardápio da mesa. Falta testar num celular real e ter o modelo 3D de cada prato.",
+      "estado": "falta"
+    },
+    {
+      "id": "balanca",
+      "grupo": "construir",
+      "naPagina": "Buffet a quilo com balança",
+      "falta": "O cadastro não deixa marcar um produto como vendido por quilo (só a loja de demonstração tem). A leitura nunca foi testada numa balança de verdade.",
+      "estado": "falta"
+    },
+    {
+      "id": "totem-cobranca",
+      "grupo": "construir",
+      "naPagina": "Totem de autoatendimento",
+      "falta": "O totem e o pedido com senha ainda não cobram na Point Smart: numa loja real o cliente paga no caixa, em dinheiro. Totem e caixa também podem dar a mesma senha.",
+      "estado": "falta"
+    },
+    {
+      "id": "ficha-rapida",
+      "grupo": "construir",
+      "naPagina": "Ficha rápida para balcão e eventos",
+      "falta": "Numa loja real a ficha ainda não sai na impressora.",
+      "estado": "falta"
+    },
+    {
+      "id": "barril-chopp",
+      "grupo": "construir",
+      "naPagina": "Controle de barril de chopp",
+      "falta": "Loja nova não tem como cadastrar a torneira.",
+      "estado": "falta"
+    },
+    {
+      "id": "estoque",
+      "grupo": "construir",
+      "naPagina": "Compras pelo XML da NF-e e estoque",
+      "falta": "O estoque só soma as compras: ainda não baixa com a venda.",
+      "estado": "falta"
+    },
+    {
+      "id": "varias-unidades",
+      "grupo": "construir",
+      "naPagina": "Várias unidades num painel só",
+      "falta": "Painel consolidado não existe.",
+      "estado": "falta"
+    },
+    {
+      "id": "alerta-whatsapp",
+      "grupo": "construir",
+      "naPagina": "Alerta de cancelamento no WhatsApp do dono",
+      "falta": "O registro existe, mas nenhuma mensagem é enviada. Falta o provedor de WhatsApp.",
+      "estado": "falta"
+    },
+    {
+      "id": "planos-no-sistema",
+      "grupo": "construir",
+      "naPagina": null,
+      "falta": "O sistema não separa funções por plano: hoje uma loja no plano de R$ 99 enxerga a NFC-e, o cardápio 3D e a tela da cozinha.",
+      "estado": "falta"
+    },
+    {
+      "id": "ifood",
+      "grupo": "terceiros",
+      "naPagina": "Pedidos do iFood no mesmo sistema",
+      "falta": "Homologação do iFood, credenciais e o servidor que recebe os pedidos.",
+      "estado": "falta"
+    },
+    {
+      "id": "outros-aplicativos",
+      "grupo": "terceiros",
+      "naPagina": "99Food, Keeta, Aiqfome, Anota AI e outros",
+      "falta": "Parceria e credencial de cada aplicativo. Só o catálogo existe.",
+      "estado": "falta"
+    },
+    {
+      "id": "stone",
+      "grupo": "terceiros",
+      "naPagina": "Stone",
+      "falta": "A Stone não aceita o nosso aplicativo dentro da maquininha. Falta a cobrança pela nuvem.",
+      "estado": "falta"
+    },
+    {
+      "id": "pagbank",
+      "grupo": "terceiros",
+      "naPagina": "PagBank",
+      "falta": "O PagBank não aceita o nosso aplicativo dentro da maquininha. Falta a cobrança pela nuvem.",
+      "estado": "falta"
+    },
+    {
+      "id": "pix-maquininha",
+      "grupo": "terceiros",
+      "naPagina": "Pix",
+      "falta": "O Pix na Point Smart ainda não foi feito, e na Stone e no PagBank depende da cobrança pela nuvem.",
+      "estado": "falta"
+    },
+    {
+      "id": "point-smart",
+      "grupo": "testar",
+      "naPagina": "Point Smart",
+      "falta": "Publicar a função no servidor e testar com a maquininha física.",
+      "estado": "falta"
+    },
+    {
+      "id": "nfce",
+      "grupo": "testar",
+      "naPagina": "NFC-e modelo 65 (SEFAZ-RS)",
+      "falta": "Publicar a função no servidor e emitir em homologação na Focus NFe com certificado A1 e CSC.",
+      "estado": "falta"
+    },
+    {
+      "id": "impressora",
+      "grupo": "testar",
+      "naPagina": "Comanda em impressora térmica 58 e 80 mm",
+      "falta": "Imprimir pelo aplicativo Android numa impressora de verdade, de rede e Bluetooth.",
+      "estado": "falta"
+    }
+  ]
+}

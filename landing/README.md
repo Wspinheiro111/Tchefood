@@ -10,16 +10,20 @@ cd landing
 npm install
 npm run dev      # desenvolvimento
 npm test         # calculadora, SEO (JSON-LD, sitemap, FAQ) e conteúdo
-npm run build    # gera dist/ pré-renderizado + sitemap.xml + robots.txt
+npm run build    # gera dist/ pré-renderizado + sitemap.xml + robots.txt (teste e prévia)
+npm run publicar # o mesmo build, recusado enquanto a lista de lançamento tiver pendência
 ```
 
 ## O que trocar
 
 - `src/lib/config.ts`: WhatsApp, planos e preços, selo dos planos (`NA_IMPLANTACAO`) e o domínio (`SITE_URL`).
-- `src/lib/funcionalidades.ts`: a lista completa de funções, com o status de cada uma: `implantacao` depende de
-  credencial, contrato ou instalação na loja; o resto é `pronto`. A página descreve o produto do lançamento e não usa
-  "Em breve". **Antes de publicar, confira [ANTES-DE-PUBLICAR.md](ANTES-DE-PUBLICAR.md)**: é a lista do que a página
-  anuncia e ainda não funciona numa loja de verdade.
+- `src/lib/pagamentos.ts`: maquininhas integradas, formas de pagamento de cada uma e o plano em que começam. O card do
+  plano, a lista de funções e as Dúvidas montam o texto a partir daqui.
+- `src/lib/funcionalidades.ts`: a lista completa de funções, com o plano em que cada uma começa e o status:
+  `implantacao` depende de credencial, contrato ou instalação na loja; o resto é `pronto`. A página descreve o produto do
+  lançamento e não usa "Em breve".
+- `pendencias-lancamento.json`: o que a página anuncia e ainda não funciona numa loja de verdade. **Enquanto houver item
+  em falta, a publicação é recusada**: veja [ANTES-DE-PUBLICAR.md](ANTES-DE-PUBLICAR.md).
 - `src/lib/faq.ts`: perguntas frequentes (viram a seção Dúvidas e o FAQPage do Google ao mesmo tempo).
 - `src/lib/seo.ts`: título, descrição, palavras-chave, JSON-LD, sitemap e robots.
 
@@ -38,7 +42,7 @@ O site usa `https://tchefood.com.br` por padrão. Para outro domínio, defina `V
 
 ## Publicar (grátis, sem servidor)
 
-Primeiro zere a lista de [ANTES-DE-PUBLICAR.md](ANTES-DE-PUBLICAR.md).
+Primeiro zere a lista de [ANTES-DE-PUBLICAR.md](ANTES-DE-PUBLICAR.md): até lá o build de publicação para com erro.
 
 Qualquer hospedagem de site estático serve. Com a **Netlify** (o `netlify.toml` na raiz do repositório já está pronto):
 
@@ -49,7 +53,8 @@ Qualquer hospedagem de site estático serve. Com a **Netlify** (o `netlify.toml`
    registros que ela mostrar (apex `A` e `www` `CNAME`). O HTTPS sai sozinho em alguns minutos.
 4. No Google Search Console, adicione a propriedade `tchefood.com.br`, confirme pelo DNS e envie `https://tchefood.com.br/sitemap.xml`.
 
-Cloudflare Pages e Vercel funcionam igual: pasta raiz `landing`, comando `npm run build`, saída `dist`.
+Cloudflare Pages e Vercel funcionam igual: pasta raiz `landing`, comando `npm run publicar`, saída `dist`. Em outra
+hospedagem, ou para enviar a pasta `dist/` à mão, use sempre `npm run publicar`: `npm run build` no computador é só para teste.
 
 ## Calculadora
 

@@ -115,6 +115,14 @@ export default function Comparativo() {
             </div>
           ))}
         </div>
+
+        <p className="mt-4 text-sm text-slate-600">
+          Veja em que plano está cada função na{' '}
+          <a href="#funcionalidades" className="font-medium text-slate-900 underline">
+            lista de funcionalidades
+          </a>
+          .
+        </p>
       </div>
     </section>
   );

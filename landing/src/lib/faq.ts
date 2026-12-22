@@ -2,11 +2,14 @@
  * Perguntas frequentes. A mesma lista vira a seção "Dúvidas" da página e o FAQPage do
  * JSON-LD (src/lib/seo.ts), então o texto que o Google lê é sempre o que o cliente vê.
  */
-import { PLANOS } from './config';
+import { PLANOS, rotuloPlano } from './config';
+import { maquininhasEFormas, TEF } from './pagamentos';
 
 function brl(v: number): string {
   return `R$ ${v.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 }
+
+const minuscula = (t: string) => t.charAt(0).toLowerCase() + t.slice(1);
 
 function respostaPrecos(): string {
   const planos = PLANOS.map((p) => `${p.nome} por ${p.precoMensal === null ? 'valor sob consulta' : brl(p.precoMensal)}`);
@@ -34,7 +37,7 @@ export const PERGUNTAS: Pergunta[] = [
   },
   {
     p: 'Funciona com a minha maquininha?',
-    r: 'A cobrança integrada (TEF) funciona com a Point Smart do Mercado Pago, a Stone e o PagBank, no crédito à vista, no débito e no Pix. Ela está nos planos a partir do Churrascaria & Salão Pro e é ativada na implantação com a conta da sua loja. Sem a maquininha integrada, o sistema registra só pagamento em dinheiro.',
+    r: `A cobrança integrada (TEF) funciona com ${maquininhasEFormas()}. Está disponível ${minuscula(rotuloPlano(TEF.plano))} e é ativada na implantação com a conta da sua loja. Sem a maquininha integrada, o sistema registra só pagamento em dinheiro.`,
   },
   {
     p: 'E se a internet cair no meio do movimento?',
@@ -54,7 +57,7 @@ export const PERGUNTAS: Pergunta[] = [
   },
   {
     p: 'Como o sistema evita fraude e desvio no caixa?',
-    r: 'Cancelar item, dar desconto ou tirar os 10% exige PIN de gerente e motivo, e tudo fica registrado com quem autorizou. O caixa fecha às cegas: o operador conta o dinheiro sem ver o valor esperado, e a diferença só aparece para o gerente.',
+    r: 'Em todos os planos o caixa fecha às cegas: o operador conta o dinheiro sem ver o valor esperado, e a diferença só aparece para o gerente. A partir do plano Churrascaria & Salão Pro, cancelar item, dar desconto ou tirar os 10% exige PIN de gerente e motivo, e tudo fica registrado com quem autorizou.',
   },
   {
     p: 'Quanto custa?',

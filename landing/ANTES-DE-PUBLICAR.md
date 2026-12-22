@@ -1,39 +1,55 @@
 # Antes de publicar o site
 
 A página descreve o produto do **lançamento** e não usa selo "Em breve" (decisão do Will, 22/12/2026): ela só vai ao ar
-com tudo pronto. Esta é a lista do que a página já anuncia e que, em 22/12/2026, ainda **não** funciona numa loja de
-verdade. Risque o item quando a função estiver pronta. Se algum não ficar pronto a tempo, tire-o da página antes de
-publicar (`src/lib/funcionalidades.ts`, `src/lib/config.ts` e `src/lib/faq.ts`).
+com tudo pronto. Esta é a lista do que a página já anuncia e que ainda **não** funciona numa loja de verdade.
 
-O teste "Antes de publicar" confere que cada função da tabela existe na página com o mesmo nome.
+**Enquanto houver um item em "Falta", a publicação é recusada**: o build para com erro na Netlify, na Vercel e no
+Cloudflare, e `npm run publicar` faz o mesmo no computador. O build de teste (`npm run build` no computador) e as prévias
+de PR da Netlify e da Vercel continuam funcionando.
+
+## Como tirar um item da lista
+
+Edite `pendencias-lancamento.json` e rode `npm run lista` para atualizar as tabelas abaixo. Nenhum item é apagado:
+
+- **Ficou pronto:** `"estado": "pronto"`, com `"em"` (a data) e `"prova"` (o PR ou o teste feito numa loja de verdade).
+- **Não vai ficar pronto a tempo:** tire a função da página (`src/lib/funcionalidades.ts`, `src/lib/config.ts`,
+  `src/lib/pagamentos.ts` e `src/lib/faq.ts`) e use `"estado": "fora"`, também com `"em"` e `"prova"`.
+
+Os testes conferem que nenhum item sumiu da lista e que ela bate com a página.
+
+<!-- lista:inicio (gerada por `npm run lista`; edite pendencias-lancamento.json) -->
 
 ## Falta construir
 
-| Função na página | O que falta |
-| --- | --- |
-| Cardápio QR Code na mesa | O QR da mesa ainda não abre nenhuma página para o cliente. Existe só a tela de demonstração. |
-| Cardápio 3D e realidade aumentada | Depende do cardápio da mesa. Falta testar num celular real e ter o modelo 3D de cada prato. |
-| Ficha rápida para balcão e eventos | Numa loja real a ficha ainda não sai na impressora. |
-| Controle de barril de chopp | Loja nova não tem como cadastrar a torneira. |
-| Várias unidades num painel só | Painel consolidado não existe. |
-| Alerta de cancelamento no WhatsApp do dono | O registro existe, mas nenhuma mensagem é enviada. Falta o provedor de WhatsApp. |
+| Na página | O que falta | Situação |
+| --- | --- | --- |
+| Cardápio QR Code na mesa | O QR da mesa ainda não abre nenhuma página para o cliente. Existe só a tela de demonstração. | Falta |
+| Cardápio 3D e realidade aumentada | Depende do cardápio da mesa. Falta testar num celular real e ter o modelo 3D de cada prato. | Falta |
+| Buffet a quilo com balança | O cadastro não deixa marcar um produto como vendido por quilo (só a loja de demonstração tem). A leitura nunca foi testada numa balança de verdade. | Falta |
+| Totem de autoatendimento | O totem e o pedido com senha ainda não cobram na Point Smart: numa loja real o cliente paga no caixa, em dinheiro. Totem e caixa também podem dar a mesma senha. | Falta |
+| Ficha rápida para balcão e eventos | Numa loja real a ficha ainda não sai na impressora. | Falta |
+| Controle de barril de chopp | Loja nova não tem como cadastrar a torneira. | Falta |
+| Compras pelo XML da NF-e e estoque | O estoque só soma as compras: ainda não baixa com a venda. | Falta |
+| Várias unidades num painel só | Painel consolidado não existe. | Falta |
+| Alerta de cancelamento no WhatsApp do dono | O registro existe, mas nenhuma mensagem é enviada. Falta o provedor de WhatsApp. | Falta |
+| Funções separadas por plano | O sistema não separa funções por plano: hoje uma loja no plano de R$ 99 enxerga a NFC-e, o cardápio 3D e a tela da cozinha. | Falta |
 
 ## Depende de terceiros
 
-| Função na página | O que falta |
-| --- | --- |
-| Pedidos do iFood no mesmo sistema | Homologação do iFood, credenciais e o servidor que recebe os pedidos. |
-| 99Food, Keeta, Aiqfome, Anota AI e outros | Parceria e credencial de cada aplicativo. Só o catálogo existe. |
-| Stone, PagBank e Pix na maquininha | A Stone e o PagBank não aceitam o nosso aplicativo dentro da maquininha. Falta a cobrança pela nuvem e o Pix na Point Smart. |
+| Na página | O que falta | Situação |
+| --- | --- | --- |
+| Pedidos do iFood no mesmo sistema | Homologação do iFood, credenciais e o servidor que recebe os pedidos. | Falta |
+| 99Food, Keeta, Aiqfome, Anota AI e outros | Parceria e credencial de cada aplicativo. Só o catálogo existe. | Falta |
+| Stone | A Stone não aceita o nosso aplicativo dentro da maquininha. Falta a cobrança pela nuvem. | Falta |
+| PagBank | O PagBank não aceita o nosso aplicativo dentro da maquininha. Falta a cobrança pela nuvem. | Falta |
+| Pix | O Pix na Point Smart ainda não foi feito, e na Stone e no PagBank depende da cobrança pela nuvem. | Falta |
 
 ## Falta ligar e testar de verdade
 
-| Função na página | O que falta |
-| --- | --- |
-| Maquininha integrada (TEF): Point Smart do Mercado Pago | Publicar a função no servidor e testar com a maquininha física. |
-| NFC-e modelo 65 (SEFAZ-RS) | Publicar a função no servidor e emitir em homologação na Focus NFe com certificado A1 e CSC. |
+| Na página | O que falta | Situação |
+| --- | --- | --- |
+| Point Smart | Publicar a função no servidor e testar com a maquininha física. | Falta |
+| NFC-e modelo 65 (SEFAZ-RS) | Publicar a função no servidor e emitir em homologação na Focus NFe com certificado A1 e CSC. | Falta |
+| Comanda em impressora térmica 58 e 80 mm | Imprimir pelo aplicativo Android numa impressora de verdade, de rede e Bluetooth. | Falta |
 
-## Planos
-
-O sistema ainda **não separa funções por plano**: hoje uma loja no plano de R$ 99 enxergaria a NFC-e, o cardápio 3D e a
-tela da cozinha. Antes de vender, ou o sistema trava as funções pelo plano, ou a loja é configurada à mão.
+<!-- lista:fim -->

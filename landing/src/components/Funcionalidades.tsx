@@ -1,4 +1,5 @@
 import { CheckCircle2, Settings2 } from 'lucide-react';
+import { rotuloPlano } from '../lib/config';
 import { GRUPOS_FUNCOES, ROTULO_STATUS, type StatusFuncao } from '../lib/funcionalidades';
 
 const ESTILO_STATUS: Record<StatusFuncao, string> = {
@@ -31,8 +32,8 @@ export default function Funcionalidades() {
           </h2>
           <p className="mt-4 text-slate-600">
             PDV, comanda eletrônica, KDS, totem, cardápio digital, delivery, controle de caixa, estoque, cashback e NFC-e.
-            Cada função mostra se já vem pronta ou se é ativada na implantação com os dados da sua loja (certificado da
-            NFC-e, conta da maquininha, impressora).
+            Cada função mostra em que plano está e se já vem pronta ou é ativada na implantação com os dados da sua loja
+            (certificado da NFC-e, conta da maquininha, impressora).
           </p>
           <ul className="mt-5 flex flex-wrap gap-2" aria-label="Legenda">
             {(Object.keys(ROTULO_STATUS) as StatusFuncao[]).map((s) => (
@@ -69,7 +70,8 @@ export default function Funcionalidades() {
                     <div className="mt-2">
                       <SeloStatus status={f.status} />
                     </div>
-                    <p className="mt-2 text-sm leading-relaxed text-slate-600">{f.texto}</p>
+                    <p className="mt-2 flex-1 text-sm leading-relaxed text-slate-600">{f.texto}</p>
+                    <p className="mt-3 border-t border-borda pt-2 text-xs font-medium text-slate-700">{rotuloPlano(f.plano)}</p>
                   </li>
                 ))}
               </ul>
