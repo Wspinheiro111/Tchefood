@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Banknote, CheckCircle2, CreditCard, Divide, ListChecks, QrCode as QrIcon, Radio, Smartphone, Wallet } from 'lucide-react';
 import { awaitPersisted, NFCE_ALREADY_ISSUED, useTcheStore } from '../store/useTcheStore';
 import type { ActionResult, OperationMode, Payment } from '../types';
 import { computeEqualShare, computeItemsShare, formatBRL, round2, toCents } from '../lib/money';
+import { MONEY_NOT_UNDERSTOOD, parseOptionalMoney } from '../lib/moneyInput';
 import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, stoneAckProceeds, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
 import { cardReceiptLines, conferenceLines } from '../lib/receipts';
 import { uuid } from '../lib/ids';
@@ -71,6 +72,12 @@ export function resolutionLabel(c: CloudPointCharge, own = false): string {
   return c.stale === true ? 'aprovada sem pagamento registrado' : 'aprovada; aguardando o pagamento do aparelho que cobrou';
 }
 
+/**
+ * Pausa do botão de cobrar logo depois de um pagamento aprovado. Dinheiro aprova na hora e, no modo
+ * "Por pessoa", a próxima cota já aparece no mesmo botão: o segundo toque de um toque duplo pagava por outra pessoa.
+ */
+export const AFTER_PAYMENT_PAUSE_MS = 1500;
+
 type SplitMode = 'EQUAL' | 'FREE' | 'ITEMS';
 type Method = 'CREDIT' | 'DEBIT' | 'PIX' | 'CASH';
 
@@ -98,6 +105,10 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
   const [chassis, setChassis] = useState<Chassis>('STONE');
   const [cashGiven, setCashGiven] = useState('');
   const [busy, setBusy] = useState(false);
+  /** Valor que acabou de entrar: enquanto aparece no botão, um novo toque não cobra a próxima cota. */
+  const [justPaid, setJustPaid] = useState<number | null>(null);
+  const pause = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (pause.current) clearTimeout(pause.current); }, []);
   const [closedOrderId, setClosedOrderId] = useState<string | null>(null);
   /** Cobrança com resultado incerto: bloqueia nova cobrança em maquininha até o operador conferir o extrato. */
   const [reviewHold, setReviewHoldState] = useState<ReviewHold | null>(() => getReviewHold(orderId));
@@ -186,13 +197,14 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
   const unpaidItems = items.filter((i) => !i.is_paid);
   const refundedWithPaidItems = items.some((i) => i.is_paid) && s.payments.some((p) => p.order_id === orderId && p.status === 'REFUNDED' && p.acquirer === 'MERCADO_PAGO');
   const itemShare = computeItemsShare(order, s.orderItems.filter((i) => selected.includes(i.id)), s.orderItems);
-  const freeValue = round2(Number(freeRaw.replace(',', '.')) || 0);
+  const freeParsed = parseOptionalMoney(freeRaw);
+  const freeValue = freeParsed || 0;
 
   const amount =
     mode === 'EQUAL' ? computeEqualShare(remaining, peopleLeft) : mode === 'FREE' ? freeValue : itemShare.share;
   const amountValid = amount > 0 && toCents(amount) <= toCents(remaining);
   const trayPending = s.tray.some((t) => t.order_id === orderId);
-  const cashGivenValue = round2(Number(cashGiven.replace(',', '.')) || 0);
+  const cashGivenValue = parseOptionalMoney(cashGiven);
   const change = method === 'CASH' && cashGivenValue > amount ? round2(cashGivenValue - amount) : 0;
 
   const terminal = s.terminals.find((t) => t.id === terminalId) ?? null;
@@ -207,6 +219,12 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
     setClosedOrderId(order.id);
   };
 
+  const pauseCharge = (paidAmount: number) => {
+    if (pause.current) clearTimeout(pause.current);
+    pause.current = setTimeout(() => { pause.current = null; setJustPaid(null); }, AFTER_PAYMENT_PAUSE_MS);
+    setJustPaid(paidAmount);
+  };
+
   const afterApproved = (payment: Payment, closed: boolean, pan: string | null, driver: IPaymentTerminalDriver | null) => {
     if (payment.method !== 'CASH' && driver) {
       // Bobina da própria maquininha quando há ponte nativa; no navegador, o simulador visual.
@@ -219,10 +237,11 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
     setFreeRaw('');
     setCashGiven('');
     if (closed) closedHere();
+    else pauseCharge(payment.amount);
   };
 
   const charge = async () => {
-    if (!amountValid || busy || trayPending) return;
+    if (!amountValid || busy || trayPending || pause.current) return;
     const reserved = pointReservationBlock(amount, remaining, pointReservation, countedReservation);
     if (reserved) return toast.error(reserved);
     if (cloudBlocked) return toast.error(CLOUD_READ_BLOCK);
@@ -246,6 +265,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
     // Maquininha aprovou e a reserva foi liberada (ou não confirmada): nem dinheiro até resolver a trava.
     if (holdBlocksCash(orderId)) return toast.error(HOLD_BLOCKS_ALL);
     if (method === 'CASH') {
+      if (Number.isNaN(cashGivenValue)) return toast.error(MONEY_NOT_UNDERSTOOD);
       if (cashGivenValue > 0 && cashGivenValue < amount) return toast.error('Valor recebido menor que a cobrança.');
       setBusy(true);
       try {
@@ -390,6 +410,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
     setFreeRaw('');
     setCashGiven('');
     if (outcome.closed) closedHere();
+    else pauseCharge(outcome.payment.amount);
   };
 
   const requestCancel = (managerPin: string, reason: string): ActionResult<void> => {
@@ -507,6 +528,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
               {[50, 80, 100, 150].map((v) => <button key={v} onClick={() => setFreeRaw(String(v))} className="min-h-touch rounded-xl bg-slate-200 px-4 font-bold">{formatBRL(v)}</button>)}
               <button onClick={() => setFreeRaw(remaining.toFixed(2))} className="min-h-touch rounded-xl bg-ouro px-4 font-bold text-slate-950">Saldo total</button>
             </div>
+            {Number.isNaN(freeParsed) && <p className="mt-2 text-sm text-rose-600">{MONEY_NOT_UNDERSTOOD}</p>}
             {freeValue > remaining && <p className="mt-2 text-sm text-rose-600">Valor maior que o saldo restante.</p>}
           </div>
         )}
@@ -561,6 +583,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         <div className="mb-3 rounded-2xl border border-slate-200 bg-surface p-4">
           <label className="mb-1 block text-sm text-slate-500">Valor recebido (para troco)</label>
           <input inputMode="decimal" value={cashGiven} onChange={(e) => setCashGiven(e.target.value.replace(/[^\d.,]/g, ''))} placeholder={amount.toFixed(2)} className="min-h-touch-lg w-full rounded-xl border border-slate-300 bg-base px-3 text-2xl font-bold outline-none" />
+          {Number.isNaN(cashGivenValue) && <p className="mt-2 text-sm text-rose-600">{MONEY_NOT_UNDERSTOOD}</p>}
           {change > 0 && <p className="mt-2 text-lg font-bold text-verde">Troco: {formatBRL(change)}</p>}
         </div>
       ) : (
@@ -627,8 +650,8 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
       )}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_2fr]">
         <Btn variant="secondary" size="lg" onClick={printPreview}>Prévia de conferência</Btn>
-        <Btn variant="success" size="lg" disabled={!amountValid || busy || trayPending || cloudBlocked || (reviewHold !== null && (method !== 'CASH' || holdBlocksCash(orderId)))} onClick={charge}>
-          {busy ? (method === 'CASH' ? 'Confirmando com o servidor…' : 'Aguardando maquininha…') : `${method === 'CASH' ? 'Receber' : opMode === 'TEF_POS_WIRELESS' ? 'Enviar para maquininha' : 'Cobrar na SmartPOS'} ${formatBRL(amount)}`}
+        <Btn variant="success" size="lg" disabled={!amountValid || busy || justPaid !== null || trayPending || cloudBlocked || (reviewHold !== null && (method !== 'CASH' || holdBlocksCash(orderId)))} onClick={charge}>
+          {busy ? (method === 'CASH' ? 'Confirmando com o servidor…' : 'Aguardando maquininha…') : justPaid !== null ? `Recebido ${formatBRL(justPaid)}` : `${method === 'CASH' ? 'Receber' : opMode === 'TEF_POS_WIRELESS' ? 'Enviar para maquininha' : 'Cobrar na SmartPOS'} ${formatBRL(amount)}`}
         </Btn>
       </div>
       {pointCharge && (

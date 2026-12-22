@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Bike, MapPin, Plus } from 'lucide-react';
 import { isManagerRole, selectCurrentUser, useTcheStore } from '../../store/useTcheStore';
 import { formatBRL } from '../../lib/money';
-import { parseMoneyInput } from '../../lib/cashRegister';
+import { parseMoneyInput } from '../../lib/moneyInput';
 import { Btn, toast } from '../../components/ui';
 import type { Courier, DeliveryZone } from '../../types';
 
@@ -51,7 +51,7 @@ function ZoneRow({ zone, canEdit }: { zone?: DeliveryZone; canEdit: boolean }) {
     return <div className="flex justify-between rounded-xl bg-base p-2 text-sm"><span>{zone.name}{zone.active ? '' : ' (inativo)'}</span><span>{formatBRL(zone.fee)} · {zone.eta_minutes} min</span></div>;
   }
   const save = (active = zone?.active ?? true) => {
-    const r = useTcheStore.getState().saveDeliveryZone({ id: zone?.id, name, fee: parseMoneyInput(fee || '0'), eta_minutes: Number(eta), active });
+    const r = useTcheStore.getState().saveDeliveryZone({ id: zone?.id, name, fee: parseMoneyInput(fee), eta_minutes: Number(eta), active });
     if (!r.ok) return toast.error(r.error);
     toast.success(zone ? 'Bairro salvo.' : 'Bairro cadastrado.');
     if (!zone) { setName(''); setFee(''); setEta('40'); }
@@ -77,7 +77,7 @@ function CourierRow({ courier, canEdit }: { courier?: Courier; canEdit: boolean 
     return <div className="flex justify-between rounded-xl bg-base p-2 text-sm"><span>{courier.name}{courier.active ? '' : ' (inativo)'}</span><span>{formatBRL(courier.fee_per_delivery)}/entrega</span></div>;
   }
   const save = (active = courier?.active ?? true) => {
-    const r = useTcheStore.getState().saveCourier({ id: courier?.id, name, phone: phone.trim() || null, fee_per_delivery: parseMoneyInput(fee || '0'), active });
+    const r = useTcheStore.getState().saveCourier({ id: courier?.id, name, phone: phone.trim() || null, fee_per_delivery: parseMoneyInput(fee), active });
     if (!r.ok) return toast.error(r.error);
     toast.success(courier ? 'Entregador salvo.' : 'Entregador cadastrado.');
     if (!courier) { setName(''); setPhone(''); setFee(''); }

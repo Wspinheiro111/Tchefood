@@ -3,6 +3,7 @@ import { Banknote, Bike, CheckCircle2, CreditCard, Keyboard, Minus, MonitorSmart
 import { useTcheStore } from '../store/useTcheStore';
 import type { FulfillmentType, Order, Product } from '../types';
 import { computeItemTotal, formatBRL, round2 } from '../lib/money';
+import { MONEY_NOT_UNDERSTOOD, parseMoneyInput, parseOptionalMoney } from '../lib/moneyInput';
 import { FULFILLMENT_LABEL, formatPickupNumber, kioskStage, kioskTableIds, brasiliaDate, type KioskStage } from '../lib/kiosk';
 import { chargePickupOrder, finishPaidPickup, printPickupKitchen, printPickupReceipt } from '../lib/pickupCharge';
 import { useTerminalBus, type Chassis } from '../lib/payments/drivers';
@@ -141,7 +142,8 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
 
   const goPay = () => {
     if (cart.count === 0) return toast.error('Pedido vazio: lance um produto.');
-    const changeFor = addr.changeFor.trim() ? Number(addr.changeFor.replace(/\./g, '').replace(',', '.')) : null;
+    const changeFor = addr.changeFor.trim() ? parseMoneyInput(addr.changeFor) : null;
+    if (isDelivery && addr.payOnDelivery && Number.isNaN(changeFor)) return toast.error(MONEY_NOT_UNDERSTOOD);
     const r = useTcheStore.getState().createPickupOrder({
       lines: cart.toInput(),
       fulfillment,
@@ -520,9 +522,11 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
 
   const charge = async () => {
     if (busy) return;
+    const given = method === 'CASH' ? parseOptionalMoney(cashGiven) : undefined;
+    if (Number.isNaN(given)) return toast.error(MONEY_NOT_UNDERSTOOD);
     setBusy(true);
     try {
-      const r = await chargePickupOrder({ orderId, method, chassis, cashGiven: method === 'CASH' ? round2(Number(cashGiven.replace(',', '.')) || 0) : undefined });
+      const r = await chargePickupOrder({ orderId, method, chassis, cashGiven: given });
       if (r.status === 'APPROVED') {
         toast.success(`Senha ${number} paga e enviada para a cozinha.`);
         if (r.change > 0) toast.info(`Troco: ${formatBRL(r.change)}`);
