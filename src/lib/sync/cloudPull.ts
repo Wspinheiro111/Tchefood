@@ -82,7 +82,7 @@ const TABLES = {
     order: 'id',
     columns: [
       'id', 'tenant_id', 'category_id', 'code', 'name', 'description', 'price', 'sector', 'available', 'requires_meat_doneness', 'allows_half_and_half',
-      'ncm', 'cfop', 'csosn_cst', 'unit', 'cost_price', 'stock_quantity', 'barcode', 'active', 'created_at', 'sold_by_weight', 'tare_weight_grams', 'is_combo', 'photo_path',
+      'ncm', 'cfop', 'csosn_cst', 'unit', 'cost_price', 'stock_quantity', 'barcode', 'active', 'created_at', 'sold_by_weight', 'tare_weight_grams', 'is_combo', 'photo_path', 'photo_version',
     ],
   },
   modifierGroups: { table: 'modifier_groups', order: 'id', columns: ['id', 'tenant_id', 'name', 'min_selection', 'max_selection', 'required'] },
@@ -376,7 +376,7 @@ export function adaptTable(cloud: DiningTable, local: DiningTable | undefined): 
 /** Troca de foto daqui que a nuvem ainda não confirmou continua, e vira conflito se outro aparelho mexeu na foto. */
 export function adaptProduct(cloud: Product, local: Product | undefined): Product {
   const path = isCloudPhotoPath(cloud.photo_path, cloud) ? cloud.photo_path : null;
-  return { ...cloud, ...reconcilePhoto(local, path) };
+  return { ...cloud, ...reconcilePhoto(local, { photo_path: path, photo_version: cloud.photo_version ?? null }) };
 }
 
 export const MERGE = {

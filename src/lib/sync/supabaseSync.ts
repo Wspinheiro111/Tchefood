@@ -135,7 +135,7 @@ const NEVER_UPLOAD: Partial<Record<SyncEvent['table'], ReadonlyArray<string>>> =
   payments: ['paid_item_ids', 'withdrawn_reason'],
   // A foto do produto não passa pela fila: só sendProductPhoto a grava, e só por cima da foto que este aparelho
   // tinha visto. Trocar preço ou esgotar nunca mexe nela (src/lib/productPhotoSync.ts).
-  products: ['photo_path', 'photo_pending'],
+  products: ['photo_path', 'photo_version', 'photo_pending'],
 };
 
 export function sanitizePayload(event: SyncEvent): Record<string, unknown> {

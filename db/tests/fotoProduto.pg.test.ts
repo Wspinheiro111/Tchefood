@@ -49,7 +49,12 @@ const event = (op: SyncEvent['op'], p: Product, extra: Partial<SyncEvent> = {}):
   id: `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`, table: 'products', op, row_id: p.id, payload: { ...p }, created_at: '2026-12-22T12:00:00.000Z', ...extra,
 } as SyncEvent);
 const device = (tenant = TENANT) => postgrestFetch(target!, DB, { role: 'authenticated', tenant_id: tenant, sub: 'device' }) as PhotoFetch;
-const swap = (base: string | null, next: string | null, tenant = TENANT, product = PRODUCT) => swapCloudPhoto(CFG, product, base, next, device(tenant));
+/** Versão da foto: um id por troca. */
+const v = (n: number) => `00000000-0000-4000-9000-${String(n).padStart(12, '0')}`;
+const version = () => sql(`SELECT coalesce(photo_version::text, 'NULL') FROM products WHERE id = '${PRODUCT}'`);
+const foto = (photo_path: string | null, photo_version: string | null) => ({ photo_path, photo_version });
+/** Como o envio do aparelho: parte da versão `seen` e grava a foto com o id desta troca. */
+const swap = (seen: string | null, photo: string | null, change: string, tenant = TENANT, product = PRODUCT) => swapCloudPhoto(CFG, product, seen, foto(photo, change), device(tenant));
 const send = async (e: SyncEvent) => (await flushOutbox([e], CFG, postgrestFetch(target!, DB, { role: 'authenticated', tenant_id: TENANT, sub: 'device' }), 10_000)).rejected;
 
 describe.skipIf(!target)('foto do produto com o banco real', () => {
@@ -69,10 +74,12 @@ describe.skipIf(!target)('foto do produto com o banco real', () => {
   }, 120_000);
 
   it('a migration roda de novo sem erro e sem perder a foto', async () => {
-    expect(await send(event('INSERT', row({ photo_path: `idb:${PHOTO}`, photo_pending: { base: null } })))).toEqual([]);
+    expect(await send(event('INSERT', row({ photo_path: `idb:${PHOTO}`, photo_version: v(9), photo_pending: { id: v(9), base: null } })))).toEqual([]);
     expect(saved()).toBe('NULL|Picanha|89.90');
-    expect(await swap(null, path())).toBe(path());
+    expect(version()).toBe('NULL');
+    expect(await swap(null, path(), v(1))).toEqual(foto(path(), v(1)));
     psqlFile(target!, join(ROOT, 'db', 'schema_foto_produto.sql'), DB);
+    expect(version()).toBe(v(1));
     expect(saved()).toBe(`${path()}|Picanha|89.90`);
     expect(sql(`SELECT public::text || '|' || file_size_limit || '|' || allowed_mime_types::text FROM storage.buckets WHERE id = 'product-photos'`)).toBe('true|1048576|{image/jpeg}');
   });
@@ -80,43 +87,77 @@ describe.skipIf(!target)('foto do produto com o banco real', () => {
   it('o cadastro (preço, reenvio por upsert) nunca mexe na foto; a troca da foto não mexe no preço', async () => {
     expect(await send(event('UPDATE', row({ price: 95, photo_path: null })))).toEqual([]);
     expect(saved()).toBe(`${path()}|Picanha|95.00`);
-    expect(await send(event('INSERT', row({ price: 96, photo_path: null, photo_pending: { base: path(), cloud: null } })))).toEqual([]);
+    expect(await send(event('INSERT', row({ price: 96, photo_path: null, photo_version: v(8), photo_pending: { id: v(8), base: path(), cloud: foto(null, v(7)) } })))).toEqual([]);
     expect(saved()).toBe(`${path()}|Picanha|96.00`);
     const snap = await fetchCloudSnapshot(CFG, TENANT, postgrestFetch(target!, DB, { role: 'authenticated', tenant_id: TENANT, sub: 'device' }));
-    expect(snap.products.find((p) => p.id === PRODUCT)?.photo_path).toBe(path());
+    expect(snap.products.find((p) => p.id === PRODUCT)).toMatchObject({ price: 96, ...foto(path(), v(1)) });
   });
 
   it('GPT r1 P2-02: A e B partem da mesma foto; B troca (ou remove) antes, e o envio atrasado de A não apaga a mudança de B', async () => {
-    expect(await swap(path(), DE_B)).toBe(DE_B);
-    expect(await swap(path(), DE_A)).toBe(DE_B);
-    expect(await swap(path(), null)).toBe(DE_B);
+    expect(await swap(v(1), DE_B, v(2))).toEqual(foto(DE_B, v(2)));
+    expect(await swap(v(1), DE_A, v(3))).toEqual(foto(DE_B, v(2)));
+    expect(await swap(v(1), null, v(3))).toEqual(foto(DE_B, v(2)));
     expect(saved()).toBe(`${DE_B}|Picanha|96.00`);
     // A pessoa escolheu a de A sabendo da de B: agora ela parte da de B e vale.
-    expect(await swap(DE_B, DE_A)).toBe(DE_A);
+    expect(await swap(v(2), DE_A, v(4))).toEqual(foto(DE_A, v(4)));
     // B remove; A, que ainda parte da antiga, não repõe a foto.
-    expect(await swap(DE_A, null)).toBeNull();
-    expect(await swap(DE_A, DE_B)).toBeNull();
+    expect(await swap(v(4), null, v(5))).toEqual(foto(null, v(5)));
+    expect(await swap(v(4), DE_B, v(6))).toEqual(foto(null, v(5)));
     expect(saved()).toBe('NULL|Picanha|96.00');
-    // Os dois põem a primeira foto: vale a que chegou antes.
-    expect(await swap(null, DE_B)).toBe(DE_B);
-    expect(await swap(null, DE_A)).toBe(DE_B);
-    // Resposta perdida: repetir o mesmo envio encontra a própria foto lá.
-    expect(await swap(null, DE_B)).toBe(DE_B);
+    // Os dois põem uma foto por cima da mesma remoção: vale a que chegou antes.
+    expect(await swap(v(5), DE_B, v(7))).toEqual(foto(DE_B, v(7)));
+    expect(await swap(v(5), DE_A, v(8))).toEqual(foto(DE_B, v(7)));
+    // Resposta perdida: repetir o mesmo envio encontra a própria troca lá.
+    expect(await swap(v(5), DE_B, v(7))).toEqual(foto(DE_B, v(7)));
+  });
+
+  it('GPT r3 P2-94-R3-01: sem foto, foto de A (resposta perdida), B remove: repetir o envio de A não traz a foto de volta', async () => {
+    expect(await swap(v(7), null, v(10))).toEqual(foto(null, v(10)));
+    expect(await swap(v(10), DE_A, v(11))).toEqual(foto(DE_A, v(11)));
+    expect(await swap(v(11), null, v(12))).toEqual(foto(null, v(12)));
+    expect(await swap(v(10), DE_A, v(11))).toEqual(foto(null, v(12)));
+    expect(saved()).toBe('NULL|Picanha|96.00');
+    // Depois da escolha explícita, parte da remoção que a pessoa viu.
+    expect(await swap(v(12), DE_B, v(13))).toEqual(foto(DE_B, v(13)));
+  });
+
+  it('GPT r3: escolheu, o envio se atrasou e a pessoa removeu: "sem foto" também é uma troca, e o envio atrasado não vale mais', async () => {
+    expect(await swap(v(13), null, v(20))).toEqual(foto(null, v(20)));
+    expect(await swap(v(20), null, v(21))).toEqual(foto(null, v(21)));
+    expect(await swap(v(20), DE_A, v(22))).toEqual(foto(null, v(21)));
+    expect(await swap(v(21), DE_B, v(23))).toEqual(foto(DE_B, v(23)));
+  });
+
+  it('GPT r3: toda mudança da foto muda a versão, por qualquer caminho; preço e esgotado não mudam; e ela nunca volta a NULL', () => {
+    const update = (set: string) => { expect(asDevice(`UPDATE products SET ${set} WHERE id = '${PRODUCT}';`).ok).toBe(true); return version(); };
+    expect(version()).toBe(v(23));
+    // Preço, esgotado, a mesma foto de novo: fica a mesma. Apagar a versão não vale.
+    for (const nada of ['price = 97', 'available = FALSE', `photo_path = '${DE_B}'`, 'photo_version = NULL', `photo_path = '${DE_B}', photo_version = NULL`]) expect(update(nada), nada).toBe(v(23));
+    // Quem muda a foto sem dizer a versão, com a de antes ou com NULL: o banco põe uma nova.
+    const vistas = [v(23)];
+    for (const muda of ['photo_path = NULL', `photo_path = '${DE_A}', photo_version = NULL`, 'photo_path = NULL, photo_version = photo_version', `photo_path = '${DE_B}', photo_version = '${v(15)}'`]) {
+      const nova = update(muda);
+      expect(nova, muda).toMatch(/^[0-9a-f-]{36}$/);
+      expect(vistas, muda).not.toContain(nova);
+      vistas.push(nova);
+    }
+    expect(vistas.at(-1)).toBe(v(15));
+    sql(`UPDATE products SET price = 96, available = TRUE WHERE id = '${PRODUCT}'`);
   });
 
   it('as duas trocas ao mesmo tempo: só uma vale, e a outra fica sabendo', async () => {
-    const update = (next: string) => `UPDATE products SET photo_path = '${next}' WHERE id = '${PRODUCT}' AND photo_path = '${DE_B}'`;
+    const update = (next: string) => `UPDATE products SET photo_path = '${next}', photo_version = '${v(16)}' WHERE id = '${PRODUCT}' AND photo_version = '${v(15)}'`;
     const outra = spawn('psql', ['-h', target!.host, '-p', target!.port, '-U', target!.user, '-d', DB, '-X', '-q', '-c', `BEGIN; ${update(path())}; SELECT pg_sleep(1.5); COMMIT;`]);
     await new Promise((ok) => setTimeout(ok, 600));
-    expect(await swap(DE_B, DE_A)).toBe(path());
+    expect(await swap(v(15), DE_A, v(17))).toEqual(foto(path(), v(16)));
     await new Promise((ok) => (outra.exitCode === null ? outra.on('exit', ok) : ok(null)));
     expect(saved()).toBe(`${path()}|Picanha|96.00`);
   });
 
   it('outra loja não troca nem vê a foto; produto que a nuvem não tem é dito como tal', async () => {
-    expect(await swap(path(), DE_A, OTHER)).toBeUndefined();
+    expect(await swap(v(16), DE_A, v(18), OTHER)).toBeUndefined();
     expect(saved()).toBe(`${path()}|Picanha|96.00`);
-    expect(await swap(null, path(), TENANT, CATEGORY)).toBeUndefined();
+    expect(await swap(null, path(), v(18), TENANT, CATEGORY)).toBeUndefined();
   });
 
   it('GPT r1 P2-01: o banco recusa link (até com caminho e ids certos), foto de outra loja, de outro produto e idb:', async () => {
@@ -125,7 +166,7 @@ describe.skipIf(!target)('foto do produto com o banco real', () => {
       const r = asDevice(`UPDATE products SET photo_path = '${bad}' WHERE id = '${PRODUCT}';`);
       expect(r.ok, bad).toBe(false);
       expect(r.message, bad).toMatch(/products_photo_path_check/);
-      await expect(swap(path(), bad), bad).rejects.toThrow(/products_photo_path_check/);
+      await expect(swap(v(16), bad, v(18)), bad).rejects.toThrow(/products_photo_path_check/);
     }
     expect(saved()).toBe(`${path()}|Picanha|96.00`);
   });

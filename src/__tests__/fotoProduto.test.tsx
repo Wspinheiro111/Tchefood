@@ -2,7 +2,7 @@
 /** Foto do produto: cadastro (escolher, trocar, remover), aparelho, envio para a nuvem, leitura da nuvem e PDV. */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useTcheStore } from '../store/useTcheStore';
+import { awaitPersisted, useTcheStore } from '../store/useTcheStore';
 import { useToast } from '../components/ui';
 import { MenuAdmin } from '../screens/admin/MenuAdmin';
 import { PickupCounterScreen } from '../screens/PickupCounterScreen';
@@ -11,8 +11,9 @@ import * as photoLib from '../lib/productPhoto';
 import { checkPhotoFile, deletePhoto, fitPhoto, isCloudPhotoPath, isLocalPhoto, isNewPhotoRef, knownPhotoUrl, readPhoto, storePhoto, swapCloudPhoto, uploadPhoto, type PhotoFetch } from '../lib/productPhoto';
 import { discardPhoto, pendingPhotos, photoConflicts, sendProductPhoto } from '../lib/productPhotoSync';
 import { buildSyncRequest } from '../lib/sync/supabaseSync';
-import { MERGE, mergeRows } from '../lib/sync/cloudPull';
-import type { Product, SyncEvent } from '../types';
+import { MERGE, fetchCloudSnapshot, mergeRows } from '../lib/sync/cloudPull';
+import type { CloudPhoto, Product, SyncEvent } from '../types';
+import { uuid } from '../lib/ids';
 import { resetPullLoopForTests, syncOnce } from '../lib/sync/useCloudSync';
 
 const st = () => useTcheStore.getState();
@@ -62,6 +63,10 @@ const pathOf = (p: Product, photoId = ID) => `${p.tenant_id}/${p.id}/${photoId}.
 const PUBLIC = 'https://loja.test/storage/v1/object/public/product-photos/';
 /** Outra foto, com outro id. */
 const ID_B = ID.replace('0b8f', 'bbbb');
+/** Versões da foto na nuvem: a que este aparelho viu, e a de outro aparelho. */
+const V0 = ID.replace('0b8f', '0000');
+const V_B = ID.replace('0b8f', 'b000');
+const ANY_ID = expect.stringMatching(/^[0-9a-f-]{36}$/) as unknown as string;
 const patch = (id: string, change: Partial<Product>) => act(() => useTcheStore.setState({ products: st().products.map((p) => (p.id === id ? { ...p, ...change } : p)) }));
 const connect = () => act(() => useTcheStore.setState({
   cloud: { url: CFG.url, anon_key: CFG.anonKey, email: 'loja@teste', access_token: 'jwt', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, tenant_id: st().tenant.id },
@@ -74,9 +79,17 @@ const body = (e: SyncEvent) => JSON.parse(buildSyncRequest(e, CFG).body!) as Rec
 // é conferido em db/tests/fotoProduto.pg.test.ts.
 // ---------------------------------------------------------------------------
 function fakeCloud(...products: Product[]) {
+  const versions = new Map<string, string | null>(products.map((p) => [p.id, p.photo_version ?? null]));
+  const photos = new Map<string, string | null>(products.map((p) => [p.id, p.photo_path ?? null]));
+  // O gatilho do banco: toda mudança da foto, por qualquer caminho, muda a versão.
+  photos.set = (id, photo) => {
+    if (photos.has(id) && photos.get(id) !== photo) versions.set(id, uuid());
+    return Map.prototype.set.call(photos, id, photo) as typeof photos;
+  };
   const cloud = {
     files: new Set<string>(),
-    photos: new Map<string, string | null>(products.map((p) => [p.id, p.photo_path ?? null])),
+    photos,
+    versions,
     calls: [] as Array<{ method: string; url: string; headers: Record<string, string>; body: unknown }>,
     offline: false,
     /** Grava, mas a resposta se perde no caminho. */
@@ -102,22 +115,24 @@ function fakeCloud(...products: Product[]) {
       }
       const id = u.searchParams.get('id')!.slice(3);
       const has = cloud.photos.get(id);
-      const want = u.searchParams.get('photo_path');
-      if (has === undefined || (want !== null && want !== (has === null ? 'is.null' : `eq.${has}`))) return reply(200, []);
-      const change = init.method === 'PATCH' ? (JSON.parse(String(init.body)) as { photo_path?: string | null }) : {};
-      if (change.photo_path !== undefined) cloud.photos.set(id, change.photo_path);
+      const version = versions.get(id) ?? null;
+      const want = u.searchParams.get('photo_version');
+      if (has === undefined || (want !== null && want !== (version === null ? 'is.null' : `eq.${version}`))) return reply(200, []);
+      const change = init.method === 'PATCH' ? (JSON.parse(String(init.body)) as Partial<CloudPhoto>) : {};
+      if (change.photo_path !== undefined) photos.set(id, change.photo_path);
+      if (change.photo_version) versions.set(id, change.photo_version);
       if (cloud.loseReply) { cloud.loseReply = false; throw new TypeError('Failed to fetch'); }
-      return reply(200, [{ photo_path: cloud.photos.get(id) }]);
+      return reply(200, [{ photo_path: photos.get(id), photo_version: versions.get(id) ?? null }]);
     }) as PhotoFetch,
   };
   return cloud;
 }
 /** Leitura dos cadastros que a nuvem manda para este aparelho. */
 const pull = (cloud: ReturnType<typeof fakeCloud>, id: string) => act(() => useTcheStore.setState({
-  products: mergeRows(st().products, [{ ...now(id), photo_path: cloud.photos.get(id), photo_pending: undefined }], new Set(), MERGE.products),
+  products: mergeRows(st().products, [{ ...now(id), photo_path: cloud.photos.get(id), photo_version: cloud.versions.get(id) ?? null, photo_pending: undefined }], new Set(), MERGE.products),
 }));
 /** Escolhe a foto no cadastro, como o editor faz ao salvar. */
-const choosePhoto = (id: string, photo_path: string | null) => act(() => { expect(st().saveProduct({ ...now(id), photo_path, photo_seen: photoLib.cloudPathOf(now(id), now(id).photo_path ?? null) })).toMatchObject({ ok: true }); });
+const choosePhoto = (id: string, photo_path: string | null) => act(() => { expect(st().saveProduct({ ...now(id), photo_path, photo_seen: photoLib.photoVersionOf(now(id)) })).toMatchObject({ ok: true }); });
 const toasts = () => useToast.getState().toasts.map((t) => t.text).join(' | ');
 
 beforeEach(() => {
@@ -205,25 +220,25 @@ describe('cadastro no store', () => {
     patch(p.id, { photo_path: pathOf(p) });
     const { photo_path: _drop, ...semFoto } = now(p.id);
     expect(st().saveProduct({ ...semFoto, name: 'Outro nome' })).toMatchObject({ ok: true, data: { photo_path: pathOf(p), photo_pending: null } });
-    expect(st().saveProduct({ ...now(p.id), photo_path: 'idb:qualquer', photo_seen: pathOf(p) })).toMatchObject({ ok: false, error: expect.stringMatching(/Foto inválida/) });
-    expect(st().saveProduct({ ...now(p.id), photo_path: pathOf(p, ID_B), photo_seen: pathOf(p) })).toMatchObject({ ok: false, error: expect.stringMatching(/Foto inválida/) });
+    expect(st().saveProduct({ ...now(p.id), photo_path: 'idb:qualquer', photo_seen: null })).toMatchObject({ ok: false, error: expect.stringMatching(/Foto inválida/) });
+    expect(st().saveProduct({ ...now(p.id), photo_path: pathOf(p, ID_B), photo_seen: null })).toMatchObject({ ok: false, error: expect.stringMatching(/Foto inválida/) });
     expect(now(p.id).photo_path).toBe(pathOf(p));
     st().logout();
     st().login('1111');
-    expect(st().saveProduct({ ...now(p.id), photo_path: null, photo_seen: pathOf(p) })).toMatchObject({ ok: false });
+    expect(st().saveProduct({ ...now(p.id), photo_path: null, photo_seen: null })).toMatchObject({ ok: false });
     expect(now(p.id).photo_path).toBe(pathOf(p));
   });
 
   it('GPT r2 P2-94-R2-01: trocar ou remover só vale por cima da foto que a pessoa viu; se for outra, ou se ninguém disser qual, nada é salvo', () => {
     const p = product();
-    patch(p.id, { photo_path: pathOf(p, ID_B) });
+    patch(p.id, { photo_path: pathOf(p, ID_B), photo_version: V_B });
     const antes = st().products;
-    for (const photo_path of [`idb:${ID}`, null]) for (const visto of [{ photo_seen: pathOf(p) }, { photo_seen: null }, {}]) {
+    for (const photo_path of [`idb:${ID}`, null]) for (const visto of [{ photo_seen: V0 }, { photo_seen: null }, {}]) {
       expect(st().saveProduct({ ...now(p.id), name: 'Outro nome', photo_path, ...visto })).toMatchObject({ ok: false, error: expect.stringMatching(/A foto deste produto mudou/) });
     }
     expect(st().products).toBe(antes);
     expect(st().outbox).toEqual([]);
-    expect(st().saveProduct({ ...now(p.id), photo_path: `idb:${ID}`, photo_seen: pathOf(p, ID_B) })).toMatchObject({ ok: true });
+    expect(st().saveProduct({ ...now(p.id), photo_path: `idb:${ID}`, photo_seen: V_B })).toMatchObject({ ok: true });
     expect(now(p.id)).toMatchObject({ photo_path: `idb:${ID}`, photo_pending: { base: pathOf(p, ID_B) } });
     expect(now(p.id)).not.toHaveProperty('photo_seen');
     expect(body(lastProductEvent())).not.toHaveProperty('photo_seen');
@@ -232,7 +247,7 @@ describe('cadastro no store', () => {
   it('a troca guarda a foto que a nuvem tinha; trocar de novo antes de enviar mantém a mesma; desfazer tira a pendência', () => {
     const p = product();
     choosePhoto(p.id, `idb:${ID}`);
-    expect(now(p.id).photo_pending).toEqual({ base: null });
+    expect(now(p.id).photo_pending).toEqual({ id: ANY_ID, base: null });
     choosePhoto(p.id, null);
     expect(now(p.id)).toMatchObject({ photo_path: null, photo_pending: null });
     patch(p.id, { photo_path: pathOf(p), photo_pending: null });
@@ -265,20 +280,31 @@ describe('cadastro no store', () => {
     }
   });
 
+  it('a leitura da nuvem pede a foto e a versão dela', async () => {
+    const pedidos: string[] = [];
+    const { tenant_id } = product();
+    await fetchCloudSnapshot(CFG, tenant_id, async (url) => { pedidos.push(url); return { ok: true, status: 200, text: async () => (url.includes('/tenants?') ? JSON.stringify([{ id: tenant_id }]) : '[]') }; }).catch(() => undefined);
+    const colunas = new URL(pedidos.find((u) => u.includes('/products?'))!).searchParams.get('select')!.split(',');
+    expect(colunas).toEqual(expect.arrayContaining(['photo_path', 'photo_version']));
+    expect(colunas).not.toContain('photo_pending');
+  });
+
   it('a leitura da nuvem traz a foto dos outros, e mantém a troca daqui que ainda não subiu', () => {
     const p = product();
-    const cloud = { ...p, name: 'Nome da nuvem', photo_path: pathOf(p) };
+    const cloud = { ...p, name: 'Nome da nuvem', photo_path: pathOf(p), photo_version: V0 };
     const merge = (local: Partial<Product>, remote: Partial<Product> = {}) => mergeRows([{ ...p, ...local }], [{ ...cloud, ...remote }], new Set(), MERGE.products)[0]!;
-    expect(merge({})).toMatchObject({ name: 'Nome da nuvem', photo_path: pathOf(p), photo_pending: null });
-    expect(merge({ photo_path: pathOf(p) }, { photo_path: null }).photo_path).toBeNull();
-    const minha = { photo_path: `idb:${ID_B}`, photo_pending: { base: pathOf(p) } };
+    expect(merge({})).toMatchObject({ name: 'Nome da nuvem', photo_path: pathOf(p), photo_version: V0, photo_pending: null });
+    expect(merge({ photo_path: pathOf(p), photo_version: V0 }, { photo_path: null, photo_version: V_B })).toMatchObject({ photo_path: null, photo_version: V_B });
+    const minha = { photo_path: `idb:${ID_B}`, photo_version: V0, photo_pending: { id: ID, base: pathOf(p) } };
     expect(merge(minha)).toMatchObject({ name: 'Nome da nuvem', ...minha });
     // Outro aparelho removeu, ou trocou: nenhuma das duas some.
-    expect(merge(minha, { photo_path: null })).toMatchObject({ photo_path: `idb:${ID_B}`, photo_pending: { base: pathOf(p), cloud: null } });
+    for (const deles of [{ photo_path: null, photo_version: V_B }, { photo_path: pathOf(p, V_B), photo_version: V_B }]) {
+      expect(merge(minha, deles)).toMatchObject({ ...minha, photo_pending: { ...minha.photo_pending, cloud: deles } });
+    }
     // A daqui já chegou lá (resposta perdida): resolvido.
-    expect(merge(minha, { photo_path: pathOf(p, ID_B) })).toMatchObject({ photo_path: pathOf(p, ID_B), photo_pending: null });
-    // A nuvem voltou para a que este aparelho tinha visto: não há mais conflito.
-    expect(merge({ ...minha, photo_pending: { base: pathOf(p), cloud: null } }).photo_pending).toEqual({ base: pathOf(p) });
+    expect(merge(minha, { photo_path: pathOf(p, ID_B), photo_version: ID })).toMatchObject({ photo_path: pathOf(p, ID_B), photo_version: ID, photo_pending: null });
+    // O preço mudou lá e a foto não: a versão é a mesma, e não há conflito.
+    expect(merge(minha, { price: p.price + 1 })).toMatchObject({ price: p.price + 1, ...minha });
   });
 });
 
@@ -286,11 +312,12 @@ describe('envio para a nuvem', () => {
   it('sobe na pasta da loja e do produto, grava só a foto e só por cima da que ele viu, e apaga o arquivo do aparelho', async () => {
     connect();
     const p = product();
-    patch(p.id, { photo_path: pathOf(p, ID_B) });
+    patch(p.id, { photo_path: pathOf(p, ID_B), photo_version: V0 });
     const cloud = fakeCloud(now(p.id));
     const ref = await storePhoto(jpeg());
     const nova = pathOf(p, ref.slice(4));
     choosePhoto(p.id, ref);
+    const change = now(p.id).photo_pending!.id;
     useTcheStore.setState({ outbox: [] });
     expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'done' });
     expect(cloud.calls.map((c) => c.method)).toEqual(['POST', 'PATCH']);
@@ -298,10 +325,10 @@ describe('envio para a nuvem', () => {
     expect(up.url).toBe(`https://loja.test/storage/v1/object/product-photos/${nova}`);
     expect(up.headers).toMatchObject({ Authorization: 'Bearer jwt', 'Content-Type': 'image/jpeg' });
     expect(up.headers).not.toHaveProperty('x-upsert');
-    expect(new URL(swap.url).searchParams.get('photo_path')).toBe(`eq.${pathOf(p, ID_B)}`);
-    expect(JSON.parse(String(swap.body))).toEqual({ photo_path: nova });
+    expect(new URL(swap.url).searchParams.get('photo_version')).toBe(`eq.${V0}`);
+    expect(JSON.parse(String(swap.body))).toEqual({ photo_path: nova, photo_version: change });
     expect(cloud.photos.get(p.id)).toBe(nova);
-    expect(now(p.id)).toMatchObject({ photo_path: nova, photo_pending: null });
+    expect(now(p.id)).toMatchObject({ photo_path: nova, photo_version: change, photo_pending: null });
     expect(st().outbox).toEqual([]);
     await waitFor(() => expect(disk.size).toBe(0));
   });
@@ -333,7 +360,7 @@ describe('envio para a nuvem', () => {
     const criacao = st().outbox.find((e) => e.row_id === id)!;
     useTcheStore.setState({ outbox: [], syncRejected: [{ event: criacao, status: 400, message: 'x', rejected_at: '2026-12-22T12:00:00.000Z' }] });
     expect(await sendProductPhoto(id, cloud.fetch)).toMatchObject({ status: 'failed', error: expect.stringMatching(/recusou o cadastro/) });
-    expect(now(id).photo_pending).toEqual({ base: null });
+    expect(now(id).photo_pending).toEqual({ id: ANY_ID, base: null });
   });
 
   it('dois pedidos ao mesmo tempo sobem uma vez só', async () => {
@@ -416,7 +443,7 @@ describe('envio para a nuvem', () => {
     useTcheStore.setState({ pullStatus: { last_pull_at: new Date().toISOString(), last_orders_pull_at: new Date().toISOString(), last_error: null, cloud_staff_unknown: 0 } });
     const rodada = syncOnce(fila as unknown as typeof fetch);
     expect(fila).toHaveBeenCalled();
-    const trocas = () => cloud.calls.filter((c) => c.url.includes('photo_path=')).length;
+    const trocas = () => cloud.calls.filter((c) => c.url.includes('photo_version=')).length;
     const envio = sendProductPhoto(p.id, cloud.fetch);
     await waitFor(() => expect(cloud.files.size).toBe(1));
     await new Promise((ok) => setTimeout(ok, 30));
@@ -442,7 +469,7 @@ describe('envio para a nuvem', () => {
     cloud.afterUpload = () => act(() => useTcheStore.setState({ cloud: null }));
     expect(await sendProductPhoto(p.id, cloud.fetch)).toMatchObject({ status: 'failed', error: expect.stringMatching(/saiu da nuvem/) });
     expect(cloud.photos.get(p.id)).toBeNull();
-    expect(now(p.id).photo_pending).toEqual({ base: null });
+    expect(now(p.id).photo_pending).toEqual({ id: ANY_ID, base: null });
     expect(disk.size).toBe(1);
   });
 
@@ -552,18 +579,118 @@ describe('envio para a nuvem', () => {
     expect(cloud.photos.get(p.id)).toBe(pathOf(p, ID_B));
   });
 
-  it('escolhida e removida sem internet, sem ter subido: o próximo contato com a nuvem encerra a pendência', async () => {
+  it.each(['envio', 'leitura'] as const)('GPT r3 P2-94-R3-01: a foto chegou com a resposta perdida e outro aparelho a removeu: repetir o envio não desfaz a remoção (%s primeiro)', async (primeiro) => {
+    connect();
+    const p = product();
+    const cloud = fakeCloud(p);
+    const ref = await storePhoto(jpeg());
+    choosePhoto(p.id, ref);
+    cloud.loseReply = true;
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'failed', error: 'Sem internet.' });
+    expect(cloud.photos.get(p.id)).toBe(pathOf(p, ref.slice(4)));
+    cloud.photos.set(p.id, null);
+    if (primeiro === 'leitura') pull(cloud, p.id);
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'conflict' });
+    expect(cloud.photos.get(p.id)).toBeNull();
+    expect(now(p.id).photo_path).toBe(ref);
+    expect(disk.size).toBe(1);
+    // Só a escolha explícita põe a foto de volta, e como outra troca: a versão que já valeu uma vez não se repete.
+    const primeira = now(p.id).photo_pending!.id;
+    expect(st().resolvePhotoConflict(p.id, 'mine').ok).toBe(true);
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'done' });
+    expect(cloud.photos.get(p.id)).toBe(pathOf(p, ref.slice(4)));
+    expect(cloud.versions.get(p.id)).not.toBe(primeira);
+  });
+
+  it.each([
+    ['sem foto, e o outro aparelho pôs uma e tirou', null],
+    ['a remoção daqui chegou com a resposta perdida, e o outro aparelho pôs uma foto e tirou', 'P'],
+  ] as const)('GPT r3 P2-94-R3-01: a nuvem voltou a "sem foto" pela mão de outro aparelho (%s): a foto daqui espera a escolha', async (_caso, antes) => {
+    connect();
+    const p = product();
+    if (antes) patch(p.id, { photo_path: pathOf(p) });
+    const cloud = fakeCloud(now(p.id));
+    if (antes) {
+      choosePhoto(p.id, null);
+      cloud.loseReply = true;
+      expect(await sendProductPhoto(p.id, cloud.fetch)).toMatchObject({ status: 'failed' });
+    }
+    choosePhoto(p.id, await storePhoto(jpeg()));
+    cloud.photos.set(p.id, pathOf(p, ID_B));
+    cloud.photos.set(p.id, null);
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'conflict' });
+    expect(cloud.photos.get(p.id)).toBeNull();
+  });
+
+  it('GPT r3: preço mudado em outro aparelho, com a foto daqui pendente: a versão da foto é a mesma, e a troca sobe sem conflito', async () => {
+    connect();
+    const p = product();
+    patch(p.id, { photo_path: pathOf(p), photo_version: V0 });
+    const cloud = fakeCloud(now(p.id));
+    const ref = await storePhoto(jpeg());
+    choosePhoto(p.id, ref);
+    act(() => useTcheStore.setState({ products: mergeRows(st().products, [{ ...now(p.id), price: p.price + 1, photo_path: pathOf(p), photo_version: V0 }], new Set(), MERGE.products) }));
+    expect(now(p.id)).toMatchObject({ price: p.price + 1, photo_path: ref, photo_version: V0, photo_pending: { base: pathOf(p) } });
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'done' });
+    expect(cloud.photos.get(p.id)).toBe(pathOf(p, ref.slice(4)));
+  });
+
+  it.each(['ninguém mexeu', 'outro aparelho removeu'] as const)('GPT r3: app fechado depois da resposta perdida: a troca volta com a mesma versão e o mesmo id (%s)', async (caso) => {
+    connect();
+    const p = product();
+    patch(p.id, { photo_path: pathOf(p), photo_version: V0 });
+    const cloud = fakeCloud(now(p.id));
+    const ref = await storePhoto(jpeg());
+    choosePhoto(p.id, ref);
+    cloud.loseReply = true;
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toMatchObject({ status: 'failed' });
+    const antes = now(p.id);
+    if (caso === 'outro aparelho removeu') cloud.photos.set(p.id, null);
+    // Fecha o app: some tudo da memória, e o que volta é só o que estava gravado no aparelho.
+    const { storage, name } = useTcheStore.persist.getOptions();
+    expect(await awaitPersisted()).toBe(true);
+    const gravado = await storage!.getItem(name!);
+    st().resetDemo();
+    expect(now(p.id).photo_pending ?? null).toBeNull();
+    await awaitPersisted();
+    await storage!.setItem(name!, gravado!);
+    await act(async () => { await useTcheStore.persist.rehydrate(); });
+    expect(now(p.id)).toMatchObject({ photo_path: ref, photo_version: V0, photo_pending: antes.photo_pending });
+    connect();
+    if (!st().currentUserId) act(() => { st().login('8888'); });
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: caso === 'ninguém mexeu' ? 'done' : 'conflict' });
+    expect(cloud.photos.get(p.id)).toBe(caso === 'ninguém mexeu' ? pathOf(p, ref.slice(4)) : null);
+  });
+
+  it('escolhida e removida sem internet, sem ter subido: a remoção sobe no próximo envio e encerra a pendência', async () => {
     connect();
     const p = product();
     const cloud = fakeCloud(p);
     choosePhoto(p.id, `idb:${ID}`);
     choosePhoto(p.id, null);
     pull(cloud, p.id);
-    expect(now(p.id)).toMatchObject({ photo_path: null, photo_pending: null });
-    choosePhoto(p.id, `idb:${ID}`);
-    choosePhoto(p.id, null);
+    expect(pendingPhotos(st().products).map((x) => x.id)).toEqual([p.id]);
     expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'done' });
-    expect(now(p.id)).toMatchObject({ photo_path: null, photo_pending: null });
+    expect(now(p.id)).toMatchObject({ photo_path: null, photo_version: cloud.versions.get(p.id), photo_pending: null });
+  });
+
+  it('GPT r3: o envio que deu tempo esgotado chega à nuvem atrasado, depois de a pessoa ter removido a foto: não a traz de volta', async () => {
+    connect();
+    const p = product();
+    const cloud = fakeCloud(p);
+    choosePhoto(p.id, await storePhoto(jpeg()));
+    let atrasado = () => Promise.resolve(undefined as unknown);
+    const perde: PhotoFetch = async (url, init) => {
+      if (init.method !== 'PATCH') return cloud.fetch(url, init);
+      atrasado = () => cloud.fetch(url, init);
+      throw new TypeError('Failed to fetch');
+    };
+    expect(await sendProductPhoto(p.id, perde)).toMatchObject({ status: 'failed' });
+    choosePhoto(p.id, null);
+    pull(cloud, p.id);
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'done' });
+    await atrasado();
+    expect(cloud.photos.get(p.id)).toBeNull();
   });
 
   it('foto trocada ou removida enquanto a troca anterior era gravada: a mudança nova vale por cima da que chegou, sem conflito com ela mesma', async () => {
@@ -617,7 +744,7 @@ describe('GPT r1 P2-02: dois aparelhos mudam a foto do mesmo produto', () => {
   const conflito = async (deB: 'troca' | 'remove', deA: 'troca' | 'remove' = 'troca') => {
     connect();
     const p = product();
-    patch(p.id, { photo_path: pathOf(p) });
+    patch(p.id, { photo_path: pathOf(p), photo_version: V0 });
     const cloud = fakeCloud(now(p.id));
     const ref = deA === 'troca' ? await storePhoto(jpeg('de A')) : null;
     choosePhoto(p.id, ref);
@@ -625,15 +752,16 @@ describe('GPT r1 P2-02: dois aparelhos mudam a foto do mesmo produto', () => {
     expect(await sendProductPhoto(p.id, cloud.fetch)).toMatchObject({ status: 'failed' });
     cloud.offline = false;
     const fotoB = deB === 'troca' ? pathOf(p, ID_B) : null;
-    expect(await swapCloudPhoto(CFG, p.id, pathOf(p), fotoB, cloud.fetch)).toBe(fotoB);
-    return { p, cloud, ref, fotoB };
+    const daB = { photo_path: fotoB, photo_version: V_B };
+    expect(await swapCloudPhoto(CFG, p.id, V0, daB, cloud.fetch)).toEqual(daB);
+    return { p, cloud, ref, fotoB, daB };
   };
 
   it.each(['troca', 'remove'] as const)('B %s e sincroniza; A volta e envia: a de B fica na nuvem, a de A fica no aparelho e o conflito aparece', async (deB) => {
-    const { p, cloud, ref, fotoB } = await conflito(deB);
+    const { p, cloud, ref, fotoB, daB } = await conflito(deB);
     expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'conflict' });
     expect(cloud.photos.get(p.id)).toBe(fotoB);
-    expect(now(p.id)).toMatchObject({ photo_path: ref, photo_pending: { base: pathOf(p), cloud: fotoB } });
+    expect(now(p.id)).toMatchObject({ photo_path: ref, photo_version: V0, photo_pending: { base: pathOf(p), cloud: daB } });
     expect(await readPhoto(ref!)).not.toBeNull();
     expect(photoConflicts(st().products).map((x) => x.id)).toEqual([p.id]);
     // Enquanto ninguém escolhe, nada é enviado de novo e a foto não pode ser trocada por cima.
@@ -644,18 +772,18 @@ describe('GPT r1 P2-02: dois aparelhos mudam a foto do mesmo produto', () => {
   });
 
   it('a leitura da nuvem, antes de qualquer envio, já mostra o conflito e não perde nenhuma das duas', async () => {
-    const { p, cloud, ref, fotoB } = await conflito('troca');
+    const { p, cloud, ref, fotoB, daB } = await conflito('troca');
     pull(cloud, p.id);
-    expect(now(p.id)).toMatchObject({ photo_path: ref, photo_pending: { base: pathOf(p), cloud: fotoB } });
+    expect(now(p.id)).toMatchObject({ photo_path: ref, photo_version: V0, photo_pending: { base: pathOf(p), cloud: daB } });
     expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'conflict' });
     expect(cloud.photos.get(p.id)).toBe(fotoB);
   });
 
   it('A removeu e B trocou: a foto de B não some', async () => {
-    const { p, cloud, fotoB } = await conflito('troca', 'remove');
+    const { p, cloud, fotoB, daB } = await conflito('troca', 'remove');
     expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'conflict' });
     expect(cloud.photos.get(p.id)).toBe(fotoB);
-    expect(now(p.id).photo_pending).toEqual({ base: pathOf(p), cloud: fotoB });
+    expect(now(p.id).photo_pending).toEqual({ id: ANY_ID, base: pathOf(p), cloud: daB });
   });
 
   it('os dois removeram: não há o que escolher', async () => {
@@ -668,7 +796,7 @@ describe('GPT r1 P2-02: dois aparelhos mudam a foto do mesmo produto', () => {
     const { p, cloud, ref } = await conflito('troca');
     await sendProductPhoto(p.id, cloud.fetch);
     expect(st().resolvePhotoConflict(p.id, 'mine').ok).toBe(true);
-    await swapCloudPhoto(CFG, p.id, pathOf(p, ID_B), null, cloud.fetch);
+    await swapCloudPhoto(CFG, p.id, V_B, { photo_path: null, photo_version: ID }, cloud.fetch);
     expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'conflict' });
     expect(cloud.photos.get(p.id)).toBeNull();
     expect(st().resolvePhotoConflict(p.id, 'mine').ok).toBe(true);
@@ -676,6 +804,15 @@ describe('GPT r1 P2-02: dois aparelhos mudam a foto do mesmo produto', () => {
     expect(cloud.photos.get(p.id)).toBe(pathOf(p, ref!.slice(4)));
     expect(now(p.id).photo_pending).toBeNull();
     expect(st().resolvePhotoConflict(p.id, 'cloud')).toMatchObject({ ok: false });
+  });
+
+  it('ficou a do outro aparelho: a próxima troca daqui parte dela, sem novo conflito', async () => {
+    const { p, cloud, daB } = await conflito('troca');
+    await sendProductPhoto(p.id, cloud.fetch);
+    expect(st().resolvePhotoConflict(p.id, 'cloud')).toMatchObject({ ok: true, data: { ...daB, photo_pending: null } });
+    choosePhoto(p.id, null);
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'done' });
+    expect(cloud.photos.get(p.id)).toBeNull();
   });
 
   it('só quem edita o cardápio escolhe', async () => {
@@ -838,22 +975,23 @@ describe('telas', () => {
     openEditor(p);
     choose();
     await waitFor(() => expect(screen.getByAltText('Foto do produto').getAttribute('src')).toMatch(/^blob:/));
-    patch(p.id, { photo_path: pathOf(p, ID_B) });
+    patch(p.id, { photo_path: pathOf(p, ID_B), photo_version: V_B });
     fireEvent.click(saveBtn());
     await screen.findByText(/Outro aparelho mudou a foto deste produto enquanto/);
     expect(now(p.id).photo_path).toBe(pathOf(p, ID_B));
     fireEvent.click(saveBtn());
-    await waitFor(() => expect(now(p.id).photo_pending).toEqual({ base: pathOf(p, ID_B) }));
+    await waitFor(() => expect(now(p.id).photo_pending).toEqual({ id: ANY_ID, base: pathOf(p, ID_B) }));
   });
 
-  it.each(['troca', 'remove'] as const)('GPT r2 P2-94-R2-01: B %s a foto enquanto a daqui é gravada no aparelho: a de B fica até a pessoa confirmar', async (deB) => {
+  it.each(['troca', 'remove', 'troca e remove'] as const)('GPT r2 P2-94-R2-01: B %s a foto enquanto a daqui é gravada no aparelho: a de B fica até a pessoa confirmar', async (deB) => {
     vi.spyOn(photoLib, 'preparePhoto').mockResolvedValue(jpeg('de A'));
     const grava = photoLib.storePhoto;
     let solta = () => undefined as void;
     vi.spyOn(photoLib, 'storePhoto').mockImplementation(async (b) => { await new Promise<void>((r) => { solta = r; }); return grava(b); });
     connect();
     const p = product();
-    patch(p.id, { photo_path: pathOf(p) });
+    // "Troca e remove": o produto já estava sem foto, e volta a estar. Só a versão mostra que outro aparelho mexeu.
+    if (deB !== 'troca e remove') patch(p.id, { photo_path: pathOf(p), photo_version: V0 });
     const cloud = fakeCloud(now(p.id));
     vi.stubGlobal('fetch', cloud.fetch);
     openEditor(now(p.id));
@@ -862,6 +1000,7 @@ describe('telas', () => {
     fireEvent.click(saveBtn());
     await waitFor(() => expect(photoLib.storePhoto).toHaveBeenCalledTimes(1));
     const fotoB = deB === 'troca' ? pathOf(p, ID_B) : null;
+    if (deB === 'troca e remove') cloud.photos.set(p.id, pathOf(p, ID_B));
     cloud.photos.set(p.id, fotoB);
     pull(cloud, p.id);
     await act(async () => { solta(); });
@@ -880,7 +1019,7 @@ describe('telas', () => {
   it('com o conflito aberto, o cadastro mostra o aviso e não deixa trocar nem remover a foto', async () => {
     connect();
     const p = product();
-    patch(p.id, { photo_path: `idb:${ID}`, photo_pending: { base: null, cloud: pathOf(p, ID_B) } });
+    patch(p.id, { photo_path: `idb:${ID}`, photo_pending: { id: ID, base: null, cloud: { photo_path: pathOf(p, ID_B), photo_version: V_B } } });
     openEditor(p);
     const campo = within(screen.getByRole('group', { name: 'Foto do produto' }));
     expect(campo.getByText(/Escolha qual fica, na lista de produtos/)).toBeTruthy();

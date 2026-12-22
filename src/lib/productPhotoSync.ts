@@ -34,26 +34,27 @@ const DONE: PhotoSendResult = { status: 'done' };
 const failed = (error: string): PhotoSendResult => ({ status: 'failed', error });
 
 /** Um envio por produto de cada vez: a troca feita durante um envio sai depois dele, já por cima do que ele gravou. */
-const sending = new Map<UUID, { photo: string | null; job: Promise<PhotoSendResult> }>();
+const sending = new Map<UUID, { change: UUID; job: Promise<PhotoSendResult> }>();
 const find = (id: UUID) => useTcheStore.getState().products.find((p) => p.id === id);
 
 /** Envia a troca de foto pendente do produto (foto nova ou remoção). Sem nada pendente, devolve `done`. */
 export function sendProductPhoto(productId: UUID, fetchFn: PhotoFetch = browserFetch): Promise<PhotoSendResult> {
   const product = find(productId);
-  const photo = product?.photo_path ?? null;
+  const change = product?.photo_pending?.id;
   const running = sending.get(productId);
-  if (running) return running.photo === photo ? running.job : running.job.then(() => sendProductPhoto(productId, fetchFn));
-  if (!product?.photo_pending) return Promise.resolve(DONE);
+  if (running) return running.change === change ? running.job : running.job.then(() => sendProductPhoto(productId, fetchFn));
+  if (!product || !change) return Promise.resolve(DONE);
   if (hasPhotoConflict(product)) return Promise.resolve({ status: 'conflict' });
   if (!selectCan(useTcheStore.getState(), 'MENU_MANAGE')) return Promise.resolve(failed('Só quem edita o cardápio envia a foto.'));
-  const job = send(product, photo, fetchFn)
+  const job = send(product, change, fetchFn)
     .catch((e: unknown) => failed(e instanceof TypeError ? 'Sem internet.' : (e as Error).message))
     .finally(() => sending.delete(productId));
-  sending.set(productId, { photo, job });
+  sending.set(productId, { change, job });
   return job;
 }
 
-async function send({ id, tenant_id }: Product, photo: string | null, rawFetch: PhotoFetch): Promise<PhotoSendResult> {
+async function send({ id, tenant_id, photo_path }: Product, change: UUID, rawFetch: PhotoFetch): Promise<PhotoSendResult> {
+  const photo = photo_path ?? null;
   const fetchFn = withRequestTimeout(rawFetch);
   const session = useTcheStore.getState().cloud;
   if (!session || session.tenant_id !== tenant_id) return failed('A loja não está conectada à nuvem.');
@@ -67,7 +68,7 @@ async function send({ id, tenant_id }: Product, photo: string | null, rawFetch: 
   if (path !== null && isLocalPhoto(photo)) {
     const file = await readPhoto(photo);
     // Sumiu porque a pessoa trocou de foto agora: não falta enviar nada desta.
-    if (!file) return find(id)?.photo_path === photo ? failed('A foto não está mais neste aparelho. Escolha de novo.') : DONE;
+    if (!file) return find(id)?.photo_pending?.id === change ? failed('A foto não está mais neste aparelho. Escolha de novo.') : DONE;
     await uploadPhoto(cfg, path, file, withRequestTimeout(rawFetch, UPLOAD_TIMEOUT_MS));
   }
   const result = await betweenRounds(async (): Promise<PhotoSendResult> => {
@@ -75,14 +76,15 @@ async function send({ id, tenant_id }: Product, photo: string | null, rawFetch: 
     const now = find(id);
     const cloud = useTcheStore.getState().cloud;
     if (!cloud || cloud.url !== session.url || cloud.tenant_id !== tenant_id) return failed('A loja saiu da nuvem durante o envio.');
-    if (!now?.photo_pending || (now.photo_path ?? null) !== photo) return DONE;
+    if (now?.photo_pending?.id !== change) return DONE;
     if (hasPhotoConflict(now)) return { status: 'conflict' };
-    let cloudPhoto = await swapCloudPhoto(cfg, id, now.photo_pending.base, path, fetchFn);
+    const swap = (seen: UUID | null) => swapCloudPhoto(cfg, id, seen, { photo_path: path, photo_version: change }, fetchFn);
+    let inCloud = await swap(now.photo_version ?? null);
     // Um envio anterior daqui tinha chegado, com a resposta perdida: a troca de agora vale por cima dele.
-    if (cloudPhoto !== undefined && cloudPhoto !== path && isOwnEarlierPhoto(now.photo_pending, cloudPhoto)) cloudPhoto = await swapCloudPhoto(cfg, id, cloudPhoto, path, fetchFn);
-    if (cloudPhoto === undefined) return failed('A nuvem ainda não tem este produto. Tente de novo em instantes.');
-    useTcheStore.getState().applyCloudPhoto(id, photo, cloudPhoto);
-    return cloudPhoto === path ? DONE : { status: 'conflict' };
+    if (inCloud && inCloud.photo_path !== path && isOwnEarlierPhoto(now.photo_pending, inCloud)) inCloud = await swap(inCloud.photo_version);
+    if (!inCloud) return failed('A nuvem ainda não tem este produto. Tente de novo em instantes.');
+    useTcheStore.getState().applyCloudPhoto(id, inCloud);
+    return inCloud.photo_path === path ? DONE : { status: 'conflict' };
   });
   if (result.status === 'done') void discardPhoto(photo);
   return result;

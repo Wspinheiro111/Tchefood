@@ -133,21 +133,37 @@ export interface Product {
    * (src/lib/productPhoto.ts). Sem foto, ou em dado gravado antes deste campo: a tela mostra o ícone da categoria.
    */
   photo_path?: string | null;
+  /**
+   * Versão da foto na nuvem que este aparelho viu por último: o id da troca (ou remoção) que a pôs lá, sempre novo. O
+   * caminho não basta para saber se a foto mudou: "sem foto" se repete. null = a nuvem nunca teve troca de foto.
+   */
+  photo_version?: UUID | null;
   /** Só do aparelho, nunca sobe: a foto foi trocada ou removida aqui e a nuvem ainda não confirmou. */
   photo_pending?: PhotoPending | null;
 }
 
-/** Troca de foto deste aparelho à espera da nuvem (src/lib/productPhotoSync.ts). */
+/** A foto que a nuvem tem num produto (null = sem foto) e a versão dela. */
+export interface CloudPhoto {
+  photo_path: string | null;
+  photo_version: UUID | null;
+}
+
+/**
+ * Troca de foto deste aparelho à espera da nuvem (src/lib/productPhotoSync.ts). Só vale por cima da versão que ele viu,
+ * que continua em Product.photo_version até a nuvem confirmar.
+ */
 export interface PhotoPending {
-  /** A foto que a nuvem tinha quando a pessoa trocou: a troca só vale por cima dela. */
+  /** Id desta troca: vira a versão da foto na nuvem. Repetir o envio usa o mesmo, e por isso ela é reconhecida lá. */
+  id: UUID;
+  /** A foto que a nuvem tinha quando a pessoa trocou (sem nuvem: voltar a ela encerra a pendência). */
   base: string | null;
   /**
-   * Trocas feitas aqui antes da de agora (null = remoção). Alguma pode ter chegado à nuvem sem a resposta voltar: se é
-   * ela que está lá, não foi outro aparelho, e a troca de agora vale por cima dela.
+   * Ids das trocas feitas aqui antes da de agora. Alguma pode ter chegado à nuvem sem a resposta voltar: se é ela que
+   * está lá, não foi outro aparelho, e a troca de agora vale por cima dela.
    */
-  mine?: Array<string | null>;
-  /** Conflito: outro aparelho mudou a foto depois. É a foto que a nuvem tem agora (null = removida). */
-  cloud?: string | null;
+  mine?: UUID[];
+  /** Conflito: outro aparelho mudou a foto depois. É a que a nuvem tem agora. */
+  cloud?: CloudPhoto;
 }
 
 export interface ModifierGroup {
