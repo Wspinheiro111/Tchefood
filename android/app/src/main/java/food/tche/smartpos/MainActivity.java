@@ -4,19 +4,37 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.webkit.JsPromptResult;
+import android.webkit.JsResult;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
 
+import androidx.annotation.RequiresApi;
 import androidx.webkit.WebViewAssetLoader;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Casca Android do Tchê Food: uma WebView com o sistema web e as pontes nativas.
@@ -32,16 +50,52 @@ import androidx.webkit.WebViewAssetLoader;
  */
 public class MainActivity extends Activity {
 
+    private static final String TAG = "TcheFood";
     private static final int REQUEST_BLUETOOTH = 41;
+    private static final int REQUEST_FILE = 42;
 
+    /** Pergunta à página se ela tratou o botão Voltar (src/lib/androidBack.ts). Página que não carregou responde não. */
+    private static final String BACK_SCRIPT =
+            "(function(){try{return window.tchefoodVoltar()===true}catch(e){return false}})()";
+    /** Tempo para o segundo toque em Voltar sair do app. */
+    private static final long EXIT_WINDOW_MS = 2_500;
+    /** Página que não responde ao Voltar nesse tempo está travada: o Voltar passa a valer para sair. */
+    private static final long BACK_ANSWER_MS = 3_000;
+    /** Queda da página: passando de 2 em 1 minuto, para de recarregar sozinho e mostra o botão. */
+    private static final int MAX_RENDER_CRASHES = 2;
+    private static final long RENDER_CRASH_WINDOW_MS = 60_000;
+
+    private AppOrigin origin;
+    /** Nula enquanto a página caiu e ainda não foi refeita. */
     private WebView webView;
+    private boolean started;
+    private boolean reloadOnStart;
+    private final List<Long> renderCrashes = new ArrayList<>();
+    private ValueCallback<Uri[]> fileCallback;
+    private long backAskedAt;
+    private long exitAskedAt;
 
-    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
+        origin = AppOrigin.fromBuildConfig();
+        showWebView();
+        requestBluetoothIfNeeded();
+
+        // Sem página no estado salvo (ela tinha caído), abre do começo.
+        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
+            webView.loadUrl(origin.startUrl);
+        }
+        // Só uma abertura nova pode trazer um retorno de pagamento. Com estado salvo a tela foi recriada e
+        // getIntent() é a intent antiga, já tratada: repeti-la daria o resultado de uma cobrança à seguinte.
+        if (savedInstanceState == null) NativeBridges.onNewIntent(getIntent());
+    }
+
+    /** Cria a WebView com as pontes e a coloca na tela, sem carregar nada. */
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    private void showWebView() {
         webView = new WebView(this);
         setContentView(webView);
 
@@ -54,7 +108,6 @@ public class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
 
-        final AppOrigin origin = AppOrigin.fromBuildConfig();
         final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
                 .addPathHandler("/", new WebAppPathHandler(getAssets()))
                 .build();
@@ -72,19 +125,162 @@ public class MainActivity extends Activity {
                 openOutside(url);
                 return true;
             }
+
+            @RequiresApi(Build.VERSION_CODES.O)
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                Log.e(TAG, "A página caiu (" + (detail.didCrash() ? "erro" : "falta de memória") + ")");
+                onPageGone(view);
+                return true; // sem isto o Android fecha o app inteiro
+            }
         });
+        webView.setWebChromeClient(new PageChromeClient());
 
         NativeBridges.install(this, webView);
-        requestBluetoothIfNeeded();
+    }
 
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState);
-        } else {
-            webView.loadUrl(origin.startUrl);
+    /** O processo da página morreu: esta WebView não serve mais, e o app continua vivo. */
+    private void onPageGone(WebView gone) {
+        boolean current = gone == webView;
+        if (current) {
+            webView = null;
+            backAskedAt = 0;
+            answerFileChooser(null);
         }
-        // Só uma abertura nova pode trazer um retorno de pagamento. Com estado salvo a tela foi recriada e
-        // getIntent() é a intent antiga, já tratada: repeti-la daria o resultado de uma cobrança à seguinte.
-        if (savedInstanceState == null) NativeBridges.onNewIntent(getIntent());
+        if (gone.getParent() instanceof ViewGroup) ((ViewGroup) gone.getParent()).removeView(gone);
+        gone.destroy();
+        if (!current || isFinishing()) return;
+
+        long now = SystemClock.elapsedRealtime();
+        renderCrashes.removeIf(at -> now - at > RENDER_CRASH_WINDOW_MS);
+        renderCrashes.add(now);
+        if (renderCrashes.size() > MAX_RENDER_CRASHES) {
+            showPageGone();
+        } else if (started) {
+            reloadPage();
+        } else {
+            // App em segundo plano (o Android derruba a página para liberar memória): refaz quando ele voltar.
+            reloadOnStart = true;
+        }
+    }
+
+    private void reloadPage() {
+        reloadOnStart = false;
+        showWebView();
+        webView.loadUrl(origin.startUrl);
+        // A página pode ter caído no meio de uma cobrança: o que o sistema já gravou volta, o que estava na mão não.
+        Toast.makeText(this, "O sistema reiniciou. Confira a última cobrança antes de cobrar de novo.", Toast.LENGTH_LONG).show();
+    }
+
+    /** Página caindo sem parar: recarregar sozinho viraria um laço. */
+    private void showPageGone() {
+        int pad = Math.round(24 * getResources().getDisplayMetrics().density);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(pad, pad, pad, pad);
+        TextView text = new TextView(this);
+        text.setGravity(Gravity.CENTER);
+        text.setTextSize(18);
+        text.setPadding(0, 0, 0, pad);
+        text.setText("O sistema fechou várias vezes seguidas neste aparelho.\n\nFeche os outros aplicativos e toque em Abrir de novo. Confira a última cobrança antes de cobrar de novo.");
+        Button again = new Button(this);
+        again.setText("Abrir de novo");
+        again.setOnClickListener(v -> {
+            renderCrashes.clear();
+            reloadPage();
+        });
+        box.addView(text);
+        box.addView(again);
+        setContentView(box);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        started = true;
+        if (reloadOnStart) reloadPage();
+    }
+
+    @Override
+    protected void onStop() {
+        started = false;
+        super.onStop();
+    }
+
+    /** O que a página pede ao navegador e a WebView sozinha não faz. */
+    private final class PageChromeClient extends WebChromeClient {
+
+        /** &lt;input type="file"&gt;: XML da nota de compra e modelos 3D do cardápio. */
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            answerFileChooser(null); // uma escolha anterior sem resposta travaria o campo na página
+            fileCallback = callback;
+            // Todo tipo de arquivo, e não o que a página filtra: o Android não reconhece ".xml" nem ".glb" como tipo e
+            // esconderia o arquivo certo. Quem confere o conteúdo é a página.
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+            try {
+                startActivityForResult(pick, REQUEST_FILE);
+            } catch (ActivityNotFoundException e) {
+                answerFileChooser(null);
+                Toast.makeText(MainActivity.this, "Este aparelho não tem aplicativo para escolher arquivos.", Toast.LENGTH_LONG).show();
+            }
+            return true;
+        }
+
+        // alert/confirm/prompt continuam sem abrir e valendo "cancelar", como sempre foi neste APK. Com um WebChromeClient
+        // o Android passaria a mostrá-los, e "confirm" protege ações que apagam dados do aparelho. Ligar só junto com a
+        // revisão dessas ações.
+        @Override
+        public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+            result.cancel();
+            return true;
+        }
+
+        @Override
+        public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+            result.cancel();
+            return true;
+        }
+
+        @Override
+        public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
+            result.cancel();
+            return true;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode != REQUEST_FILE) {
+            super.onActivityResult(requestCode, resultCode, data);
+            return;
+        }
+        answerFileChooser(resultCode == RESULT_OK ? pickedFiles(data) : null);
+    }
+
+    /** Responde à página (nulo = cancelou). Sem resposta, o campo de arquivo não abre mais. */
+    private void answerFileChooser(Uri[] files) {
+        ValueCallback<Uri[]> callback = fileCallback;
+        fileCallback = null;
+        if (callback != null) callback.onReceiveValue(files);
+    }
+
+    /** Só content://: um file:// devolvido por outro app poderia apontar para os arquivos internos do Tchê Food. */
+    private static Uri[] pickedFiles(Intent data) {
+        if (data == null) return null;
+        List<Uri> files = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) files.add(clip.getItemAt(i).getUri());
+        } else {
+            files.add(data.getData());
+        }
+        files.removeIf(uri -> uri == null || !"content".equals(uri.getScheme()));
+        return files.isEmpty() ? null : files.toArray(new Uri[0]);
     }
 
     @Override
@@ -112,16 +308,47 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        webView.saveState(outState);
+        if (webView != null) webView.saveState(outState);
     }
 
+    /**
+     * Voltar: primeiro a página (fecha a janela aberta ou volta uma tela). Na tela inicial, o segundo toque manda o app
+     * para segundo plano, sem fechá-lo: fechar perderia o login e o que está em andamento.
+     */
     @Override
     public void onBackPressed() {
-        if (webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
+        final WebView asked = webView;
+        long now = SystemClock.elapsedRealtime();
+        if (asked == null) {
+            leaveOnSecondPress(now);
+            return;
         }
+        if (backAskedAt != 0) {
+            // A página ainda não respondeu ao toque anterior: toques repetidos não se acumulam.
+            if (now - backAskedAt >= BACK_ANSWER_MS) leaveOnSecondPress(now);
+            return;
+        }
+        backAskedAt = now;
+        asked.evaluateJavascript(BACK_SCRIPT, handled -> {
+            if (asked != webView) return;
+            backAskedAt = 0;
+            if ("true".equals(handled)) return;
+            if (asked.canGoBack()) {
+                asked.goBack();
+            } else {
+                leaveOnSecondPress(SystemClock.elapsedRealtime());
+            }
+        });
+    }
+
+    private void leaveOnSecondPress(long now) {
+        if (exitAskedAt != 0 && now - exitAskedAt <= EXIT_WINDOW_MS) {
+            exitAskedAt = 0;
+            moveTaskToBack(true);
+            return;
+        }
+        exitAskedAt = now;
+        Toast.makeText(this, "Toque em Voltar de novo para sair", Toast.LENGTH_SHORT).show();
     }
 
     @Override

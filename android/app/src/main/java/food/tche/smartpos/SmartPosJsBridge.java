@@ -3,6 +3,7 @@ package food.tche.smartpos;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothSocket;
+import android.os.Build;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
 
@@ -78,7 +79,8 @@ public class SmartPosJsBridge {
         try {
             BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
             if (adapter == null || !adapter.isEnabled()) throw new IllegalStateException("Bluetooth desligado");
-            adapter.cancelDiscovery();
+            // Android 12+: cancelDiscovery() exige BLUETOOTH_SCAN, que o app não pede porque nunca procura aparelhos.
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) adapter.cancelDiscovery();
             BluetoothDevice device = adapter.getRemoteDevice(macAddress);
             socket = device.createRfcommSocketToServiceRecord(SPP_UUID);
             socket.connect();
@@ -87,6 +89,8 @@ public class SmartPosJsBridge {
             out.flush();
             Thread.sleep(300); // dá tempo do buffer da impressora esvaziar antes de fechar
             return ok();
+        } catch (SecurityException e) {
+            return error(new IllegalStateException("Sem permissão de Bluetooth. Libere \"Dispositivos por perto\" para o Tchê Food nas configurações do Android", e));
         } catch (Exception e) {
             return error(e);
         } finally {

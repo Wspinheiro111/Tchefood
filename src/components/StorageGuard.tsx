@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { useAndroidBack } from '../lib/androidBack';
 import { getStorageStatus, onWriterAvailable, subscribeStorageStatus } from '../lib/idbStorage';
 
 export const STORAGE_READONLY_MESSAGE =
@@ -43,6 +44,8 @@ export function StorageGuard() {
     window.addEventListener('pageshow', onShow);
     return () => window.removeEventListener('pageshow', onShow);
   }, []);
+  // Nada atrás desta tela pode reagir ao Voltar do Android: ele só sai do app.
+  useAndroidBack(status !== 'ok', () => false);
   if (status === 'ok') return null;
   // Fora do #root: o root fica inerte e o diálogo precisa continuar clicável e acessível (Codex, rodada 29 do PR #54).
   return createPortal(

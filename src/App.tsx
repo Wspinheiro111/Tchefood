@@ -3,6 +3,7 @@ import { BarChart3, Beer, Bike, ChefHat, CloudOff, HelpCircle, LayoutGrid, LogOu
 import { BrandLogo, BrandMark } from './components/Brand';
 import { awaitPersisted, selectCurrentUser, useTcheStore } from './store/useTcheStore';
 import { useOnline } from './lib/useOnline';
+import { useAndroidBack } from './lib/androidBack';
 import { OfflineCloudBanner } from './components/OfflineCloudBanner';
 import { recoverStoneUnresolved, useTerminalBus } from './lib/payments/drivers';
 import { STONE_RETURN_NOT_COVERED, syncStoneCentral } from './lib/payments/stoneCentral';
@@ -149,6 +150,20 @@ function AppBody() {
     if (user?.role === 'KITCHEN') setView({ name: 'kds' });
     else if (user) setView({ name: 'map' });
   }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Voltar do Android (APK): fecha a ajuda ou volta uma tela. Na tela inicial de quem entrou e no login, quem decide é o
+  // app Android (dois toques saem). Janelas, telas de cobrança e totem respondem antes, cada um no seu componente.
+  useAndroidBack(true, () => {
+    if (helpOpen) {
+      setHelpOpen(false);
+      return true;
+    }
+    if (!hydrated || !user) return false;
+    const home: View = user.role === 'KITCHEN' ? { name: 'kds' } : { name: 'map' };
+    if (view.name === home.name) return false;
+    setView(home);
+    return true;
+  }, true);
 
   if (!hydrated) {
     return (

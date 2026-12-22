@@ -18,7 +18,7 @@ import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
 import { ConfirmReviewedChargeSheet } from '../components/ConfirmReviewedChargeSheet';
 import { ReviewCapture } from '../components/ReviewCapture';
 import { CashbackCapture } from '../components/CashbackPanel';
-import { Badge, Btn, toast } from '../components/ui';
+import { Badge, Btn, toast, useCheckoutBack } from '../components/ui';
 import { CategoryIcon } from './OrderScreen';
 import { declineMessage } from '../lib/payments/pointTexts';
 
@@ -203,6 +203,7 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
   const [voidOpen, setVoidOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const printed = useRef(false);
+  useCheckoutBack(busy, onDone);
   const { claims, refresh: refreshClaims } = useOrderClaims(orderId);
   // Trava criada fora da tela (reserva liberada antes do pagamento chegar ao servidor): aparece na hora.
   useEffect(() => subscribeReviewHolds((id) => {

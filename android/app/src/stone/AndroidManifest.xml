@@ -1,17 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Android 11+: sem isto o app não enxerga quem trata payment-app:// (queryIntentActivities voltaria vazio). -->
+    <!-- Android 11+: sem isto o app não enxerga quem trata payment-app:// (queryIntentActivities voltaria vazio).
+         O host é obrigatório: o app da Stone declara payment-app://pay, e sem o host o Android não casa os dois. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="payment-app" />
+            <data android:scheme="payment-app" android:host="pay" />
         </intent>
     </queries>
     <application>
-        <!-- singleTop: o retorno do app de pagamento da Stone chega em onNewIntent, sem abrir outra tela. -->
+        <!-- singleTask: o app de pagamento da Stone abre em outra tarefa; com singleTop o retorno criava uma segunda
+             tela do Tchê Food na tarefa dele. Assim o retorno chega em onNewIntent da tela que fez a cobrança. -->
         <activity
             android:name=".MainActivity"
-            android:launchMode="singleTop">
+            android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
