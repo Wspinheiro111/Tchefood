@@ -14,6 +14,7 @@ import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
 import { ConfirmReviewedChargeSheet } from '../components/ConfirmReviewedChargeSheet';
 import { usePickupCart, usePickupMenu } from '../components/pickup/usePickupCart';
 import { Badge, Btn, toast, useCheckoutBack } from '../components/ui';
+import { ProductPhoto } from '../components/ProductPhoto';
 import { CategoryIcon } from './OrderScreen';
 import { useSalePrice } from '../lib/useSalePrice';
 import { parsePdvQuery, PDV_SHORTCUTS, searchProducts } from '../lib/pdvSearch';
@@ -93,6 +94,18 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
     setAddr((a) => ({ ...a, phone, ...(last ? { address: last.address, reference: last.reference ?? '', zoneId: zones.some((z) => z.id === last.zone_id && z.active) ? last.zone_id : a.zoneId } : {}) }));
     if (last && !name) setName(last.customer_name.slice(0, 20));
   };
+  /** Foto do produto; sem foto, o ícone na cor da categoria. */
+  const thumb = (p: Product | undefined, box: string, icon: string) => (
+    <ProductPhoto
+      photo={p?.photo_path}
+      className={`shrink-0 ${box}`}
+      fallback={
+        <span className={`grid shrink-0 place-items-center text-white/90 ${box} ${tileColor(cats.findIndex((c) => c.id === p?.category_id))}`}>
+          <CategoryIcon name={cats.find((c) => c.id === p?.category_id)?.icon_name ?? null} className={icon} />
+        </span>
+      }
+    />
+  );
   const activeCat = catId || cats[0]?.id || '';
   const list = sellable.filter((p) => p.category_id === activeCat);
   const [query, setQuery] = useState('');
@@ -258,6 +271,7 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
                     onClick={() => { tap(p, parsed.qty); setQuery(''); setHit(0); searchRef.current?.focus(); }}
                     className={`flex min-h-touch w-full items-center gap-3 px-3 text-left text-sm ${i === hit ? 'bg-ouro/25' : ''} ${p.available ? '' : 'opacity-50'}`}
                   >
+                    {thumb(p, 'h-9 w-9', 'h-4 w-4')}
                     <span className="w-12 font-mono text-xs text-slate-500">{p.code}</span>
                     <span className="flex-1 font-semibold">{p.name}{!p.available && ' · em falta'}</span>
                     {cart.needsOptions(p) && <Badge className="bg-slate-200">opções</Badge>}
@@ -278,9 +292,7 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
               {favorites.map((p, i) => (
                 <button key={p.id} onClick={() => tap(p)} className="flex min-h-touch flex-col justify-center gap-1 border border-slate-300 bg-base p-2 text-left active:bg-slate-200">
                   <span className="flex items-center gap-2">
-                    <span className={`grid h-8 w-8 shrink-0 place-items-center text-white ${tileColor(cats.findIndex((c) => c.id === p.category_id))}`}>
-                      <CategoryIcon name={cats.find((c) => c.id === p.category_id)?.icon_name ?? null} className="h-4 w-4" />
-                    </span>
+                    {thumb(p, 'h-10 w-10', 'h-4 w-4')}
                     <span className="line-clamp-2 min-w-0 flex-1 text-sm font-bold leading-tight">{p.name}</span>
                   </span>
                   <span className={`items-center justify-between gap-1 ${cart.needsOptions(p) ? 'flex' : 'hidden lg:flex'}`}>
@@ -308,9 +320,7 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
           <div className="grid min-w-0 flex-1 grid-cols-2 content-start gap-2 p-2 sm:grid-cols-3">
             {list.map((p) => (
               <button key={p.id} onClick={() => tap(p)} disabled={!p.available} className="relative flex flex-col overflow-hidden border border-slate-300 bg-base text-left active:bg-slate-200 disabled:opacity-40">
-                <span className={`grid aspect-[16/10] w-full place-items-center text-white/90 ${tileColor(cats.findIndex((c) => c.id === p.category_id))}`}>
-                  <CategoryIcon name={cats.find((c) => c.id === p.category_id)?.icon_name ?? null} className="h-8 w-8" />
-                </span>
+                {thumb(p, 'aspect-[16/10] w-full', 'h-8 w-8')}
                 <span className="absolute left-0 top-0 bg-slate-900/85 px-1.5 text-[11px] font-bold text-white">{p.code}</span>
                 {!p.available ? <span className="absolute right-0 top-0 bg-brasa px-1.5 text-[10px] font-bold uppercase text-white">Em falta</span>
                   : cart.needsOptions(p) && <span className="absolute right-0 top-0 bg-ouro px-1.5 text-[10px] font-bold uppercase text-slate-950">Opções</span>}
@@ -386,6 +396,7 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
           <ul className="mb-3 divide-y divide-slate-300 border border-slate-300">
             {cart.lines.map((l) => (
               <li key={l.key} className="flex items-center gap-2 bg-base p-2">
+                {thumb(sellable.find((p) => p.id === l.product_id), 'h-10 w-10', 'h-4 w-4')}
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-bold">{l.label}</div>
                   {l.details.length > 0 && <div className="truncate text-xs text-slate-500">{l.details.join(' · ')}</div>}

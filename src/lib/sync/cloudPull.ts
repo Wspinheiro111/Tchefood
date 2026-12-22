@@ -38,6 +38,7 @@ import type {
   SyncEvent,
   Tenant,
 } from '../../types';
+import { isCloudPhotoPath, reconcilePhoto } from '../productPhoto';
 import type { FetchLike, SyncConfig } from './supabaseSync';
 
 /** Loja sem os segredos (o servidor é a fonte do token Focus e do CSC). */
@@ -81,7 +82,7 @@ const TABLES = {
     order: 'id',
     columns: [
       'id', 'tenant_id', 'category_id', 'code', 'name', 'description', 'price', 'sector', 'available', 'requires_meat_doneness', 'allows_half_and_half',
-      'ncm', 'cfop', 'csosn_cst', 'unit', 'cost_price', 'stock_quantity', 'barcode', 'active', 'created_at', 'sold_by_weight', 'tare_weight_grams', 'is_combo',
+      'ncm', 'cfop', 'csosn_cst', 'unit', 'cost_price', 'stock_quantity', 'barcode', 'active', 'created_at', 'sold_by_weight', 'tare_weight_grams', 'is_combo', 'photo_path', 'photo_revision', 'photo_change',
     ],
   },
   modifierGroups: { table: 'modifier_groups', order: 'id', columns: ['id', 'tenant_id', 'name', 'min_selection', 'max_selection', 'required'] },
@@ -372,10 +373,16 @@ export function adaptTable(cloud: DiningTable, local: DiningTable | undefined): 
     : { ...cloud, status: 'FREE', current_order_id: null };
 }
 
+/** Troca de foto daqui que a nuvem ainda não confirmou continua, e vira conflito se outro aparelho mexeu na foto. */
+export function adaptProduct(cloud: Product, local: Product | undefined): Product {
+  const path = isCloudPhotoPath(cloud.photo_path, cloud) ? cloud.photo_path : null;
+  return { ...cloud, ...reconcilePhoto(local, { photo_path: path, photo_revision: cloud.photo_revision ?? 0, photo_change: cloud.photo_change ?? null }) };
+}
+
 export const MERGE = {
   terminals: { table: 'pos_terminals', key: (r: PosTerminal) => r.id, dropMissing: false },
   categories: { table: 'categories', key: (r: Category) => r.id, dropMissing: false },
-  products: { table: 'products', key: (r: Product) => r.id, dropMissing: false },
+  products: { table: 'products', key: (r: Product) => r.id, dropMissing: false, adapt: adaptProduct },
   modifierGroups: { table: 'modifier_groups', key: (r: ModifierGroup) => r.id, dropMissing: false },
   modifierOptions: { table: 'modifier_options', key: (r: ModifierOption) => r.id, dropMissing: true },
   productModifierGroups: { table: 'product_modifier_groups', key: (r: ProductModifierGroup) => `${r.product_id}:${r.group_id}`, dropMissing: true },
