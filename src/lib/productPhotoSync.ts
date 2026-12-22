@@ -78,12 +78,17 @@ async function send({ id, tenant_id, photo_path }: Product, change: UUID, rawFet
     if (!cloud || cloud.url !== session.url || cloud.tenant_id !== tenant_id) return failed('A loja saiu da nuvem durante o envio.');
     if (now?.photo_pending?.id !== change) return DONE;
     if (hasPhotoConflict(now)) return { status: 'conflict' };
-    const swap = (seen: UUID | null) => swapCloudPhoto(cfg, id, seen, { photo_path: path, photo_version: change }, fetchFn);
-    let inCloud = await swap(now.photo_version ?? null);
-    // Um envio anterior daqui tinha chegado, com a resposta perdida: a troca de agora vale por cima dele.
-    if (inCloud && inCloud.photo_path !== path && isOwnEarlierPhoto(now.photo_pending, inCloud)) inCloud = await swap(inCloud.photo_version);
+    const { applyCloudPhoto } = useTcheStore.getState();
+    const swap = (seen: number) => swapCloudPhoto(cfg, id, seen, { photo_path: path, photo_change: change }, fetchFn);
+    let inCloud = await swap(now.photo_revision ?? 0);
+    // Um envio anterior daqui tinha chegado, com a resposta perdida: a troca de agora vale por cima dele. A revisão dele
+    // fica guardada antes: se a resposta desta também se perder, é dela que o próximo envio parte.
+    if (inCloud && inCloud.photo_path !== path && isOwnEarlierPhoto(now, inCloud)) {
+      applyCloudPhoto(id, inCloud);
+      inCloud = await swap(inCloud.photo_revision);
+    }
     if (!inCloud) return failed('A nuvem ainda não tem este produto. Tente de novo em instantes.');
-    useTcheStore.getState().applyCloudPhoto(id, inCloud);
+    applyCloudPhoto(id, inCloud);
     return inCloud.photo_path === path ? DONE : { status: 'conflict' };
   });
   if (result.status === 'done') void discardPhoto(photo);

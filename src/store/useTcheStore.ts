@@ -84,7 +84,7 @@ import {
   type StaffDraft,
   type TableDraft,
 } from '../lib/catalog';
-import { hasPhotoConflict, isNewPhotoRef, photoVersionOf, reconcilePhoto } from '../lib/productPhoto';
+import { hasPhotoConflict, isNewPhotoRef, photoSeenOf, reconcilePhoto } from '../lib/productPhoto';
 import { can, PERMISSION_LABEL } from '../lib/permissions';
 import { nowISO, stableUuid, uuid } from '../lib/ids';
 import { MAX_REVIEW_COMMENT } from '../lib/reviews';
@@ -722,10 +722,10 @@ interface Actions {
   // Etapa 0 — cadastros
   saveCategory: (draft: CategoryDraft) => ActionResult<Category>;
   /**
-   * `photo_seen`: a versão da foto que a pessoa viu quando decidiu trocar (photoVersionOf). Trocar ou remover a foto de
+   * `photo_seen`: a foto que a pessoa viu quando decidiu trocar (photoSeenOf). Trocar ou remover a foto de
    * um produto que já existe só vale por cima dela: se mudou nesse meio-tempo, nada é salvo.
    */
-  saveProduct: (draft: Omit<ProductDraft, 'id'> & { id?: UUID; photo_seen?: UUID | null }) => ActionResult<Product>;
+  saveProduct: (draft: Omit<ProductDraft, 'id'> & { id?: UUID; photo_seen?: string }) => ActionResult<Product>;
   setProductAvailable: (productId: UUID, available: boolean) => ActionResult<Product>;
   /** A nuvem respondeu ao envio de uma foto: `cloud` é a que ela tem agora. Uma troca feita aqui no meio do envio continua. */
   applyCloudPhoto: (productId: UUID, cloud: CloudPhoto) => void;
@@ -4534,7 +4534,8 @@ export const useTcheStore = create<TcheState>()(
             unit: draft.unit.trim().toUpperCase(),
             created_at: existing?.created_at ?? nowISO(),
             photo_path: draft.photo_path !== undefined ? draft.photo_path : existing?.photo_path ?? null,
-            photo_version: existing?.photo_version ?? null,
+            photo_revision: existing?.photo_revision ?? 0,
+            photo_change: existing?.photo_change ?? null,
             photo_pending: existing?.photo_pending ?? null,
           };
           const check = validateProduct(row, state.products, state.categories);
@@ -4546,7 +4547,7 @@ export const useTcheStore = create<TcheState>()(
             if (existing && hasPhotoConflict(existing)) return fail('Outro aparelho também mudou a foto deste produto. Escolha qual fica, na lista de produtos, antes de trocar de novo.');
             // Conferida aqui, no mesmo passo que grava: entre a pessoa ver a foto e o cadastro sair, a leitura da nuvem pode
             // ter trazido a de outro aparelho, e a troca daqui viraria "por cima dela" sem ninguém ter visto.
-            if (existing && draft.photo_seen !== photoVersionOf(existing)) return fail('A foto deste produto mudou antes de salvar. Confira a foto de agora e salve de novo.');
+            if (existing && draft.photo_seen !== photoSeenOf(existing)) return fail('A foto deste produto mudou antes de salvar. Confira a foto de agora e salve de novo.');
             // A foto não vai na fila com o cadastro: fica pendente sobre a que a nuvem tinha, até sendProductPhoto.
             const base = existing?.photo_pending ? existing.photo_pending.base : photoBefore;
             // A que sai daqui pode já ter chegado à nuvem com a resposta perdida: sem guardar isso, remover a foto
@@ -4605,7 +4606,7 @@ export const useTcheStore = create<TcheState>()(
           if (!product || !cloud) return fail('A escolha da foto deste produto já foi feita.');
           const row: Product = keep === 'cloud'
             ? { ...product, ...cloud, photo_pending: null }
-            : { ...product, photo_version: cloud.photo_version, photo_pending: { id: uuid(), base: cloud.photo_path } };
+            : { ...product, ...cloud, photo_path: product.photo_path, photo_pending: { id: uuid(), base: cloud.photo_path } };
           set((s) => ({ products: s.products.map((p) => (p.id === productId ? row : p)) }));
           return { ok: true, data: row };
         },

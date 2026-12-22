@@ -134,26 +134,29 @@ export interface Product {
    */
   photo_path?: string | null;
   /**
-   * Versão da foto na nuvem que este aparelho viu por último: o id da troca (ou remoção) que a pôs lá, sempre novo. O
-   * caminho não basta para saber se a foto mudou: "sem foto" se repete. null = a nuvem nunca teve troca de foto.
+   * Revisão da foto na nuvem que este aparelho viu por último: quantas vezes ela mudou lá (sem valor ou 0 = nunca). Quem
+   * conta é só o banco. O caminho não basta para saber se a foto mudou: "sem foto" se repete.
    */
-  photo_version?: UUID | null;
+  photo_revision?: number;
+  /** Id da troca (ou remoção) que levou a essa revisão. null = a nuvem nunca teve troca de foto. */
+  photo_change?: UUID | null;
   /** Só do aparelho, nunca sobe: a foto foi trocada ou removida aqui e a nuvem ainda não confirmou. */
   photo_pending?: PhotoPending | null;
 }
 
-/** A foto que a nuvem tem num produto (null = sem foto) e a versão dela. */
+/** A foto que a nuvem tem num produto (null = sem foto), a revisão dela e a troca que a pôs lá. */
 export interface CloudPhoto {
   photo_path: string | null;
-  photo_version: UUID | null;
+  photo_revision: number;
+  photo_change: UUID | null;
 }
 
 /**
- * Troca de foto deste aparelho à espera da nuvem (src/lib/productPhotoSync.ts). Só vale por cima da versão que ele viu,
- * que continua em Product.photo_version até a nuvem confirmar.
+ * Troca de foto deste aparelho à espera da nuvem (src/lib/productPhotoSync.ts). Só vale por cima da revisão que ele viu,
+ * que continua em Product.photo_revision até a nuvem confirmar.
  */
 export interface PhotoPending {
-  /** Id desta troca: vira a versão da foto na nuvem. Repetir o envio usa o mesmo, e por isso ela é reconhecida lá. */
+  /** Id desta troca, gravado com a foto na nuvem. Repetir o envio usa o mesmo, e por isso ela é reconhecida lá. */
   id: UUID;
   /** A foto que a nuvem tinha quando a pessoa trocou (sem nuvem: voltar a ela encerra a pendência). */
   base: string | null;

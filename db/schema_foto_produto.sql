@@ -1,23 +1,26 @@
 -- =============================================================================
 -- Tchê Food — foto do produto (cadastro, PDV e telas do cliente)
 -- Aplicar depois de db/schema_financeiro.sql. Idempotente: pode rodar de novo.
--- Aplicar ANTES de publicar o app que usa a coluna: o aparelho lê e grava products.photo_path e photo_version.
+-- Aplicar ANTES de publicar o app que usa a coluna: o aparelho lê products.photo_path, photo_revision e photo_change.
 --
 --  * products.photo_path: caminho do arquivo no bucket product-photos, ou NULL (as telas mostram o ícone da
 --    categoria). Só aceita <loja>/<produto>/<foto>.jpg da própria linha: nem link, nem foto de outra loja ou de
 --    outro produto. O endereço quem monta é o app, com a nuvem em que a loja entrou: não há como gravar aqui um
 --    site de fora para a tela abrir. A foto que ainda não subiu fica só no aparelho (idb:…) e nunca chega aqui.
---  * products.photo_version: id da troca que pôs a foto de agora (NULL = nunca houve troca). O aparelho cria o id e o
---    repete se precisar reenviar, então reconhece a própria troca quando a resposta se perde. O gatilho garante que
---    toda mudança de photo_path muda a versão, mesmo gravada por outro caminho, e que ela nunca volta a NULL. O
---    caminho não serve de versão porque "sem foto" se repete: foto posta e removida voltaria a parecer intocada.
---  * Quem grava é só src/lib/productPhotoSync.ts, com PATCH ?id=eq.<produto>&photo_version=eq.<versão que ele viu>: a
+--  * products.photo_revision: quantas vezes a foto deste produto mudou (0 = nunca). Só o gatilho escreve: soma 1 a cada
+--    troca ou remoção e ignora o que vier no UPDATE ou no INSERT, então nenhuma gravação direta, nem pelo papel
+--    authenticated, traz de volta um número que já passou. O caminho não serve de versão porque "sem foto" se repete:
+--    foto posta e removida voltaria a parecer intocada.
+--  * products.photo_change: id da troca que levou à revisão de agora (NULL = nunca houve). O aparelho cria o id e o
+--    repete se precisar reenviar: com a resposta perdida, revisão vista + 1 com o id dele é a própria troca. Serve só
+--    para isso; repetir um id antigo não abre caminho para envio nenhum, porque a revisão já é outra.
+--  * Quem grava é só src/lib/productPhotoSync.ts, com PATCH ?id=eq.<produto>&photo_revision=eq.<revisão que ele viu>: a
 --    troca feita antes por outro aparelho não casa com o filtro e fica. O cadastro (preço, esgotado) nunca leva as
---    duas colunas.
+--    três colunas.
 --  * Bucket público product-photos no Supabase Storage: qualquer tela abre por link; o aparelho
 --    só cria arquivo novo na pasta <tenant_id>/. Não troca nem apaga: a foto nova tem outro
 --    nome, então o link pode ficar guardado no cache do navegador sem mostrar foto velha.
--- Espelhado em src/types.ts (Product.photo_path e photo_version) e src/lib/productPhoto.ts (as mesmas regras).
+-- Espelhado em src/types.ts (Product.photo_path, photo_revision e photo_change) e src/lib/productPhoto.ts (as mesmas regras).
 -- =============================================================================
 
 ALTER TABLE products ADD COLUMN IF NOT EXISTS photo_path TEXT;
@@ -29,23 +32,35 @@ ALTER TABLE products ADD CONSTRAINT products_photo_path_check CHECK (
                      || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jpg$')
 );
 
-ALTER TABLE products ADD COLUMN IF NOT EXISTS photo_version UUID;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS photo_revision BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE products ADD COLUMN IF NOT EXISTS photo_change UUID;
 
-CREATE OR REPLACE FUNCTION tchefood_product_photo_version()
+CREATE OR REPLACE FUNCTION tchefood_product_photo_revision()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
-    IF NEW.photo_path IS NOT DISTINCT FROM OLD.photo_path THEN
-        NEW.photo_version := COALESCE(NEW.photo_version, OLD.photo_version);
-    ELSIF NEW.photo_version IS NULL OR NEW.photo_version = OLD.photo_version THEN
-        NEW.photo_version := gen_random_uuid();
+    IF TG_OP = 'INSERT' THEN
+        NEW.photo_revision := CASE WHEN NEW.photo_path IS NULL THEN 0 ELSE 1 END;
+        NEW.photo_change := CASE WHEN NEW.photo_path IS NULL THEN NULL ELSE COALESCE(NEW.photo_change, gen_random_uuid()) END;
+        RETURN NEW;
     END IF;
+    -- Com outro id, daria para criar um produto novo com o id antigo e a contagem recomeçaria (apagar já é proibido).
+    IF NEW.id <> OLD.id THEN
+        RAISE EXCEPTION 'O id do produto não muda.';
+    END IF;
+    NEW.photo_change := COALESCE(NEW.photo_change, OLD.photo_change);
+    -- Mudou a foto sem dizer o id da troca (ou repetindo o de agora): o banco põe um novo.
+    IF NEW.photo_path IS DISTINCT FROM OLD.photo_path AND NEW.photo_change IS NOT DISTINCT FROM OLD.photo_change THEN
+        NEW.photo_change := gen_random_uuid();
+    END IF;
+    -- Remover o que já estava sem foto também é uma troca: é ela que barra um envio antigo que chegue atrasado.
+    NEW.photo_revision := OLD.photo_revision + CASE WHEN NEW.photo_change IS DISTINCT FROM OLD.photo_change THEN 1 ELSE 0 END;
     RETURN NEW;
 END;
 $$;
 
-DROP TRIGGER IF EXISTS trg_products_photo_version ON products;
-CREATE TRIGGER trg_products_photo_version BEFORE UPDATE OF photo_path, photo_version ON products
-    FOR EACH ROW EXECUTE FUNCTION tchefood_product_photo_version();
+DROP TRIGGER IF EXISTS trg_products_photo_revision ON products;
+CREATE TRIGGER trg_products_photo_revision BEFORE INSERT OR UPDATE OF id, photo_path, photo_revision, photo_change ON products
+    FOR EACH ROW EXECUTE FUNCTION tchefood_product_photo_revision();
 
 -- Supabase Storage: leitura pública por link; o aparelho só inclui na pasta da própria loja.
 -- (Em Postgres sem o Supabase, como nos testes, o schema storage não existe e isto é pulado.)
