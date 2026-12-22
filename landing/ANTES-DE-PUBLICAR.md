@@ -5,17 +5,22 @@ com tudo pronto. Esta é a lista do que a página já anuncia e que ainda **não
 
 **Enquanto houver um item em "Falta", a publicação é recusada**: o build para com erro na Netlify, na Vercel e no
 Cloudflare, e `npm run publicar` faz o mesmo no computador. O build de teste (`npm run build` no computador) e as prévias
-de PR da Netlify e da Vercel continuam funcionando.
+de PR da Netlify e da Vercel continuam funcionando, com aviso.
+
+A publicação também é recusada quando a lista não bate com a página: um item "fora" que a página ainda anuncia em algum
+lugar (topo, comparativo, planos, dúvidas, rodapé ou textos do Google), ou um nome da lista que sumiu da página. E uma
+lista com erro, ou com item apagado, para qualquer build, até no computador.
 
 ## Como tirar um item da lista
 
 Edite `pendencias-lancamento.json` e rode `npm run lista` para atualizar as tabelas abaixo. Nenhum item é apagado:
 
 - **Ficou pronto:** `"estado": "pronto"`, com `"em"` (a data) e `"prova"` (o PR ou o teste feito numa loja de verdade).
-- **Não vai ficar pronto a tempo:** tire a função da página (`src/lib/funcionalidades.ts`, `src/lib/config.ts`,
-  `src/lib/pagamentos.ts` e `src/lib/faq.ts`) e use `"estado": "fora"`, também com `"em"` e `"prova"`.
-
-Os testes conferem que nenhum item sumiu da lista e que ela bate com a página.
+- **Não vai ficar pronto a tempo:** tire a função da página inteira (`src/lib/funcionalidades.ts`, `src/lib/config.ts`,
+  `src/lib/pagamentos.ts`, `src/lib/faq.ts`, `src/lib/seo.ts` e os textos em `src/components/`) e use `"estado": "fora"`,
+  também com `"em"` e `"prova"`. Se sobrar alguma menção, a recusa mostra a palavra e o trecho.
+- **Função nova que ainda falta:** entra na lista e em `ANUNCIOS` (`scripts/conferirLancamento.mjs`), com as palavras que
+  a anunciam na página.
 
 <!-- lista:inicio (gerada por `npm run lista`; edite pendencias-lancamento.json) -->
 

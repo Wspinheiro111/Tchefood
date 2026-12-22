@@ -23,7 +23,7 @@ npm run publicar # o mesmo build, recusado enquanto a lista de lançamento tiver
   `implantacao` depende de credencial, contrato ou instalação na loja; o resto é `pronto`. A página descreve o produto do
   lançamento e não usa "Em breve".
 - `pendencias-lancamento.json`: o que a página anuncia e ainda não funciona numa loja de verdade. **Enquanto houver item
-  em falta, a publicação é recusada**: veja [ANTES-DE-PUBLICAR.md](ANTES-DE-PUBLICAR.md).
+  em falta, apagado, ou "fora" mas ainda anunciado, a publicação é recusada**: veja [ANTES-DE-PUBLICAR.md](ANTES-DE-PUBLICAR.md).
 - `src/lib/faq.ts`: perguntas frequentes (viram a seção Dúvidas e o FAQPage do Google ao mesmo tempo).
 - `src/lib/seo.ts`: título, descrição, palavras-chave, JSON-LD, sitemap e robots.
 
