@@ -46,8 +46,8 @@ export const cloudPathOf = (product: { id: UUID; tenant_id: UUID }, ref: string 
 /** Outro aparelho mudou a foto depois que esta foi escolhida: a pessoa decide qual fica. */
 export const hasPhotoConflict = (p: Product): boolean => p.photo_pending?.cloud !== undefined;
 
-/** A foto que está na nuvem é uma que este mesmo aparelho escolheu antes e mandou sem receber a resposta. */
-export const isOwnEarlierPhoto = (pending: PhotoPending, cloudPath: string | null): boolean => cloudPath !== null && !!pending.mine?.includes(cloudPath);
+/** O que está na nuvem é uma troca (ou remoção) que este mesmo aparelho fez antes e mandou sem receber a resposta. */
+export const isOwnEarlierPhoto = (pending: PhotoPending, cloudPath: string | null): boolean => !!pending.mine?.includes(cloudPath);
 
 /** A foto do cadastro deste aparelho diante da que a nuvem tem agora (leitura dos cadastros ou resposta do envio). */
 export function reconcilePhoto(local: Product | undefined, cloudPath: string | null): { photo_path: string | null; photo_pending: Product['photo_pending'] } {

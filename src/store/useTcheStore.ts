@@ -4542,9 +4542,9 @@ export const useTcheStore = create<TcheState>()(
             const base = existing?.photo_pending ? existing.photo_pending.base : photoBefore;
             // A que sai daqui pode já ter chegado à nuvem com a resposta perdida: sem guardar isso, remover a foto
             // pareceria "voltar ao que era", nada subiria e a leitura da nuvem traria a foto de volta.
-            const mine = existing && isLocalPhoto(photoBefore) && cloudLinkedStore(state)
-              ? [...(existing.photo_pending?.mine ?? []), cloudPathOf(existing, photoBefore)!]
-              : existing?.photo_pending?.mine;
+            const mine = existing?.photo_pending && cloudLinkedStore(state)
+              ? [...(existing.photo_pending.mine ?? []), cloudPathOf(existing, photoBefore)]
+              : undefined;
             row.photo_pending = mine ? { base, mine } : photo === base ? null : { base };
           }
           // Mudança de preço não mexe em item já lançado (OrderItem guarda unit_price) e fica auditada.

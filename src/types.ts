@@ -142,10 +142,10 @@ export interface PhotoPending {
   /** A foto que a nuvem tinha quando a pessoa trocou: a troca só vale por cima dela. */
   base: string | null;
   /**
-   * Fotos escolhidas aqui antes da de agora. Alguma pode ter chegado à nuvem sem a resposta voltar: se é ela que está
-   * lá, não foi outro aparelho, e a troca de agora vale por cima dela.
+   * Trocas feitas aqui antes da de agora (null = remoção). Alguma pode ter chegado à nuvem sem a resposta voltar: se é
+   * ela que está lá, não foi outro aparelho, e a troca de agora vale por cima dela.
    */
-  mine?: string[];
+  mine?: Array<string | null>;
   /** Conflito: outro aparelho mudou a foto depois. É a foto que a nuvem tem agora (null = removida). */
   cloud?: string | null;
 }
