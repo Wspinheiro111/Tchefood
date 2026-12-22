@@ -9,6 +9,8 @@ import type { Category, ModifierGroup, ModifierOption, PriceSchedule, Product, P
 import { SECTORS, SECTOR_NAME, WEEKDAY_SHORT, activeSchedule } from '../../lib/catalog';
 import { formatBRL } from '../../lib/money';
 import { Badge, Btn, Sheet, toast } from '../../components/ui';
+import { SettingsGate } from '../../components/SettingsGate';
+import { useArStore } from '../../store/useArStore';
 import { Field, FormError, Panel, Select, TextInput, Toggle, moneyToInput, parseIntInput, parseMoneyInput } from './fields';
 import { ArAdmin } from './ArAdmin';
 
@@ -41,7 +43,7 @@ export function MenuAdmin() {
       {sub === 'categories' && canManage && <CategoriesPanel />}
       {sub === 'modifiers' && canManage && <ModifiersPanel />}
       {sub === 'schedules' && canManage && <SchedulesPanel />}
-      {sub === 'ar' && canManage && <ArAdmin />}
+      {sub === 'ar' && canManage && <SettingsGate store={useArStore} what="os modelos 3D salvos"><ArAdmin /></SettingsGate>}
     </div>
   );
 }

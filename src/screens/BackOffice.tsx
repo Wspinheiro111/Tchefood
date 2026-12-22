@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { AlertTriangle, BarChart3, CalendarCheck, Bike, CreditCard, Gauge, Beer, Cloud, FileText, Gift, LayoutGrid, MessageCircle, PackageOpen, Printer, Receipt, Settings, ShieldAlert, Smartphone, Store, UserCog, Users, UtensilsCrossed, Wallet } from 'lucide-react';
-import { isManagerRole, isRealFiscalStore, selectCan, selectCurrentUser, useTcheStore } from '../store/useTcheStore';
+import { isDemoStore, isManagerRole, isRealFiscalStore, selectCan, selectCurrentUser, useTcheStore } from '../store/useTcheStore';
 import { ReportHeader } from '../components/Brand';
 import { formatBRL, toCents } from '../lib/money';
 import { kegStatus } from '../lib/kegs';
@@ -10,6 +10,8 @@ import { listPointPayments, listPointRefunds, type ServerPointPayment } from '..
 import { PointRefunds, RefundReopenedOrders } from '../components/PointRefund';
 import { useShiftPeriod } from '../lib/useShiftStart';
 import { Badge, Btn, toast } from '../components/ui';
+import { SettingsGate } from '../components/SettingsGate';
+import { useOwnerSettings } from '../store/useOwnerSettings';
 import { NfceViewer, nfceCloudLabel } from './NfceViewer';
 import { PrinterSettings } from './PrinterSettings';
 import { CrmPanel } from './CrmPanel';
@@ -111,9 +113,9 @@ export function BackOffice({ onExit, onOpenCheckout }: { onExit?: (view: BackOff
         ))}
       </div>
       {tab === 'owner' && <OwnerDashboard onNavigate={navigate} />}
-      {tab === 'fees' && <FeesReceivables />}
+      {tab === 'fees' && <SettingsGate store={useOwnerSettings} what="as taxas e comissões salvas"><FeesReceivables /></SettingsGate>}
       {tab === 'financeiro' && <Financeiro />}
-      {tab === 'annual' && <AnnualClose onReviewFees={() => setTab('fees')} />}
+      {tab === 'annual' && <SettingsGate store={useOwnerSettings} what="as taxas e comissões salvas, que entram nos relatórios"><AnnualClose onReviewFees={() => setTab('fees')} /></SettingsGate>}
       {tab === 'entrega' && <OwnDeliveryAdmin />}
       {tab === 'dash' && <Dashboard />}
       {tab === 'recon' && <Reconciliation {...(onOpenCheckout ? { onOpenCheckout } : {})} />}
@@ -485,15 +487,19 @@ function Config() {
         <h3 className="mb-1 font-bold">Fila offline-first</h3>
         <p className="mb-2 text-sm text-slate-500">{s.outbox.length} evento(s) gravados no IndexedDB {s.cloud ? 'aguardando envio ao Supabase (aba Nuvem).' : 'prontos para sincronizar. Conecte o aparelho na aba Nuvem.'}</p>
       </div>
-      <div className="rounded-2xl border border-brasa/50 bg-surface p-4">
-        <h3 className="mb-1 font-bold">Demonstração</h3>
-        <p className="mb-2 text-sm text-slate-500">Volta ao seed do Galpão Crioulo (apaga comandas, pagamentos e auditoria deste aparelho).</p>
-        {s.cloud ? (
-          <p className="text-sm text-brasa">Aparelho ligado à nuvem de uma loja real: a demonstração fica bloqueada. Desconecte na aba Nuvem primeiro.</p>
-        ) : (
-          <Btn variant="danger" onClick={() => { if (window.confirm('Restaurar dados de demonstração?')) { s.resetDemo(); toast.info('Dados de demonstração restaurados.'); } }}>Restaurar seed</Btn>
-        )}
-      </div>
+      {/* Só na loja de demonstração: em loja de verdade o botão apagaria as vendas do aparelho. */}
+      {isDemoStore(s) && (
+        <div className="rounded-2xl border border-brasa/50 bg-surface p-4">
+          <h3 className="mb-1 font-bold">Demonstração</h3>
+          <p className="mb-2 text-sm text-slate-500">Volta ao seed do Galpão Crioulo (apaga comandas, pagamentos e auditoria deste aparelho).</p>
+          <Btn variant="danger" onClick={() => {
+            if (!window.confirm('Restaurar dados de demonstração?')) return;
+            const r = s.restoreDemo();
+            if (r.ok) toast.info('Dados de demonstração restaurados.');
+            else toast.error(r.error);
+          }}>Restaurar seed</Btn>
+        </div>
+      )}
     </div>
   );
 }

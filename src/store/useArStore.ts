@@ -7,7 +7,7 @@
  */
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import { idbPersistStorage } from '../lib/idbStorage';
+import { idbSettingsStorage, settingsLocked, settingsRehydration } from '../lib/idbStorage';
 import { nowISO, uuid } from '../lib/ids';
 import { AR_EVENTS_KEEP, normalizeComponents, validateArModel, type ArModelDraft } from '../lib/ar/arModels';
 import { PIZZA_DEMO_COMPONENTS, PIZZA_DEMO_DIAMETER_CM, PIZZA_DEMO_EXPLODE_ANIMATION, PIZZA_DEMO_GLB } from '../lib/ar/pizzaDemo';
@@ -48,7 +48,11 @@ function enqueue(table: SyncEvent['table'], op: SyncEvent['op'], row: { id: UUID
   useTcheStore.setState((s) => ({ outbox: [...s.outbox, event] }));
 }
 
+const STORE_NAME = 'tchefood-ar';
+
 function canManage(): ActionResult {
+  const locked = settingsLocked(STORE_NAME);
+  if (locked) return fail(locked); // com os modelos salvos sem abrir, salvar criaria repetido na nuvem
   return selectCan(useTcheStore.getState(), 'MENU_MANAGE') ? { ok: true, data: undefined } : fail('Sem permissão para alterar o cardápio.');
 }
 
@@ -150,10 +154,14 @@ export const useArStore = create<ArState>()(
       },
     }),
     {
-      name: 'tchefood-ar',
+      name: STORE_NAME,
       version: 1,
-      storage: createJSONStorage(() => idbPersistStorage),
+      storage: createJSONStorage(() => idbSettingsStorage),
       partialize: (s) => ({ arModels: s.arModels, arEvents: s.arEvents, demoSeededTenants: s.demoSeededTenants }),
+      onRehydrateStorage: () => {
+        const finished = settingsRehydration(STORE_NAME);
+        return (_state, error) => finished(error);
+      },
     },
   ),
 );
