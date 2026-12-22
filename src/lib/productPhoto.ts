@@ -11,7 +11,7 @@
  */
 import { uuid } from './ids';
 import type { FetchLike, SyncConfig } from './sync/supabaseSync';
-import type { PhotoPending, Product, UUID } from '../types';
+import type { CloudPhoto, Product, UUID } from '../types';
 
 export const PHOTO_BUCKET = 'product-photos';
 /** Formatos que a pessoa pode escolher. O que é guardado é sempre JPEG (todo navegador grava e abre). */
@@ -43,20 +43,40 @@ export const isNewPhotoRef = (ref: string | null): boolean => ref === null || LO
 export const cloudPathOf = (product: { id: UUID; tenant_id: UUID }, ref: string | null): string | null =>
   isLocalPhoto(ref) ? `${product.tenant_id}/${product.id}/${ref.slice(4)}.jpg` : ref;
 
+/**
+ * O que identifica a foto que este aparelho mostra: a troca que a pôs e o caminho dela. Não muda quando o envio termina,
+ * porque a nuvem grava o mesmo id. O caminho entra junto porque o id é escrito por quem envia, e o banco não garante que
+ * ele nunca se repita.
+ */
+export const photoSeenOf = (p: Product): string => `${p.photo_pending?.id ?? p.photo_change ?? ''}|${cloudPathOf(p, p.photo_path ?? null) ?? ''}`;
+
 /** Outro aparelho mudou a foto depois que esta foi escolhida: a pessoa decide qual fica. */
 export const hasPhotoConflict = (p: Product): boolean => p.photo_pending?.cloud !== undefined;
 
-/** O que está na nuvem é uma troca (ou remoção) que este mesmo aparelho fez antes e mandou sem receber a resposta. */
-export const isOwnEarlierPhoto = (pending: PhotoPending, cloudPath: string | null): boolean => !!pending.mine?.includes(cloudPath);
+/**
+ * O que está na nuvem é uma troca (ou remoção) que este mesmo aparelho fez antes e mandou sem receber a resposta. Os
+ * envios daqui partem todos da mesma revisão, então o que chegou só pode ser a seguinte: mais adiante, alguém já mexeu.
+ */
+export const isOwnEarlierPhoto = (local: Product, cloud: CloudPhoto): boolean =>
+  cloud.photo_change !== null && cloud.photo_revision === (local.photo_revision ?? 0) + 1 && !!local.photo_pending?.mine?.includes(cloud.photo_change);
 
 /** A foto do cadastro deste aparelho diante da que a nuvem tem agora (leitura dos cadastros ou resposta do envio). */
-export function reconcilePhoto(local: Product | undefined, cloudPath: string | null): { photo_path: string | null; photo_pending: Product['photo_pending'] } {
+export function reconcilePhoto(local: Product | undefined, cloud: CloudPhoto): CloudPhoto & { photo_pending: Product['photo_pending'] } {
   const pending = local?.photo_pending;
   const photo = local?.photo_path ?? null;
-  // Nada pendente aqui, ou a troca daqui já chegou lá (até com a resposta perdida): vale a da nuvem.
-  if (!local || !pending || cloudPath === cloudPathOf(local, photo)) return { photo_path: cloudPath, photo_pending: null };
-  if (isOwnEarlierPhoto(pending, cloudPath)) return { photo_path: photo, photo_pending: { base: cloudPath } };
-  return { photo_path: photo, photo_pending: cloudPath === pending.base ? { base: pending.base } : { base: pending.base, cloud: cloudPath } };
+  if (!local || !pending) return { ...cloud, photo_pending: null };
+  const seen = { photo_revision: local.photo_revision ?? 0, photo_change: local.photo_change ?? null };
+  // Compara a revisão, não o caminho: com outra troca no meio, a nuvem pode ter voltado a "sem foto" pela mão de outro aparelho.
+  // Intocada, a troca daqui continua por enviar, mesmo que o resultado seja igual: é ela que barra um envio antigo atrasado.
+  if (cloud.photo_revision === seen.photo_revision) return { photo_path: photo, ...seen, photo_pending: pending };
+  // A troca daqui já chegou lá (até com a resposta perdida), ou os dois removeram.
+  if (cloud.photo_path === cloudPathOf(local, photo)) return { ...cloud, photo_pending: null };
+  if (isOwnEarlierPhoto(local, cloud)) {
+    // A que chegou já cumpriu o papel dela. As outras ficam: uma pode estar sendo enviada agora, por cima desta revisão.
+    const mine = pending.mine!.filter((id) => id !== cloud.photo_change);
+    return { ...cloud, photo_path: photo, photo_pending: { id: pending.id, base: cloud.photo_path, ...(mine.length ? { mine } : {}) } };
+  }
+  return { photo_path: photo, ...seen, photo_pending: { ...pending, cloud } };
 }
 
 // ---------------------------------------------------------------------------
@@ -235,25 +255,25 @@ export async function uploadPhoto(cfg: SyncConfig, path: string, photo: Blob, fe
 }
 
 /** A foto que a nuvem tem agora neste produto. undefined: o produto não está lá. */
-async function rowsPhoto(res: Awaited<ReturnType<PhotoFetch>>): Promise<string | null | undefined> {
+async function rowsPhoto(res: Awaited<ReturnType<PhotoFetch>>): Promise<CloudPhoto | undefined> {
   const body = await res.text();
   if (!res.ok) await refused('Nuvem recusou a foto do produto', res, body);
-  const rows = JSON.parse(body) as Array<{ photo_path: string | null }>;
-  return rows[0] && rows[0].photo_path;
+  return (JSON.parse(body) as CloudPhoto[])[0];
 }
 
 /**
- * Troca a foto do produto na nuvem só se ela ainda é `base`, a que este aparelho tinha visto. Quem confere é o banco,
- * no próprio UPDATE: a troca que outro aparelho fez nesse meio-tempo nunca é apagada. Devolve a foto que ficou lá.
+ * Troca a foto do produto na nuvem só se a revisão dela ainda é `seen`, a que este aparelho tinha visto. Quem confere é o
+ * banco, no próprio UPDATE, e é ele que conta a revisão nova: a troca (ou remoção) que outro aparelho fez nesse meio-tempo
+ * nunca é desfeita, nem por um envio repetido. `next.photo_change` é o id desta troca. Devolve o que ficou lá.
  */
-export async function swapCloudPhoto(cfg: SyncConfig, productId: UUID, base: string | null, next: string | null, fetchFn: PhotoFetch): Promise<string | null | undefined> {
+export async function swapCloudPhoto(cfg: SyncConfig, productId: UUID, seen: number, next: Omit<CloudPhoto, 'photo_revision'>, fetchFn: PhotoFetch): Promise<CloudPhoto | undefined> {
   const row = `${root(cfg)}/rest/v1/products?id=eq.${encodeURIComponent(productId)}`;
-  const select = '&select=photo_path';
+  const select = '&select=photo_path,photo_revision,photo_change';
   const headers = { ...auth(cfg), 'Content-Type': 'application/json' };
-  const swapped = await rowsPhoto(await fetchFn(`${row}&photo_path=${base === null ? 'is.null' : `eq.${encodeURIComponent(base)}`}${select}`, {
+  const swapped = await rowsPhoto(await fetchFn(`${row}&photo_revision=eq.${seen}${select}`, {
     method: 'PATCH',
     headers: { ...headers, Prefer: 'return=representation' },
-    body: JSON.stringify({ photo_path: next }),
+    body: JSON.stringify(next),
   }));
-  return swapped !== undefined ? swapped : rowsPhoto(await fetchFn(`${row}${select}`, { method: 'GET', headers }));
+  return swapped ?? rowsPhoto(await fetchFn(`${row}${select}`, { method: 'GET', headers }));
 }

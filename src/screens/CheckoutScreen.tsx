@@ -8,7 +8,7 @@ import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, stoneAckProceeds
 import { cardReceiptLines, conferenceLines } from '../lib/receipts';
 import { uuid } from '../lib/ids';
 import { getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
-import { Btn, Stepper, toast } from '../components/ui';
+import { Btn, Stepper, toast, useCheckoutBack } from '../components/ui';
 import { NfceViewer } from './NfceViewer';
 import { ReviewCapture } from '../components/ReviewCapture';
 import { CashbackCapture, CashbackRedeem } from '../components/CashbackPanel';
@@ -118,6 +118,8 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
   /** Cobrança na Point em andamento neste aparelho: o operador pode pedir o cancelamento (PIN de gerente). */
   const [pointCharge, setPointCharge] = useState<{ driver: IPaymentTerminalDriver; requestId: string; idempotencyKey: string } | null>(null);
   const [cancelOpen, setCancelOpen] = useState(false);
+  // Conta fechada: vai ao mapa, não à comanda que acabou de fechar.
+  useCheckoutBack(busy, closedOrderId ? onClosed : onBack);
 
   // Trava criada fora da tela (reserva liberada antes do pagamento chegar ao servidor): aparece na hora.
   useEffect(() => subscribeReviewHolds((id) => {

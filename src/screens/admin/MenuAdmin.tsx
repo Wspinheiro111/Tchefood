@@ -10,7 +10,7 @@ import { SECTORS, SECTOR_NAME, WEEKDAY_SHORT, activeSchedule } from '../../lib/c
 import { formatBRL } from '../../lib/money';
 import { Badge, Btn, Sheet, toast } from '../../components/ui';
 import { ProductPhoto } from '../../components/ProductPhoto';
-import { PHOTO_ACCEPT, cloudPathOf, deletePhoto, hasPhotoConflict, preparePhoto, storePhoto } from '../../lib/productPhoto';
+import { PHOTO_ACCEPT, deletePhoto, hasPhotoConflict, photoSeenOf, preparePhoto, storePhoto } from '../../lib/productPhoto';
 import { discardPhoto, pendingPhotos, photoConflicts, sendProductPhoto } from '../../lib/productPhotoSync';
 import { SettingsGate } from '../../components/SettingsGate';
 import { useArStore } from '../../store/useArStore';
@@ -208,7 +208,7 @@ function PhotoConflict({ product }: { product: Product }) {
       <p className="mb-2"><b>{product.name}</b>: a foto foi mudada aqui e em outro aparelho. Nada foi apagado. Qual fica?</p>
       <div className="flex flex-wrap gap-4">
         {side('Deste aparelho', mine, 'mine')}
-        {side('Do outro aparelho', product.photo_pending?.cloud ?? null, 'cloud')}
+        {side('Do outro aparelho', product.photo_pending?.cloud?.photo_path ?? null, 'cloud')}
       </div>
     </div>
   );
@@ -295,7 +295,7 @@ function PhotoField({ current, state, choice, onChange, busy, setBusy }: PhotoFi
       />
       {error ? <p role="alert" className="mt-1 text-xs font-semibold text-brasa">{error}</p>
         : state === 'conflict' ? <p className="mt-1 text-xs font-semibold text-brasa">Outro aparelho também mudou esta foto. Escolha qual fica, na lista de produtos.</p>
-        : <p className="mt-1 text-xs text-slate-500">Aparece no PDV, no totem, no cardápio do cliente e no painel de TV. Use uma foto deitada, com o prato no centro: as bordas podem ser cortadas.{state === 'pending' && choice.kind === 'keep' ? ' Esta troca está só neste aparelho.' : ''}</p>}
+        : <p className="mt-1 text-xs text-slate-500">Aparece no PDV. Use uma foto deitada, com o prato no centro: as bordas podem ser cortadas.{state === 'pending' && choice.kind === 'keep' ? ' Esta troca está só neste aparelho.' : ''}</p>}
     </div>
   );
 }
@@ -335,18 +335,14 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
   // A foto pode mudar com esta tela aberta (leitura da nuvem, envio terminando): aqui aparece sempre a de agora.
   const live = useTcheStore((s) => s.products.find((p) => p.id === product?.id));
   const livePhoto = live?.photo_path ?? null;
-  const photoInCloud = live ? cloudPathOf(live, livePhoto) : null;
-  const [seenPhoto, setSeenPhoto] = useState(photoInCloud);
+  /** A foto que a pessoa viu ao abrir (ou no aviso de que ela mudou): a troca só vale por cima dela. */
+  const [seenPhoto, setSeenPhoto] = useState(live && photoSeenOf(live));
   const up = <K extends keyof ProductForm>(k: K, v: ProductForm[K]) => setF((x) => ({ ...x, [k]: v }));
 
   const save = async () => {
     if (saving || preparing) return;
     const price = parseMoneyInput(f.price);
     if (Number.isNaN(price)) return setError('Preço inválido. Use o formato 49,90.');
-    if (photo.kind !== 'keep' && photoInCloud !== seenPhoto) {
-      setSeenPhoto(photoInCloud);
-      return setError(`Outro aparelho mudou a foto deste produto enquanto esta tela estava aberta (agora ${photoInCloud ? 'há outra foto' : 'está sem foto'}). Nada foi salvo. Toque em Salvar de novo para ${photo.kind === 'new' ? 'usar a sua' : 'deixar sem foto'}.`);
-    }
     // A foto nova é gravada no aparelho antes do cadastro que aponta para ela.
     let newRef: string | null = null;
     if (photo.kind === 'new') {
@@ -376,11 +372,15 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
       cfop: f.cfop,
       csosn_cst: f.csosn_cst,
       unit: f.unit,
-      ...(photo.kind === 'keep' ? {} : { photo_path: newRef }),
+      ...(photo.kind === 'keep' ? {} : { photo_path: newRef, photo_seen: seenPhoto }),
     });
     if (!res.ok) {
       void deletePhoto(newRef);
-      return setError(res.error);
+      // Só conta como vista depois deste aviso: o próximo Salvar já vale por cima da foto de agora.
+      const current = useTcheStore.getState().products.find((p) => p.id === product?.id);
+      if (photo.kind === 'keep' || !current || photoSeenOf(current) === seenPhoto) return setError(res.error);
+      setSeenPhoto(photoSeenOf(current));
+      return setError(`Outro aparelho mudou a foto deste produto enquanto esta tela estava aberta (agora ${current.photo_path ? 'há outra foto' : 'está sem foto'}). Nada foi salvo. Toque em Salvar de novo para ${photo.kind === 'new' ? 'usar a sua' : 'deixar sem foto'}.`);
     }
     if (photo.kind !== 'keep') void discardPhoto(livePhoto);
     if (photo.kind !== 'keep' && useTcheStore.getState().cloud) {

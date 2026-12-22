@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { useAndroidBack } from '../lib/androidBack';
 import { getStorageStatus, loadFailure, onWriterAvailable, subscribeStorageStatus } from '../lib/idbStorage';
 import { openAsNewDevice } from '../store/useTcheStore';
 
@@ -75,6 +76,12 @@ export function StorageGuard() {
     window.addEventListener('pageshow', onShow);
     return () => window.removeEventListener('pageshow', onShow);
   }, []);
+  // Nada atrás desta tela pode reagir ao Voltar do Android: ele desfaz a confirmação ou sai do app.
+  useAndroidBack(status !== 'ok', () => {
+    if (!confirming) return false;
+    setConfirming(false);
+    return true;
+  });
   if (status === 'ok') return null;
   const reason = status === 'failed' ? failure?.reason : undefined;
   const fresh = reason === 'unknown' || reason === 'missing' ? NEW_DEVICE[reason] : null;

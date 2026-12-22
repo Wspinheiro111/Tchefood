@@ -29,6 +29,7 @@ import type {
   DeliveryZone,
   OwnDelivery,
   Category,
+  CloudPhoto,
   DiningTable,
   TableEditField,
   PointEditField,
@@ -83,7 +84,7 @@ import {
   type StaffDraft,
   type TableDraft,
 } from '../lib/catalog';
-import { cloudPathOf, hasPhotoConflict, isLocalPhoto, isNewPhotoRef, reconcilePhoto } from '../lib/productPhoto';
+import { hasPhotoConflict, isNewPhotoRef, photoSeenOf, reconcilePhoto } from '../lib/productPhoto';
 import { can, PERMISSION_LABEL } from '../lib/permissions';
 import { nowISO, stableUuid, uuid } from '../lib/ids';
 import { MAX_REVIEW_COMMENT } from '../lib/reviews';
@@ -720,10 +721,14 @@ interface Actions {
   importPurchaseInvoice: (xml: string, decisions: PurchaseItemDecision[]) => ActionResult<PurchaseImportPlan>;
   // Etapa 0 — cadastros
   saveCategory: (draft: CategoryDraft) => ActionResult<Category>;
-  saveProduct: (draft: Omit<ProductDraft, 'id'> & { id?: UUID }) => ActionResult<Product>;
+  /**
+   * `photo_seen`: a foto que a pessoa viu quando decidiu trocar (photoSeenOf). Trocar ou remover a foto de
+   * um produto que já existe só vale por cima dela: se mudou nesse meio-tempo, nada é salvo.
+   */
+  saveProduct: (draft: Omit<ProductDraft, 'id'> & { id?: UUID; photo_seen?: string }) => ActionResult<Product>;
   setProductAvailable: (productId: UUID, available: boolean) => ActionResult<Product>;
-  /** A nuvem respondeu ao envio da foto `sent` (null = remoção): `cloudPath` é a foto que ela tem agora. */
-  applyCloudPhoto: (productId: UUID, sent: string | null, cloudPath: string | null) => void;
+  /** A nuvem respondeu ao envio de uma foto: `cloud` é a que ela tem agora. Uma troca feita aqui no meio do envio continua. */
+  applyCloudPhoto: (productId: UUID, cloud: CloudPhoto) => void;
   /** Outro aparelho também mudou a foto: fica a deste aparelho (envia depois) ou a que já está na nuvem. */
   resolvePhotoConflict: (productId: UUID, keep: 'mine' | 'cloud') => ActionResult<Product>;
   saveModifierGroup: (draft: ModifierGroupDraft) => ActionResult<ModifierGroup>;
@@ -4529,6 +4534,8 @@ export const useTcheStore = create<TcheState>()(
             unit: draft.unit.trim().toUpperCase(),
             created_at: existing?.created_at ?? nowISO(),
             photo_path: draft.photo_path !== undefined ? draft.photo_path : existing?.photo_path ?? null,
+            photo_revision: existing?.photo_revision ?? 0,
+            photo_change: existing?.photo_change ?? null,
             photo_pending: existing?.photo_pending ?? null,
           };
           const check = validateProduct(row, state.products, state.categories);
@@ -4538,14 +4545,17 @@ export const useTcheStore = create<TcheState>()(
           if (photo !== photoBefore) {
             if (!isNewPhotoRef(photo)) return fail('Foto inválida. Escolha a foto de novo.');
             if (existing && hasPhotoConflict(existing)) return fail('Outro aparelho também mudou a foto deste produto. Escolha qual fica, na lista de produtos, antes de trocar de novo.');
+            // Conferida aqui, no mesmo passo que grava: entre a pessoa ver a foto e o cadastro sair, a leitura da nuvem pode
+            // ter trazido a de outro aparelho, e a troca daqui viraria "por cima dela" sem ninguém ter visto.
+            if (existing && draft.photo_seen !== photoSeenOf(existing)) return fail('A foto deste produto mudou antes de salvar. Confira a foto de agora e salve de novo.');
             // A foto não vai na fila com o cadastro: fica pendente sobre a que a nuvem tinha, até sendProductPhoto.
             const base = existing?.photo_pending ? existing.photo_pending.base : photoBefore;
             // A que sai daqui pode já ter chegado à nuvem com a resposta perdida: sem guardar isso, remover a foto
             // pareceria "voltar ao que era", nada subiria e a leitura da nuvem traria a foto de volta.
             const mine = existing?.photo_pending && cloudLinkedStore(state)
-              ? [...(existing.photo_pending.mine ?? []), cloudPathOf(existing, photoBefore)]
+              ? [...(existing.photo_pending.mine ?? []), existing.photo_pending.id]
               : undefined;
-            row.photo_pending = mine ? { base, mine } : photo === base ? null : { base };
+            row.photo_pending = mine ? { id: uuid(), base, mine } : photo === base ? null : { id: uuid(), base };
           }
           // Mudança de preço não mexe em item já lançado (OrderItem guarda unit_price) e fica auditada.
           const priceChanged = existing && toCents(existing.price) !== toCents(row.price);
@@ -4584,26 +4594,19 @@ export const useTcheStore = create<TcheState>()(
           return { ok: true, data: row };
         },
 
-        applyCloudPhoto: (productId, sent, cloudPath) => {
-          const product = get().products.find((p) => p.id === productId);
-          if (!product) return;
-          const photo = product.photo_path ?? null;
-          // Trocada ou removida aqui enquanto a anterior subia, e a anterior chegou: a troca nova vale por cima dela.
-          const replaced = (photo === null || isLocalPhoto(photo)) && cloudPath === cloudPathOf(product, sent);
-          if (photo !== sent && !replaced) return;
-          const next = photo === sent ? reconcilePhoto(product, cloudPath) : { photo_path: photo, photo_pending: { base: cloudPath } };
-          set((s) => ({ products: s.products.map((p) => (p.id === productId ? { ...p, ...next } : p)) }));
+        applyCloudPhoto: (productId, cloud) => {
+          set((s) => ({ products: s.products.map((p) => (p.id === productId ? { ...p, ...reconcilePhoto(p, cloud) } : p)) }));
         },
 
         resolvePhotoConflict: (productId, keep) => {
           const perm = requirePermission('MENU_MANAGE');
           if (!perm.ok) return perm;
           const product = get().products.find((p) => p.id === productId);
-          if (!product || !hasPhotoConflict(product)) return fail('A escolha da foto deste produto já foi feita.');
-          const cloud = product.photo_pending!.cloud ?? null;
+          const cloud = product?.photo_pending?.cloud;
+          if (!product || !cloud) return fail('A escolha da foto deste produto já foi feita.');
           const row: Product = keep === 'cloud'
-            ? { ...product, photo_path: cloud, photo_pending: null }
-            : { ...product, photo_pending: { base: cloud } };
+            ? { ...product, ...cloud, photo_pending: null }
+            : { ...product, ...cloud, photo_path: product.photo_path, photo_pending: { id: uuid(), base: cloud.photo_path } };
           set((s) => ({ products: s.products.map((p) => (p.id === productId ? row : p)) }));
           return { ok: true, data: row };
         },

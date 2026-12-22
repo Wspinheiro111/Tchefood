@@ -12,6 +12,7 @@ import {
 } from '../lib/payments/drivers';
 import { buildPixBrCode } from '../lib/pix';
 import { formatBRL } from '../lib/money';
+import { useAndroidBack } from '../lib/androidBack';
 import { useTcheStore } from '../store/useTcheStore';
 import { QrCode } from './QrCode';
 import printLogoUrl from '../assets/brand/logo-print.png';
@@ -91,6 +92,12 @@ export function SmartPosSimulator() {
       txid: pending.request.idempotency_key.replace(/-/g, '').slice(0, 25),
     });
   }, [pending, chassis, tenant]);
+
+  // Voltar do Android fecha a maquininha parada; com cobrança na tela, só os botões dela decidem.
+  useAndroidBack(bus.simulatorOpen, () => {
+    if (!pending) bus.closeSimulator();
+    return true;
+  });
 
   if (!bus.simulatorOpen) return null;
 

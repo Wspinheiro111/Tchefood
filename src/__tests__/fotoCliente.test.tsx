@@ -93,6 +93,17 @@ describe('totem', () => {
     expect(screen.getByText('Bem-vindo ao')).toBeTruthy();
   });
 
+  it('internet lenta: a foto do prato anterior não fica na tela com o nome e o preço do próximo', () => {
+    vi.useFakeTimers();
+    withPhoto('101', '102');
+    openKiosk();
+    const before = document.querySelector('img[src*="/product-photos/"]');
+    act(() => { vi.advanceTimersByTime(6_100); });
+    expect(photos()).toEqual([url(byCode('102'))]);
+    // Trocar só o src mantém a foto antiga até a nova carregar; por isso o elemento precisa ser outro.
+    expect(document.querySelector('img[src*="/product-photos/"]')).not.toBe(before);
+  });
+
   it('no cardápio, o prato com foto mostra a foto e os outros continuam com o ícone; a ficha e o pedido também mostram', () => {
     withPhoto('105');
     openKiosk();
