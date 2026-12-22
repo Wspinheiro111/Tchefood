@@ -191,9 +191,17 @@ interface ProductForm {
 /** O que fazer com a foto ao salvar: manter a de hoje, trocar pela escolhida ou ficar sem. */
 type PhotoChoice = { kind: 'keep' } | { kind: 'new'; blob: Blob; preview: string } | { kind: 'remove' };
 
-function PhotoField({ current, choice, onChange }: { current: string | null; choice: PhotoChoice; onChange: (c: PhotoChoice) => void }) {
+interface PhotoFieldProps {
+  current: string | null;
+  choice: PhotoChoice;
+  onChange: (c: PhotoChoice) => void;
+  /** Foto escolhida ainda sendo preparada: o editor não salva, senão o cadastro sairia com a foto antiga. */
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+}
+
+function PhotoField({ current, choice, onChange, busy, setBusy }: PhotoFieldProps) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const preview = choice.kind === 'new' ? choice.preview : null;
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
@@ -274,10 +282,11 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [photo, setPhoto] = useState<PhotoChoice>({ kind: 'keep' });
+  const [preparing, setPreparing] = useState(false);
   const up = <K extends keyof ProductForm>(k: K, v: ProductForm[K]) => setF((x) => ({ ...x, [k]: v }));
 
   const save = async () => {
-    if (saving) return;
+    if (saving || preparing) return;
     const price = parseMoneyInput(f.price);
     if (Number.isNaN(price)) return setError('Preço inválido. Use o formato 49,90.');
     // A foto nova é gravada no aparelho antes do cadastro que aponta para ela.
@@ -332,9 +341,9 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
   const toggleGroup = (id: string) => up('groupIds', f.groupIds.includes(id) ? f.groupIds.filter((g) => g !== id) : [...f.groupIds, id]);
 
   return (
-    <Sheet open onClose={onClose} wide title={product ? `Editar ${product.name}` : 'Novo produto'} footer={<Btn block size="lg" disabled={saving} onClick={() => void save()}>Salvar produto</Btn>}>
+    <Sheet open onClose={onClose} wide title={product ? `Editar ${product.name}` : 'Novo produto'} footer={<Btn block size="lg" disabled={saving || preparing} onClick={() => void save()}>{preparing ? 'Preparando a foto…' : 'Salvar produto'}</Btn>}>
       <FormError error={error} />
-      <PhotoField current={product?.photo_url ?? null} choice={photo} onChange={setPhoto} />
+      <PhotoField current={product?.photo_url ?? null} choice={photo} onChange={setPhoto} busy={preparing} setBusy={setPreparing} />
       <div className="grid gap-x-3 sm:grid-cols-2">
         <Field label="Nome"><TextInput value={f.name} maxLength={150} onChange={(e) => up('name', e.target.value)} /></Field>
         <Field label="Código" hint="Usado na busca rápida do garçom. Único na loja."><TextInput value={f.code} maxLength={20} onChange={(e) => up('code', e.target.value)} /></Field>

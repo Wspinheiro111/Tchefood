@@ -320,6 +320,25 @@ describe('telas', () => {
     expect(now(p.id).photo_url ?? null).toBeNull();
   });
 
+  it('não dá para salvar enquanto a foto é preparada: o cadastro sairia com a foto antiga; se ela não abre, salvar volta', async () => {
+    let ready: (b: Blob) => void = () => undefined;
+    let fail: (e: Error) => void = () => undefined;
+    vi.spyOn(photoLib, 'preparePhoto').mockImplementation(() => new Promise((ok, ko) => { ready = ok; fail = ko; }));
+    const p = product();
+    openEditor(p);
+    choose();
+    const waiting = screen.getByRole('button', { name: 'Preparando a foto…' }) as HTMLButtonElement;
+    expect(waiting.disabled).toBe(true);
+    fireEvent.click(waiting);
+    expect(screen.getByRole('group', { name: 'Foto do produto' })).toBeTruthy();
+    await act(async () => fail(new Error('Não foi possível abrir esta foto.')));
+    expect((saveBtn() as HTMLButtonElement).disabled).toBe(false);
+    choose();
+    await act(async () => ready(jpeg()));
+    fireEvent.click(saveBtn());
+    await waitFor(() => expect(isLocalPhoto(now(p.id).photo_url)).toBe(true));
+  });
+
   it('cadastro recusado (código repetido) não deixa a foto sobrando no aparelho', async () => {
     vi.spyOn(photoLib, 'preparePhoto').mockResolvedValue(jpeg());
     const [p, outro] = st().products.filter((x) => x.active);
