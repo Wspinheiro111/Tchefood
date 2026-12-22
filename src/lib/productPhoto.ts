@@ -11,7 +11,7 @@
  */
 import { uuid } from './ids';
 import type { FetchLike, SyncConfig } from './sync/supabaseSync';
-import type { Product, UUID } from '../types';
+import type { PhotoPending, Product, UUID } from '../types';
 
 export const PHOTO_BUCKET = 'product-photos';
 /** Formatos que a pessoa pode escolher. O que é guardado é sempre JPEG (todo navegador grava e abre). */
@@ -46,12 +46,16 @@ export const cloudPathOf = (product: { id: UUID; tenant_id: UUID }, ref: string 
 /** Outro aparelho mudou a foto depois que esta foi escolhida: a pessoa decide qual fica. */
 export const hasPhotoConflict = (p: Product): boolean => p.photo_pending?.cloud !== undefined;
 
+/** A foto que está na nuvem é uma que este mesmo aparelho escolheu antes e mandou sem receber a resposta. */
+export const isOwnEarlierPhoto = (pending: PhotoPending, cloudPath: string | null): boolean => cloudPath !== null && !!pending.mine?.includes(cloudPath);
+
 /** A foto do cadastro deste aparelho diante da que a nuvem tem agora (leitura dos cadastros ou resposta do envio). */
 export function reconcilePhoto(local: Product | undefined, cloudPath: string | null): { photo_path: string | null; photo_pending: Product['photo_pending'] } {
   const pending = local?.photo_pending;
   const photo = local?.photo_path ?? null;
   // Nada pendente aqui, ou a troca daqui já chegou lá (até com a resposta perdida): vale a da nuvem.
   if (!local || !pending || cloudPath === cloudPathOf(local, photo)) return { photo_path: cloudPath, photo_pending: null };
+  if (isOwnEarlierPhoto(pending, cloudPath)) return { photo_path: photo, photo_pending: { base: cloudPath } };
   return { photo_path: photo, photo_pending: cloudPath === pending.base ? { base: pending.base } : { base: pending.base, cloud: cloudPath } };
 }
 

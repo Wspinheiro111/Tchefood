@@ -5,7 +5,7 @@
 import { awaitPersisted, selectCan, useTcheStore } from '../store/useTcheStore';
 import type { Product, UUID } from '../types';
 import { getStorageStatus } from './idbStorage';
-import { cloudPathOf, deletePhoto, hasPhotoConflict, isLocalPhoto, readPhoto, swapCloudPhoto, uploadPhoto, type PhotoFetch } from './productPhoto';
+import { cloudPathOf, deletePhoto, hasPhotoConflict, isLocalPhoto, isOwnEarlierPhoto, readPhoto, swapCloudPhoto, uploadPhoto, type PhotoFetch } from './productPhoto';
 import { withRequestTimeout } from './sync/supabaseSync';
 import { betweenRounds, ensureProductInCloud, freshCloudConfig } from './sync/useCloudSync';
 
@@ -77,7 +77,9 @@ async function send({ id, tenant_id }: Product, photo: string | null, rawFetch: 
     if (!cloud || cloud.url !== session.url || cloud.tenant_id !== tenant_id) return failed('A loja saiu da nuvem durante o envio.');
     if (!now?.photo_pending || (now.photo_path ?? null) !== photo) return DONE;
     if (hasPhotoConflict(now)) return { status: 'conflict' };
-    const cloudPhoto = await swapCloudPhoto(cfg, id, now.photo_pending.base, path, fetchFn);
+    let cloudPhoto = await swapCloudPhoto(cfg, id, now.photo_pending.base, path, fetchFn);
+    // Um envio anterior daqui tinha chegado, com a resposta perdida: a troca de agora vale por cima dele.
+    if (cloudPhoto && cloudPhoto !== path && isOwnEarlierPhoto(now.photo_pending, cloudPhoto)) cloudPhoto = await swapCloudPhoto(cfg, id, cloudPhoto, path, fetchFn);
     if (cloudPhoto === undefined) return failed('A nuvem ainda não tem este produto. Tente de novo em instantes.');
     useTcheStore.getState().applyCloudPhoto(id, photo, cloudPhoto);
     return cloudPhoto === path ? DONE : { status: 'conflict' };

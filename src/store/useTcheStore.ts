@@ -4540,7 +4540,12 @@ export const useTcheStore = create<TcheState>()(
             if (existing && hasPhotoConflict(existing)) return fail('Outro aparelho também mudou a foto deste produto. Escolha qual fica, na lista de produtos, antes de trocar de novo.');
             // A foto não vai na fila com o cadastro: fica pendente sobre a que a nuvem tinha, até sendProductPhoto.
             const base = existing?.photo_pending ? existing.photo_pending.base : photoBefore;
-            row.photo_pending = photo === base ? null : { base };
+            // A que sai daqui pode já ter chegado à nuvem com a resposta perdida: sem guardar isso, remover a foto
+            // pareceria "voltar ao que era", nada subiria e a leitura da nuvem traria a foto de volta.
+            const mine = existing && isLocalPhoto(photoBefore) && cloudLinkedStore(state)
+              ? [...(existing.photo_pending?.mine ?? []), cloudPathOf(existing, photoBefore)!]
+              : existing?.photo_pending?.mine;
+            row.photo_pending = mine ? { base, mine } : photo === base ? null : { base };
           }
           // Mudança de preço não mexe em item já lançado (OrderItem guarda unit_price) e fica auditada.
           const priceChanged = existing && toCents(existing.price) !== toCents(row.price);

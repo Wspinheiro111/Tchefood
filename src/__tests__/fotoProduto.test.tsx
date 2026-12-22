@@ -451,6 +451,87 @@ describe('envio para a nuvem', () => {
     expect(now(p.id).photo_path).toBe(outroTrocou ? ref : pathOf(p, ref.slice(4)));
   });
 
+  it.each(['envio', 'leitura'] as const)('a foto chegou à nuvem, a resposta se perdeu e a pessoa removeu: a remoção também sobe, e a foto não volta (%s primeiro)', async (primeiro) => {
+    connect();
+    const p = product();
+    const cloud = fakeCloud(p);
+    const ref = await storePhoto(jpeg());
+    choosePhoto(p.id, ref);
+    cloud.loseReply = true;
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toMatchObject({ status: 'failed' });
+    expect(cloud.photos.get(p.id)).toBe(pathOf(p, ref.slice(4)));
+    choosePhoto(p.id, null);
+    expect(pendingPhotos(st().products).map((x) => x.id)).toEqual([p.id]);
+    if (primeiro === 'leitura') {
+      pull(cloud, p.id);
+      expect(now(p.id)).toMatchObject({ photo_path: null, photo_pending: { base: pathOf(p, ref.slice(4)) } });
+    }
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'done' });
+    expect(cloud.photos.get(p.id)).toBeNull();
+    pull(cloud, p.id);
+    expect(now(p.id)).toMatchObject({ photo_path: null, photo_pending: null });
+  });
+
+  it.each(['envio', 'leitura'] as const)('a foto chegou à nuvem, a resposta se perdeu e a pessoa escolheu outra: não é conflito com outro aparelho (%s primeiro)', async (primeiro) => {
+    connect();
+    const p = product();
+    patch(p.id, { photo_path: pathOf(p) });
+    const cloud = fakeCloud(now(p.id));
+    choosePhoto(p.id, await storePhoto(jpeg('primeira')));
+    cloud.loseReply = true;
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toMatchObject({ status: 'failed' });
+    const segunda = await storePhoto(jpeg('segunda'));
+    choosePhoto(p.id, segunda);
+    if (primeiro === 'leitura') {
+      pull(cloud, p.id);
+      expect(photoConflicts(st().products)).toEqual([]);
+    }
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'done' });
+    expect(cloud.photos.get(p.id)).toBe(pathOf(p, segunda.slice(4)));
+    expect(now(p.id)).toMatchObject({ photo_path: pathOf(p, segunda.slice(4)), photo_pending: null });
+  });
+
+  it.each(['outra foto', 'removida'] as const)('a resposta perdida não foi a da última troca (no meio: %s): a foto que chegou continua reconhecida como daqui', async (meio) => {
+    connect();
+    const p = product();
+    const cloud = fakeCloud(p);
+    choosePhoto(p.id, await storePhoto(jpeg('primeira')));
+    cloud.loseReply = true;
+    await sendProductPhoto(p.id, cloud.fetch);
+    choosePhoto(p.id, meio === 'removida' ? null : await storePhoto(jpeg('do meio')));
+    const ultima = await storePhoto(jpeg('última'));
+    choosePhoto(p.id, ultima);
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'done' });
+    expect(cloud.photos.get(p.id)).toBe(pathOf(p, ultima.slice(4)));
+  });
+
+  it('removida depois de uma resposta perdida, e outro aparelho trocou por cima: a do outro não some', async () => {
+    connect();
+    const p = product();
+    const cloud = fakeCloud(p);
+    choosePhoto(p.id, await storePhoto(jpeg()));
+    cloud.loseReply = true;
+    await sendProductPhoto(p.id, cloud.fetch);
+    choosePhoto(p.id, null);
+    cloud.photos.set(p.id, pathOf(p, ID_B));
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'conflict' });
+    expect(cloud.photos.get(p.id)).toBe(pathOf(p, ID_B));
+  });
+
+  it('escolhida e removida sem internet, sem ter subido: o próximo contato com a nuvem encerra a pendência', async () => {
+    connect();
+    const p = product();
+    const cloud = fakeCloud(p);
+    choosePhoto(p.id, `idb:${ID}`);
+    choosePhoto(p.id, null);
+    pull(cloud, p.id);
+    expect(now(p.id)).toMatchObject({ photo_path: null, photo_pending: null });
+    choosePhoto(p.id, `idb:${ID}`);
+    choosePhoto(p.id, null);
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: 'done' });
+    expect(now(p.id)).toMatchObject({ photo_path: null, photo_pending: null });
+  });
+
   it('foto trocada ou removida enquanto a troca anterior era gravada: a mudança nova vale por cima da que chegou, sem conflito com ela mesma', async () => {
     connect();
     for (const depois of [null, await storePhoto(jpeg('nova'))]) {
