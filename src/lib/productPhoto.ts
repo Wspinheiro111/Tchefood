@@ -213,6 +213,22 @@ export async function resolvePhotoUrl(ref: string): Promise<string | null> {
   return objectUrls.get(ref)!;
 }
 
+const PHOTO_OPEN_MS = 10_000;
+
+/** A foto abre agora neste aparelho? Não: arquivo que sumiu daqui, sem internet e fora do cache, ou link que não responde. */
+export async function photoOpens(ref: string, cloudUrl: string | null): Promise<boolean> {
+  const src = knownPhotoUrl(ref, cloudUrl) ?? (isLocalPhoto(ref) ? await resolvePhotoUrl(ref).catch(() => null) : null);
+  if (!src) return false;
+  return new Promise((resolve) => {
+    const img = new Image();
+    const timer = setTimeout(() => done(false), PHOTO_OPEN_MS);
+    const done = (ok: boolean) => { clearTimeout(timer); resolve(ok); };
+    img.onload = () => done(true);
+    img.onerror = () => done(false);
+    img.src = src;
+  });
+}
+
 /** Apaga o arquivo do aparelho (foto trocada, removida ou já enviada). Foto da nuvem não tem arquivo aqui. */
 export async function deletePhoto(ref: string | null | undefined): Promise<void> {
   if (!isLocalPhoto(ref)) return;

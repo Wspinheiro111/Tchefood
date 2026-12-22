@@ -19,11 +19,29 @@ const url = (p: Product) => `${CLOUD}/storage/v1/object/public/product-photos/${
 const edit = (code: string, change: Partial<Product>) => act(() => useTcheStore.setState({ products: st().products.map((p) => (p.code === code ? { ...p, ...change } : p)) }));
 const withPhoto = (...codes: string[]) => codes.forEach((c) => edit(c, { photo_path: path(byCode(c)) }));
 const photos = () => [...document.querySelectorAll('img')].map((i) => i.getAttribute('src')).filter((s) => s?.includes('/product-photos/'));
+/** O jsdom não carrega imagem: a conferência da vitrine (new Image) responde por aqui. */
+const broken = new Set<string>();
+const silent = new Set<string>();
+const asked: string[] = [];
+class FakeImage {
+  onload?: () => void;
+  onerror?: () => void;
+  /** A marca animada usa decode(). */
+  decode = () => Promise.resolve();
+  set src(u: string) {
+    if (u.includes('/product-photos/')) asked.push(u);
+    if (!silent.has(u)) queueMicrotask(() => (broken.has(u) ? this.onerror?.() : this.onload?.()));
+  }
+}
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const resize = (width: number, height: number) => act(() => { window.innerWidth = width; window.innerHeight = height; window.dispatchEvent(new Event('resize')); });
 
 beforeEach(() => {
-  // O jsdom não decodifica imagem; a marca animada usa decode().
-  HTMLImageElement.prototype.decode = () => Promise.resolve();
+  broken.clear();
+  silent.clear();
+  asked.length = 0;
+  vi.stubGlobal('Image', FakeImage);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   localStorage.clear();
   st().resetDemo();
   useTcheStore.setState({ cloud: { url: CLOUD, anon_key: 'anon', email: 'loja@teste', access_token: 'jwt', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, tenant_id: st().tenant.id } });
@@ -32,6 +50,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 describe('quais pratos entram na vitrine', () => {
@@ -52,11 +71,11 @@ describe('quais pratos entram na vitrine', () => {
 });
 
 describe('totem', () => {
-  const openKiosk = () => { st().login('4444'); render(<KioskScreen />); };
+  const openKiosk = async () => { st().login('4444'); render(<KioskScreen />); await pass(50); };
 
-  it('com foto, a tela parada mostra prato, preço e o nome da loja; o toque começa o pedido', () => {
+  it('com foto, a tela parada mostra prato, preço e o nome da loja; o toque começa o pedido', async () => {
     withPhoto('101');
-    openKiosk();
+    await openKiosk();
     expect(photos()).toEqual([url(byCode('101'))]);
     expect(screen.getByText(st().tenant.name)).toBeTruthy();
     expect(document.body.textContent).toContain(formatBRL(byCode('101').price));
@@ -64,49 +83,55 @@ describe('totem', () => {
     expect(screen.getByText('Onde você vai comer?')).toBeTruthy();
   });
 
-  it('sem nenhuma foto continua a tela de antes', () => {
-    openKiosk();
+  it('sem nenhuma foto, ou com foto que não abre, continua a tela de antes', async () => {
+    await openKiosk();
+    expect(screen.getByText('Bem-vindo ao')).toBeTruthy();
+    cleanup();
+    withPhoto('101');
+    broken.add(url(byCode('101')));
+    await openKiosk();
+    expect(asked).toEqual([url(byCode('101'))]);
     expect(screen.getByText('Bem-vindo ao')).toBeTruthy();
     expect(photos()).toEqual([]);
   });
 
-  it('a saída da equipe (5 toques na marca) continua na vitrine e não começa pedido', () => {
+  it('a saída da equipe (5 toques na marca) continua na vitrine e não começa pedido', async () => {
     withPhoto('101');
-    openKiosk();
+    await openKiosk();
     for (let i = 0; i < 5; i++) fireEvent.click(screen.getByRole('button', { name: 'Logo' }));
     expect(screen.getByText('Fechar o modo totem')).toBeTruthy();
     expect(screen.queryByText('Onde você vai comer?')).toBeNull();
   });
 
-  it('troca de prato sozinha e tira na hora o que esgotou', () => {
-    vi.useFakeTimers();
+  it('troca de prato sozinha e tira na hora o que esgotou', async () => {
     withPhoto('101', '102');
-    openKiosk();
+    await openKiosk();
     expect(screen.getByText(byCode('101').name)).toBeTruthy();
-    act(() => { vi.advanceTimersByTime(6_100); });
+    await pass(6_100);
     expect(screen.getByText(byCode('102').name)).toBeTruthy();
     edit('102', { available: false });
-    expect(screen.getByText(byCode('101').name)).toBeTruthy();
-    act(() => { vi.advanceTimersByTime(20_000); });
-    expect(screen.getByText(byCode('101').name)).toBeTruthy();
+    expect(photos()).toEqual([]);
+    await pass(50);
+    expect(photos()).toEqual([url(byCode('101'))]);
+    await pass(20_000);
+    expect(photos()).toEqual([url(byCode('101'))]);
     edit('101', { available: false });
     expect(screen.getByText('Bem-vindo ao')).toBeTruthy();
   });
 
-  it('internet lenta: a foto do prato anterior não fica na tela com o nome e o preço do próximo', () => {
-    vi.useFakeTimers();
+  it('a foto do prato anterior não fica na tela com o nome e o preço do próximo', async () => {
     withPhoto('101', '102');
-    openKiosk();
+    await openKiosk();
     const before = document.querySelector('img[src*="/product-photos/"]');
-    act(() => { vi.advanceTimersByTime(6_100); });
+    await pass(6_100);
     expect(photos()).toEqual([url(byCode('102'))]);
     // Trocar só o src mantém a foto antiga até a nova carregar; por isso o elemento precisa ser outro.
     expect(document.querySelector('img[src*="/product-photos/"]')).not.toBe(before);
   });
 
-  it('no cardápio, o prato com foto mostra a foto e os outros continuam com o ícone; a ficha e o pedido também mostram', () => {
+  it('no cardápio, o prato com foto mostra a foto e os outros continuam com o ícone; a ficha e o pedido também mostram', async () => {
     withPhoto('105');
-    openKiosk();
+    await openKiosk();
     fireEvent.click(screen.getByText('Toque para pedir'));
     fireEvent.click(screen.getByRole('button', { name: /Comer aqui/i }));
     const card = (code: string) => screen.getAllByRole('button').find((b) => b.textContent?.startsWith(byCode(code).name))!;
@@ -178,10 +203,12 @@ describe('painel de TV', () => {
   });
   const senhas = () => [...document.querySelectorAll('section .text-5xl')].map((e) => e.textContent);
 
-  it('fila pequena: foto ao lado das senhas; fila grande: a foto sai e nenhuma senha some', () => {
+  const openBoard = async () => { render(<OrderBoardScreen />); await pass(50); };
+
+  it('fila pequena: foto ao lado das senhas; fila grande: a foto sai e nenhuma senha some', async () => {
     withPhoto('101');
     queue(2);
-    render(<OrderBoardScreen />);
+    await openBoard();
     expect(photos()).toEqual([url(byCode('101'))]);
     expect(senhas()).toEqual(['001', '002']);
     queue(30);
@@ -189,10 +216,10 @@ describe('painel de TV', () => {
     expect(senhas()).toHaveLength(32);
   });
 
-  it('TV menor: decide de novo pelo tamanho da tela; sem foto no cadastro, nada muda', () => {
+  it('TV menor: decide de novo pelo tamanho da tela; sem foto no cadastro, nada muda', async () => {
     withPhoto('101');
     queue(7);
-    render(<OrderBoardScreen />);
+    await openBoard();
     expect(photos()).toHaveLength(1);
     resize(960, 540);
     expect(photos()).toEqual([]);
@@ -200,8 +227,138 @@ describe('painel de TV', () => {
     cleanup();
     resize(1920, 1080);
     edit('101', { photo_path: null });
-    render(<OrderBoardScreen />);
+    await openBoard();
     expect(screen.queryByText('Peça hoje')).toBeNull();
     expect(senhas()).toHaveLength(7);
+  });
+
+  it('GPT r1 P2-01: nenhuma foto abre: tela normal; a internet volta e a vitrine aparece', async () => {
+    withPhoto('101', '102');
+    broken.add(url(byCode('101'))).add(url(byCode('102')));
+    queue(2);
+    await openBoard();
+    expect(screen.queryByText('Peça hoje')).toBeNull();
+    expect(asked).toHaveLength(2);
+    // Sem martelar a rede: tenta de novo em 30 s, ou quando a internet volta.
+    await pass(20_000);
+    expect(asked).toHaveLength(2);
+    await pass(11_000);
+    expect(asked).toHaveLength(4);
+    broken.clear();
+    act(() => { window.dispatchEvent(new Event('online')); });
+    await pass(50);
+    expect(photos()).toEqual([url(byCode('101'))]);
+  });
+
+  it('GPT r1 P2-01: arquivo do aparelho que sumiu não vira vitrine', async () => {
+    edit('101', { photo_path: 'idb:0b8f1c52-6a1e-4c0a-9d3b-3f0f6a3c1d11' });
+    await openBoard();
+    expect(screen.queryByText('Peça hoje')).toBeNull();
+    withPhoto('102');
+    await pass(50);
+    expect(photos()).toEqual([url(byCode('102'))]);
+  });
+
+  it('GPT r1 P2-01: a foto quebrada é pulada e a boa fica na tela', async () => {
+    withPhoto('101', '102', '103');
+    broken.add(url(byCode('102')));
+    await openBoard();
+    const seen = new Set<string>();
+    for (let i = 0; i < 40; i++) {
+      expect(photos()).toHaveLength(1);
+      seen.add(photos()[0]!);
+      await pass(1_000);
+    }
+    expect([...seen]).toEqual([url(byCode('101')), url(byCode('103'))]);
+  });
+
+  it('rede que não responde: desiste da foto em 10 s e passa para a próxima', async () => {
+    withPhoto('101', '102');
+    silent.add(url(byCode('101')));
+    await openBoard();
+    await pass(9_000);
+    expect(photos()).toEqual([]);
+    await pass(1_500);
+    expect(photos()).toEqual([url(byCode('102'))]);
+  });
+
+  it('trocou a foto do prato que está na tela: mostra a nova, e só depois que ela abre', async () => {
+    withPhoto('101');
+    await openBoard();
+    const p = byCode('101');
+    const nova = `${p.tenant_id}/${p.id}/1c9f2d63-7b2f-4d1b-8e4c-4a1a7b4d2e22.jpg`;
+    edit('101', { photo_path: nova });
+    expect(photos()).toEqual([]);
+    await pass(50);
+    expect(photos()).toEqual([`${CLOUD}/storage/v1/object/public/product-photos/${nova}`]);
+  });
+
+  it('preço que muda no cadastro (ou leitura da nuvem) não recomeça a contagem', async () => {
+    withPhoto('101', '102');
+    await openBoard();
+    for (let i = 0; i < 9; i++) { await pass(1_000); edit('101', { price: 50 + i }); }
+    expect(photos()).toEqual([url(byCode('102'))]);
+  });
+
+  /** Alturas na tela, que o jsdom não calcula: onde o painel começa e onde a última senha termina. */
+  const layout = { top: 56, bottom: 0 };
+  const fakeLayout = () => vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return { ...layout, bottom: this.hasAttribute('data-senha') ? layout.bottom : 1080, left: 0, right: 100, width: 100, height: 100, x: 0, y: layout.top, toJSON: () => ({}) };
+  });
+
+  it('GPT r1 P2-02: a conta diz que cabe, mas a senha medida passa da tela: a foto sai e não fica alternando', async () => {
+    Object.assign(layout, { top: 56, bottom: 1200 });
+    const spy = fakeLayout();
+    withPhoto('101');
+    queue(3);
+    await openBoard();
+    expect(photos()).toEqual([]);
+    expect(senhas()).toHaveLength(3);
+    const tries = asked.length;
+    await pass(30_000);
+    expect(asked).toHaveLength(tries);
+    // A fila mudou: mede de novo.
+    layout.bottom = 900;
+    queue(1);
+    await pass(50);
+    expect(photos()).toHaveLength(1);
+    // Mudou só a altura (letra, faixa de aviso): percebe no render seguinte, em até 1 s.
+    layout.bottom = 1081;
+    await pass(1_000);
+    expect(photos()).toEqual([]);
+    // Saiu a faixa de aviso de cima do painel: tenta de novo.
+    Object.assign(layout, { top: 0, bottom: 1025 });
+    await pass(1_000);
+    await pass(50);
+    expect(photos()).toHaveLength(1);
+    // Senha mais larga que o quadro (letra ampliada).
+    const wide = vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(200);
+    await pass(1_000);
+    expect(photos()).toEqual([]);
+    wide.mockRestore();
+    spy.mockRestore();
+  });
+
+  it('a vitrine que volta confere a foto de novo: pode ter saído do ar enquanto não havia lugar', async () => {
+    withPhoto('101');
+    await openBoard();
+    expect(photos()).toHaveLength(1);
+    resize(700, 1080);
+    await pass(50);
+    expect(photos()).toEqual([]);
+    broken.add(url(byCode('101')));
+    resize(1920, 1080);
+    await pass(50);
+    expect(asked).toHaveLength(2);
+    expect(photos()).toEqual([]);
+  });
+
+  it('GPT r1 P3-01: com a vitrine escondida pela fila, não troca de prato nem busca foto', async () => {
+    withPhoto('101', '102');
+    queue(32);
+    await openBoard();
+    await pass(60_000);
+    expect(asked).toEqual([]);
+    expect(photos()).toEqual([]);
   });
 });

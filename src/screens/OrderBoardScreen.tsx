@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Bike, ChefHat, Expand, Minimize, ShoppingBag, Volume2, VolumeX } from 'lucide-react';
 import { BrandLogo } from '../components/Brand';
 import { ProductShowcase } from '../components/ProductShowcase';
@@ -45,7 +45,8 @@ export function OrderBoardScreen() {
   const [fullscreen, setFullscreen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [view, setView] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
-  const showcase = useShowcase(SHOWCASE_MS);
+  // Fila e tela em que as senhas, medidas, não couberam ao lado da vitrine.
+  const [crowded, setCrowded] = useState<{ board: string; top: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   // Quando cada pedido apareceu como pronto nesta tela (para destacar e chamar uma vez só).
   const readySince = useRef(new Map<string, number>());
@@ -55,6 +56,25 @@ export function OrderBoardScreen() {
     () => buildBoard([...deliveryBoardEntries(orders), ...qrBoardEntries(orderItems, tables, allOrders), ...pickupBoardEntries(allOrders, orderItems, tables)]),
     [orders, orderItems, tables, allOrders],
   );
+
+  const board = JSON.stringify([view, fullscreen, ready.map((e) => [e.key, e.number, e.courierLabel]), preparing.map((e) => [e.key, e.number])]);
+  const showcase = useShowcase(SHOWCASE_MS, boardHasRoomForShowcase(ready.length, preparing.length, view) && crowded?.board !== board);
+
+  // Mede as senhas antes de a tela ser pintada, a cada render (há um por segundo): letra ampliada, "Mesa 12" em duas
+  // linhas ou a faixa de sem internet mudam a altura sem mudar a janela. Não coube: a vitrine só volta a ser tentada
+  // quando a fila, a janela ou o que está acima do painel mudar, então a tela não fica alternando.
+  useLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const box = root.getBoundingClientRect();
+    const top = Math.round(fullscreen ? 0 : box.top + window.scrollY);
+    if (!showcase) {
+      if (crowded && crowded.top !== top) setCrowded(null);
+      return;
+    }
+    const cut = [...root.querySelectorAll('[data-senha]')].some((card) => top + card.getBoundingClientRect().bottom - box.top > window.innerHeight || card.scrollWidth > card.clientWidth + 1);
+    if (cut) setCrowded({ board, top });
+  });
 
   useEffect(() => {
     const seen = readySince.current;
@@ -103,7 +123,7 @@ export function OrderBoardScreen() {
       </h2>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
         {preparing.map((entry) => (
-          <div key={entry.key} className="rounded-2xl border border-slate-200 bg-surface px-4 py-3 text-center">
+          <div key={entry.key} data-senha className="rounded-2xl border border-slate-200 bg-surface px-4 py-3 text-center">
             <div className="text-5xl font-black tabular-nums text-slate-800">{entry.number}</div>
             <div className="truncate text-lg text-slate-500">{entry.subtitle}</div>
           </div>
@@ -124,6 +144,7 @@ export function OrderBoardScreen() {
           return (
             <div
               key={entry.key}
+              data-senha
               className={`rounded-2xl border-2 px-4 py-3 text-center ${fresh ? 'animate-pulse-ring border-stone bg-stone text-white' : 'border-stone/60 bg-stone/15'}`}
             >
               <div className="text-6xl font-black tabular-nums">{entry.number}</div>
@@ -160,7 +181,7 @@ export function OrderBoardScreen() {
         </button>
       </header>
 
-      {showcase && boardHasRoomForShowcase(ready.length, preparing.length, view) ? (
+      {showcase ? (
         <div className="grid flex-1 grid-cols-2">
           <ProductShowcase product={showcase} />
           <div className="flex flex-col [&>section]:flex-auto">

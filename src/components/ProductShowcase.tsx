@@ -15,9 +15,9 @@ export function ProductShowcase({ product, className = '', top, children }: { pr
   const icon = useTcheStore((s) => s.categories.find((c) => c.id === product.category_id)?.icon_name ?? null);
   return (
     <div className={`relative flex flex-col justify-between overflow-hidden bg-neutral-950 text-white ${className}`}>
-      {/* A key troca o <img> junto com o prato: no mesmo <img>, o navegador deixa a foto do prato anterior na tela até a nova chegar. */}
+      {/* A key troca o <img> junto com a foto: no mesmo <img>, o navegador deixa a anterior na tela até a nova chegar. */}
       <ProductPhoto
-        key={product.id}
+        key={product.photo_path}
         photo={product.photo_path}
         className={FRAME}
         fallback={<span className={`${FRAME} grid place-items-center bg-brasa text-white/30`}><CategoryIcon name={icon} className="h-40 w-40" /></span>}
