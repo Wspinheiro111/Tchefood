@@ -117,7 +117,7 @@ const pull = (cloud: ReturnType<typeof fakeCloud>, id: string) => act(() => useT
   products: mergeRows(st().products, [{ ...now(id), photo_path: cloud.photos.get(id), photo_pending: undefined }], new Set(), MERGE.products),
 }));
 /** Escolhe a foto no cadastro, como o editor faz ao salvar. */
-const choosePhoto = (id: string, photo_path: string | null) => act(() => { expect(st().saveProduct({ ...now(id), photo_path })).toMatchObject({ ok: true }); });
+const choosePhoto = (id: string, photo_path: string | null) => act(() => { expect(st().saveProduct({ ...now(id), photo_path, photo_seen: photoLib.cloudPathOf(now(id), now(id).photo_path ?? null) })).toMatchObject({ ok: true }); });
 const toasts = () => useToast.getState().toasts.map((t) => t.text).join(' | ');
 
 beforeEach(() => {
@@ -176,7 +176,7 @@ describe('regras da foto', () => {
   it('GPT r1 P2-01: link de outro domínio, com caminho e ids certos, não entra no cadastro, não vem da nuvem e não vira endereço', () => {
     const p = product();
     const fora = `https://site-de-fora.com/storage/v1/object/public/product-photos/${pathOf(p)}`;
-    expect(st().saveProduct({ ...p, photo_path: fora })).toMatchObject({ ok: false });
+    expect(st().saveProduct({ ...p, photo_path: fora, photo_seen: null })).toMatchObject({ ok: false, error: expect.stringMatching(/Foto inválida/) });
     expect(mergeRows([p], [{ ...p, photo_path: fora }], new Set(), MERGE.products)[0]!.photo_path).toBeNull();
     expect(knownPhotoUrl(fora, CFG.url)).toBeNull();
     // Mesmo que já estivesse gravado no aparelho, a tela mostra o ícone em vez de abrir o site.
@@ -205,13 +205,28 @@ describe('cadastro no store', () => {
     patch(p.id, { photo_path: pathOf(p) });
     const { photo_path: _drop, ...semFoto } = now(p.id);
     expect(st().saveProduct({ ...semFoto, name: 'Outro nome' })).toMatchObject({ ok: true, data: { photo_path: pathOf(p), photo_pending: null } });
-    expect(st().saveProduct({ ...now(p.id), photo_path: 'idb:qualquer' })).toMatchObject({ ok: false });
-    expect(st().saveProduct({ ...now(p.id), photo_path: pathOf(p, ID_B) })).toMatchObject({ ok: false });
+    expect(st().saveProduct({ ...now(p.id), photo_path: 'idb:qualquer', photo_seen: pathOf(p) })).toMatchObject({ ok: false, error: expect.stringMatching(/Foto inválida/) });
+    expect(st().saveProduct({ ...now(p.id), photo_path: pathOf(p, ID_B), photo_seen: pathOf(p) })).toMatchObject({ ok: false, error: expect.stringMatching(/Foto inválida/) });
     expect(now(p.id).photo_path).toBe(pathOf(p));
     st().logout();
     st().login('1111');
-    expect(st().saveProduct({ ...now(p.id), photo_path: null })).toMatchObject({ ok: false });
+    expect(st().saveProduct({ ...now(p.id), photo_path: null, photo_seen: pathOf(p) })).toMatchObject({ ok: false });
     expect(now(p.id).photo_path).toBe(pathOf(p));
+  });
+
+  it('GPT r2 P2-94-R2-01: trocar ou remover só vale por cima da foto que a pessoa viu; se for outra, ou se ninguém disser qual, nada é salvo', () => {
+    const p = product();
+    patch(p.id, { photo_path: pathOf(p, ID_B) });
+    const antes = st().products;
+    for (const photo_path of [`idb:${ID}`, null]) for (const visto of [{ photo_seen: pathOf(p) }, { photo_seen: null }, {}]) {
+      expect(st().saveProduct({ ...now(p.id), name: 'Outro nome', photo_path, ...visto })).toMatchObject({ ok: false, error: expect.stringMatching(/A foto deste produto mudou/) });
+    }
+    expect(st().products).toBe(antes);
+    expect(st().outbox).toEqual([]);
+    expect(st().saveProduct({ ...now(p.id), photo_path: `idb:${ID}`, photo_seen: pathOf(p, ID_B) })).toMatchObject({ ok: true });
+    expect(now(p.id)).toMatchObject({ photo_path: `idb:${ID}`, photo_pending: { base: pathOf(p, ID_B) } });
+    expect(now(p.id)).not.toHaveProperty('photo_seen');
+    expect(body(lastProductEvent())).not.toHaveProperty('photo_seen');
   });
 
   it('a troca guarda a foto que a nuvem tinha; trocar de novo antes de enviar mantém a mesma; desfazer tira a pendência', () => {
@@ -829,6 +844,37 @@ describe('telas', () => {
     expect(now(p.id).photo_path).toBe(pathOf(p, ID_B));
     fireEvent.click(saveBtn());
     await waitFor(() => expect(now(p.id).photo_pending).toEqual({ base: pathOf(p, ID_B) }));
+  });
+
+  it.each(['troca', 'remove'] as const)('GPT r2 P2-94-R2-01: B %s a foto enquanto a daqui é gravada no aparelho: a de B fica até a pessoa confirmar', async (deB) => {
+    vi.spyOn(photoLib, 'preparePhoto').mockResolvedValue(jpeg('de A'));
+    const grava = photoLib.storePhoto;
+    let solta = () => undefined as void;
+    vi.spyOn(photoLib, 'storePhoto').mockImplementation(async (b) => { await new Promise<void>((r) => { solta = r; }); return grava(b); });
+    connect();
+    const p = product();
+    patch(p.id, { photo_path: pathOf(p) });
+    const cloud = fakeCloud(now(p.id));
+    vi.stubGlobal('fetch', cloud.fetch);
+    openEditor(now(p.id));
+    choose();
+    await waitFor(() => expect(screen.getByAltText('Foto do produto').getAttribute('src')).toMatch(/^blob:/));
+    fireEvent.click(saveBtn());
+    await waitFor(() => expect(photoLib.storePhoto).toHaveBeenCalledTimes(1));
+    const fotoB = deB === 'troca' ? pathOf(p, ID_B) : null;
+    cloud.photos.set(p.id, fotoB);
+    pull(cloud, p.id);
+    await act(async () => { solta(); });
+    await screen.findByText(/Outro aparelho mudou a foto deste produto/);
+    expect(now(p.id)).toMatchObject({ photo_path: fotoB, photo_pending: null });
+    expect(cloud.photos.get(p.id)).toBe(fotoB);
+    await waitFor(() => expect(disk.size).toBe(0));
+    // Confirmou, já sabendo da mudança: agora a daqui vale por cima.
+    fireEvent.click(saveBtn());
+    await waitFor(() => expect(photoLib.storePhoto).toHaveBeenCalledTimes(2));
+    await act(async () => { solta(); });
+    await waitFor(() => expect(cloud.photos.get(p.id)).not.toBe(fotoB));
+    await waitFor(() => expect(now(p.id)).toMatchObject({ photo_path: cloud.photos.get(p.id), photo_pending: null }));
   });
 
   it('com o conflito aberto, o cadastro mostra o aviso e não deixa trocar nem remover a foto', async () => {

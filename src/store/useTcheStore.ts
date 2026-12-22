@@ -720,7 +720,11 @@ interface Actions {
   importPurchaseInvoice: (xml: string, decisions: PurchaseItemDecision[]) => ActionResult<PurchaseImportPlan>;
   // Etapa 0 — cadastros
   saveCategory: (draft: CategoryDraft) => ActionResult<Category>;
-  saveProduct: (draft: Omit<ProductDraft, 'id'> & { id?: UUID }) => ActionResult<Product>;
+  /**
+   * `photo_seen`: a foto que a pessoa viu quando decidiu trocar (cloudPathOf). Trocar ou remover a foto de um produto que
+   * já existe só vale por cima dela: se mudou nesse meio-tempo, nada é salvo.
+   */
+  saveProduct: (draft: Omit<ProductDraft, 'id'> & { id?: UUID; photo_seen?: string | null }) => ActionResult<Product>;
   setProductAvailable: (productId: UUID, available: boolean) => ActionResult<Product>;
   /** A nuvem respondeu ao envio da foto `sent` (null = remoção): `cloudPath` é a foto que ela tem agora. */
   applyCloudPhoto: (productId: UUID, sent: string | null, cloudPath: string | null) => void;
@@ -4538,6 +4542,9 @@ export const useTcheStore = create<TcheState>()(
           if (photo !== photoBefore) {
             if (!isNewPhotoRef(photo)) return fail('Foto inválida. Escolha a foto de novo.');
             if (existing && hasPhotoConflict(existing)) return fail('Outro aparelho também mudou a foto deste produto. Escolha qual fica, na lista de produtos, antes de trocar de novo.');
+            // Conferida aqui, no mesmo passo que grava: entre a pessoa ver a foto e o cadastro sair, a leitura da nuvem pode
+            // ter trazido a de outro aparelho, e a troca daqui viraria "por cima dela" sem ninguém ter visto.
+            if (existing && draft.photo_seen !== cloudPathOf(existing, photoBefore)) return fail('A foto deste produto mudou antes de salvar. Confira a foto de agora e salve de novo.');
             // A foto não vai na fila com o cadastro: fica pendente sobre a que a nuvem tinha, até sendProductPhoto.
             const base = existing?.photo_pending ? existing.photo_pending.base : photoBefore;
             // A que sai daqui pode já ter chegado à nuvem com a resposta perdida: sem guardar isso, remover a foto

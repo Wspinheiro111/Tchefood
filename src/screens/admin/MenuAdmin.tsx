@@ -335,18 +335,14 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
   // A foto pode mudar com esta tela aberta (leitura da nuvem, envio terminando): aqui aparece sempre a de agora.
   const live = useTcheStore((s) => s.products.find((p) => p.id === product?.id));
   const livePhoto = live?.photo_path ?? null;
-  const photoInCloud = live ? cloudPathOf(live, livePhoto) : null;
-  const [seenPhoto, setSeenPhoto] = useState(photoInCloud);
+  /** A foto que a pessoa viu ao abrir (ou no aviso de que ela mudou): a troca só vale por cima dela. */
+  const [seenPhoto, setSeenPhoto] = useState(live ? cloudPathOf(live, livePhoto) : null);
   const up = <K extends keyof ProductForm>(k: K, v: ProductForm[K]) => setF((x) => ({ ...x, [k]: v }));
 
   const save = async () => {
     if (saving || preparing) return;
     const price = parseMoneyInput(f.price);
     if (Number.isNaN(price)) return setError('Preço inválido. Use o formato 49,90.');
-    if (photo.kind !== 'keep' && photoInCloud !== seenPhoto) {
-      setSeenPhoto(photoInCloud);
-      return setError(`Outro aparelho mudou a foto deste produto enquanto esta tela estava aberta (agora ${photoInCloud ? 'há outra foto' : 'está sem foto'}). Nada foi salvo. Toque em Salvar de novo para ${photo.kind === 'new' ? 'usar a sua' : 'deixar sem foto'}.`);
-    }
     // A foto nova é gravada no aparelho antes do cadastro que aponta para ela.
     let newRef: string | null = null;
     if (photo.kind === 'new') {
@@ -376,11 +372,16 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
       cfop: f.cfop,
       csosn_cst: f.csosn_cst,
       unit: f.unit,
-      ...(photo.kind === 'keep' ? {} : { photo_path: newRef }),
+      ...(photo.kind === 'keep' ? {} : { photo_path: newRef, photo_seen: seenPhoto }),
     });
     if (!res.ok) {
       void deletePhoto(newRef);
-      return setError(res.error);
+      // Só conta como vista depois deste aviso: o próximo Salvar já vale por cima da foto de agora.
+      const current = useTcheStore.getState().products.find((p) => p.id === product?.id);
+      const inCloud = current ? cloudPathOf(current, current.photo_path ?? null) : seenPhoto;
+      if (photo.kind === 'keep' || inCloud === seenPhoto) return setError(res.error);
+      setSeenPhoto(inCloud);
+      return setError(`Outro aparelho mudou a foto deste produto enquanto esta tela estava aberta (agora ${inCloud ? 'há outra foto' : 'está sem foto'}). Nada foi salvo. Toque em Salvar de novo para ${photo.kind === 'new' ? 'usar a sua' : 'deixar sem foto'}.`);
     }
     if (photo.kind !== 'keep') void discardPhoto(livePhoto);
     if (photo.kind !== 'keep' && useTcheStore.getState().cloud) {
