@@ -5,6 +5,7 @@ import { can } from '../lib/permissions';
 import { buildSyncRequest, flushOutbox, serverOrder, needsRefresh, sanitizePayload, signInDevice, tenantFromJwt, type FetchLike } from '../lib/sync/supabaseSync';
 import { parseMoneyInput } from '../screens/admin/fields';
 import { isQrSelfService } from '../data/seed';
+import { uuid } from '../lib/ids';
 import type { PriceSchedule, Product, SyncEvent } from '../types';
 
 const st = () => useTcheStore.getState();
@@ -384,7 +385,9 @@ describe('loja nova', () => {
   });
 
   it('começa do zero com o proprietário e o usuário do QR', () => {
-    const seedTerminalIds = st().terminals.map((t) => t.id);
+    // Uma maquininha cadastrada de verdade no aparelho, além das 4 da demonstração.
+    const point = { ...st().terminals[0]!, id: uuid(), name: 'Point Salão', serial_number: 'MP-SERIAL', acquirer: 'MERCADO_PAGO' as const };
+    useTcheStore.setState({ terminals: [...st().terminals, point] });
     useTcheStore.setState({ orders: st().orders.map((o) => (o.status === 'OPEN' || o.status === 'PAYING' ? { ...o, status: 'CLOSED' as const } : o)) });
     login(OWNER);
     expect(st().startNewStore({ tenant, owner_name: 'Zé', owner_pin: '4826' }, { managerPin: MANAGER, reason: 'Sair da demonstração' })).toMatchObject({ ok: false });
@@ -395,14 +398,13 @@ describe('loja nova', () => {
     expect(st().staff.map((u) => u.role).sort()).toEqual(['OWNER', 'WAITER']);
     expect(st().staff.some(isQrSelfService)).toBe(true);
     expect(st().staff.every((u) => u.tenant_id === st().tenant.id)).toBe(true);
-    // Maquininhas do aparelho continuam (sem elas o TEF POS Sem Fio não cobra cartão).
-    expect(st().terminals.length).toBeGreaterThan(0);
-    expect(st().terminals.every((t) => t.tenant_id === st().tenant.id)).toBe(true);
-    // Id novo por loja: o mesmo id da demonstração colidiria entre lojas na nuvem.
-    expect(st().terminals.some((t) => seedTerminalIds.includes(t.id))).toBe(false);
-    const terms = st().terminals.length;
+    // As maquininhas da demonstração não existem e ficam de fora; a cadastrada no aparelho continua, com id novo
+    // (o mesmo id colidiria entre lojas na nuvem).
+    expect(st().terminals.map((t) => t.serial_number)).toEqual(['MP-SERIAL']);
+    expect(st().terminals[0]).toMatchObject({ tenant_id: st().tenant.id, name: 'Point Salão' });
+    expect(st().terminals[0]!.id).not.toBe(point.id);
     // Proprietário, usuário do QR e STORE_RESET sobem juntos (tchefood_start_store).
-    expect(st().outbox.map((e) => e.table)).toEqual(['tenants', 'staff_users', ...Array(terms).fill('pos_terminals'), 'dining_tables', 'dining_tables']);
+    expect(st().outbox.map((e) => e.table)).toEqual(['tenants', 'staff_users', 'pos_terminals', 'dining_tables', 'dining_tables']);
     const qr = st().staff.find(isQrSelfService)!;
     expect(st().outbox[1]!.store_start).toMatchObject({ qr_user_id: qr.id, reason: 'Sair da demonstração' });
     expect(st().auditLogs.map((l) => l.action_type)).toEqual(['STORE_RESET']);

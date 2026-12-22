@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Keyboard, Plug, Scale } from 'lucide-react';
-import { useTcheStore } from '../store/useTcheStore';
+import { isDemoStore, useTcheStore } from '../store/useTcheStore';
 import type { Product } from '../types';
 import { computeItemTotal, formatBRL } from '../lib/money';
 import { computeNetWeight, readStable, SimulatedScale, webSerialAvailable, WebSerialScale, type ScaleReader, type ScaleReading } from '../lib/scale';
@@ -17,12 +17,13 @@ const TARE_PRESETS = [
 ];
 
 /**
- * Lançar Buffet a Quilo: lê a balança (Toledo/Filizola pela serial ou o
- * simulador), desconta a tara do prato e manda o prato pesado para a bandeja.
+ * Lançar Buffet a Quilo: lê a balança (Toledo/Filizola pela serial ou, só na
+ * loja de demonstração, o simulador), desconta a tara do prato e manda o prato pesado para a bandeja.
  */
 export function ScaleSheet({ orderId, open, onClose }: { orderId: string; open: boolean; onClose: () => void }) {
   const products = useTcheStore((s) => s.products);
   const addWeighed = useTcheStore((s) => s.addWeighedToTray);
+  const demo = useTcheStore(isDemoStore);
   const weighable = products.filter((p) => p.sold_by_weight && p.available);
   const [productId, setProductId] = useState<string>(weighable[0]?.id ?? '');
   const product: Product | undefined = weighable.find((p) => p.id === productId) ?? weighable[0];
@@ -137,8 +138,9 @@ export function ScaleSheet({ orderId, open, onClose }: { orderId: string; open: 
         <div className={`text-5xl font-black tabular-nums ${display.tone === 'error' ? 'text-rose-500' : 'text-emerald-500'}`}>{display.text}<span className="ml-1 text-xl">kg</span></div>
       </div>
 
-      <div className="mb-3 grid grid-cols-2 gap-2">
-        <Btn size="lg" variant="gold" disabled={busy} onClick={simulate}><Scale className="h-5 w-5" /> Ler balança (simulada)</Btn>
+      <div className={`mb-3 grid gap-2 ${demo ? 'grid-cols-2' : ''}`}>
+        {/* Peso sorteado: só na demonstração. Loja real lê a balança de verdade ou digita o peso. */}
+        {demo && <Btn size="lg" variant="gold" disabled={busy} onClick={simulate}><Scale className="h-5 w-5" /> Ler balança (simulada)</Btn>}
         <Btn size="lg" variant="secondary" disabled={busy || !webSerialAvailable()} onClick={connectSerial} title={webSerialAvailable() ? 'Toledo/Filizola pela porta serial/USB' : 'Navegador sem Web Serial'}>
           <Plug className="h-5 w-5" /> Balança USB/Serial
         </Btn>

@@ -3,9 +3,10 @@
  *
  * Todas as cobranças passam por IPaymentTerminalDriver. Os drivers reais
  * (StonePosDriver / PagBankPlugPagDriver) tentam primeiro o hardware/SDK
- * nativo; quando ele não existe (navegador comum, demonstração), delegam ao
- * MockTerminalDriver, que renderiza a maquininha interativa na tela e
- * devolve NSU, cAut e bandeira gerados como na adquirente real.
+ * nativo; quando ele não existe, só a loja de demonstração delega a cobrança ao
+ * MockTerminalDriver, que renderiza a maquininha interativa na tela e devolve
+ * NSU, cAut e bandeira gerados. Loja real sem maquininha não cobra cartão: NSU
+ * e autorização nunca são inventados (auditoria geral de 22/12/2026, P0-1).
  */
 import { create } from 'zustand';
 import type { AcquirerType, OperationMode, PaymentMethod, PosTerminal } from '../../types';
@@ -120,6 +121,12 @@ export interface IPaymentTerminalDriver {
   readonly acquirer: AcquirerType;
   readonly mode: OperationMode;
   readonly terminal: PosTerminal | null;
+  /**
+   * Motivo pelo qual este driver não tem como cobrar agora (nenhuma maquininha de verdade e loja que não é a de
+   * demonstração), ou null. A tela pergunta antes de reservar ou travar qualquer coisa: nada foi enviado. Driver
+   * que sempre fala com uma maquininha (Point) não implementa.
+   */
+  chargeUnavailable?(): string | null;
   /** Dispara a cobrança e resolve quando a maquininha aprova/recusa. */
   charge(req: ChargeRequest): Promise<TerminalResult>;
   /** Imprime texto puro na bobina térmica de 58mm (32 colunas). */
@@ -132,6 +139,12 @@ export interface IPaymentTerminalDriver {
 // Barramento entre drivers e o simulador visual
 // ---------------------------------------------------------------------------
 export type Chassis = 'STONE' | 'PAGBANK';
+
+/** Marca da maquininha em que o app está rodando (ponte do APK); fora dela, Stone. */
+export function deviceChassis(): Chassis {
+  const w = (typeof window === 'undefined' ? {} : window) as unknown as { StoneBridge?: { pay?: unknown }; PlugPagBridge?: { doPayment?: unknown } };
+  return w.PlugPagBridge?.doPayment && !w.StoneBridge?.pay ? 'PAGBANK' : 'STONE';
+}
 
 export interface PendingCharge {
   request: ChargeRequest;
@@ -172,7 +185,7 @@ export const useTerminalBus = create<TerminalBus>((set, get) => ({
   pending: null,
   printQueue: [],
   simulatorOpen: false,
-  chassis: 'STONE',
+  chassis: deviceChassis(),
   setChassis: (c) => set({ chassis: c }),
   openSimulator: (c) => set({ simulatorOpen: true, ...(c ? { chassis: c } : {}) }),
   closeSimulator: () => {
@@ -282,11 +295,27 @@ export class MockTerminalDriver implements IPaymentTerminalDriver {
     readonly chassis: Chassis,
     readonly mode: OperationMode,
     readonly terminal: PosTerminal | null,
+    /** Só a loja de demonstração aprova no simulador; sem dizer, não aprova. A impressão na tela vale sempre. */
+    private readonly simulateCharge = false,
   ) {
     this.acquirer = chassis;
   }
 
+  chargeUnavailable(): string | null {
+    if (this.simulateCharge) return null;
+    return this.mode === 'TEF_POS_WIRELESS'
+      ? `A maquininha ${this.terminal?.name ?? 'escolhida'} ainda não recebe cobrança por este sistema. Nada foi cobrado.`
+      : `Nenhuma maquininha ${this.chassis === 'PAGBANK' ? 'PagBank' : 'Stone'} ligada a este aparelho. Nada foi cobrado.`;
+  }
+
   charge(request: ChargeRequest): Promise<TerminalResult> {
+    // Segunda barreira: quem chamar sem perguntar antes também não abre o simulador.
+    const unavailable = this.chargeUnavailable();
+    if (unavailable) {
+      return Promise.resolve({
+        status: 'DECLINED', acquirer: this.chassis, reason: unavailable, terminal_serial: this.terminal?.serial_number ?? `${this.chassis}-EMBEDDED`, terminal_id: this.terminal?.id ?? null,
+      });
+    }
     return new Promise<TerminalResult>((resolve) => {
       useTerminalBus.getState().submit({ request, chassis: this.chassis, mode: this.mode, terminal: this.terminal, resolve });
     });
@@ -780,8 +809,14 @@ export class StonePosDriver implements IPaymentTerminalDriver {
   constructor(
     readonly mode: OperationMode,
     readonly terminal: PosTerminal | null,
+    simulateCharge = false,
   ) {
-    this.fallback = new MockTerminalDriver('STONE', mode, terminal);
+    this.fallback = new MockTerminalDriver('STONE', mode, terminal, simulateCharge);
+  }
+
+  chargeUnavailable(): string | null {
+    const bridge = (window as unknown as { StoneBridge?: StoneBridge }).StoneBridge;
+    return this.mode === 'SMARTPOS_EMBEDDED' && bridge?.pay ? null : this.fallback.chargeUnavailable();
   }
 
   /**
@@ -913,8 +948,8 @@ export class StonePosDriver implements IPaymentTerminalDriver {
       }, () => review('IDEMPOTENCY_CONFLICT'));
     }
     // TEF POS Sem Fio: em produção a cobrança vai para a fila do terminal
-    // (serial STONE-01/02) via Stone Connect. Sem credenciais, o terminal
-    // físico é simulado na tela pelo MockTerminalDriver.
+    // via Stone Connect. Enquanto isso não existe, o terminal físico é simulado
+    // na tela pelo MockTerminalDriver, só na loja de demonstração.
     return this.fallback.charge(req);
   }
 
@@ -969,8 +1004,13 @@ export class PagBankPlugPagDriver implements IPaymentTerminalDriver {
   constructor(
     readonly mode: OperationMode,
     readonly terminal: PosTerminal | null,
+    simulateCharge = false,
   ) {
-    this.fallback = new MockTerminalDriver('PAGBANK', mode, terminal);
+    this.fallback = new MockTerminalDriver('PAGBANK', mode, terminal, simulateCharge);
+  }
+
+  chargeUnavailable(): string | null {
+    return this.mode === 'SMARTPOS_EMBEDDED' && this.bridge()?.doPayment ? null : this.fallback.chargeUnavailable();
   }
 
   private bridge(): PlugPagBridge | undefined {
@@ -980,7 +1020,7 @@ export class PagBankPlugPagDriver implements IPaymentTerminalDriver {
   async charge(req: ChargeRequest): Promise<TerminalResult> {
     const bridge = this.bridge();
     // A ponte PlugPag cobra no próprio aparelho: só vale no modo SmartPOS embarcado.
-    // Em TEF POS Sem Fio a cobrança vai para a maquininha escolhida (simulada sem credenciais).
+    // Em TEF POS Sem Fio a cobrança vai para a maquininha escolhida (simulada só na loja de demonstração).
     if (this.mode !== 'SMARTPOS_EMBEDDED' || !bridge?.doPayment) return this.fallback.charge(req);
     const doPayment = bridge.doPayment.bind(bridge);
     const serial = this.terminal?.serial_number ?? 'PAGBANK-EMBEDDED';
@@ -1088,11 +1128,14 @@ export function guardApproved(result: TerminalResult, req: ChargeRequest): Termi
   };
 }
 
-/** Fábrica: escolhe o driver certo para o terminal/modo selecionado. */
-export function createDriver(params: { terminal: PosTerminal | null; chassis: Chassis; mode: OperationMode }): IPaymentTerminalDriver {
+/**
+ * Fábrica: escolhe o driver certo para o terminal/modo selecionado. `demoStore` libera a cobrança no simulador
+ * (só a loja de demonstração); sem ele, o que não tem maquininha de verdade não cobra.
+ */
+export function createDriver(params: { terminal: PosTerminal | null; chassis: Chassis; mode: OperationMode; demoStore: boolean }): IPaymentTerminalDriver {
   const acquirer = params.terminal?.acquirer ?? params.chassis;
-  if (acquirer === 'PAGBANK') return new PagBankPlugPagDriver(params.mode, params.terminal);
-  if (acquirer === 'STONE') return new StonePosDriver(params.mode, params.terminal);
+  if (acquirer === 'PAGBANK') return new PagBankPlugPagDriver(params.mode, params.terminal, params.demoStore);
+  if (acquirer === 'STONE') return new StonePosDriver(params.mode, params.terminal, params.demoStore);
   if (acquirer === 'MERCADO_PAGO') {
     // A Point é comandada pela nuvem (Edge Function point-charge). Import tardio: o módulo da nuvem lê o store.
     return new MercadoPagoPointDriver(params.mode, params.terminal, {
@@ -1108,5 +1151,5 @@ export function createDriver(params: { terminal: PosTerminal | null; chassis: Ch
       prepareOrder: async (orderId) => (await import('../sync/useCloudSync')).ensureOrderSynced(orderId),
     });
   }
-  return new MockTerminalDriver(params.chassis, params.mode, params.terminal);
+  return new MockTerminalDriver(params.chassis, params.mode, params.terminal, params.demoStore);
 }

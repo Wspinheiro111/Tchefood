@@ -87,7 +87,7 @@ import { can, PERMISSION_LABEL } from '../lib/permissions';
 import { nowISO, stableUuid, uuid } from '../lib/ids';
 import { MAX_REVIEW_COMMENT } from '../lib/reviews';
 import { getStorageStatus, idbPersistStorage, storedOnlyInMemory } from '../lib/idbStorage';
-import { createSeedData, DEMO_TENANT_ID, isQrSelfService, KIOSK_TABLE_ID, QR_SELF_SERVICE_PIN, SEED_STAFF, SEED_TENANT } from '../data/seed';
+import { createSeedData, DEMO_TENANT_ID, isQrSelfService, KIOSK_TABLE_ID, QR_SELF_SERVICE_PIN, SEED_STAFF, SEED_TENANT, SEED_TERMINALS } from '../data/seed';
 import { nextPickupNumber, sanitizePickupName } from '../lib/kiosk';
 import { clearReviewHold, getReviewHold, getReviewHoldByKey, reviewHoldKey, setReviewHold } from '../lib/payments/reviewHolds';
 import type { ServerOrderSnapshot } from '../lib/payments/pointPaymentsServer';
@@ -1480,6 +1480,14 @@ export function isRealFiscalStore(s: { cloud: CloudSession | null; cloudTenantId
   // Qualquer outra loja (id diferente do exemplo) veio da nuvem ou é loja própria: mesmo sem o vínculo
   // gravado (aparelho de versão anterior, desconectado antes da atualização), nunca gera chave simulada.
   return s.tenant.id !== DEMO_TENANT_ID;
+}
+
+/**
+ * Loja de demonstração (dados de exemplo, nunca ligada à nuvem)? Só nela valem a maquininha e a balança
+ * simuladas: em loja real, aprovação ou peso de mentira viram dinheiro e venda registrados.
+ */
+export function isDemoStore(s: { cloud: CloudSession | null; cloudTenantId?: UUID | null; tenant: { id: UUID } }): boolean {
+  return !isRealFiscalStore(s);
 }
 
 /**
@@ -4898,7 +4906,9 @@ export const useTcheStore = create<TcheState>()(
           };
           const ownerCheck = validateStaff(owner, [], { ...owner });
           if (!ownerCheck.ok) return ownerCheck;
-          const terminals: PosTerminal[] = state.terminals.map((t) => ({ ...t, id: uuid(), tenant_id: tenantId }));
+          // As maquininhas de exemplo não existem: a loja nova só leva as cadastradas de verdade neste aparelho.
+          const demoSerials = new Set(SEED_TERMINALS.map((t) => t.serial_number));
+          const terminals: PosTerminal[] = state.terminals.filter((t) => !demoSerials.has(t.serial_number)).map((t) => ({ ...t, id: uuid(), tenant_id: tenantId }));
           // Cada loja tem o seu usuário técnico do Cardápio QR (id próprio, mesmo PIN não digitável).
           const qrUser: StaffUser = {
             id: uuid(),
@@ -4928,8 +4938,8 @@ export const useTcheStore = create<TcheState>()(
           set({
             tenant,
             staff: [owner, qrUser],
-            // As maquininhas deste aparelho continuam cadastradas (sem elas o modo TEF POS
-            // Sem Fio não cobraria cartão), com id novo e enviadas à nuvem antes de qualquer pagamento.
+            // As maquininhas cadastradas neste aparelho continuam, com id novo e enviadas à nuvem antes de
+            // qualquer pagamento; as da demonstração ficam de fora.
             terminals,
             categories: [],
             products: [],

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Banknote, CheckCircle2, CreditCard, Divide, ListChecks, QrCode as QrIcon, Radio, Smartphone, Wallet } from 'lucide-react';
-import { awaitPersisted, NFCE_ALREADY_ISSUED, useTcheStore } from '../store/useTcheStore';
+import { awaitPersisted, isDemoStore, NFCE_ALREADY_ISSUED, useTcheStore } from '../store/useTcheStore';
 import type { ActionResult, OperationMode, Payment } from '../types';
 import { computeEqualShare, computeItemsShare, formatBRL, round2, toCents } from '../lib/money';
-import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, stoneAckProceeds, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
+import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, stoneAckProceeds, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, deviceChassis, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
 import { cardReceiptLines, conferenceLines } from '../lib/receipts';
 import { uuid } from '../lib/ids';
 import { getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
@@ -93,9 +93,9 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
   const [freeRaw, setFreeRaw] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [method, setMethod] = useState<Method>('CREDIT');
-  const [opMode, setOpMode] = useState<OperationMode>(s.tenant.default_mode);
+  const [opMode, setOpMode] = useState<OperationMode>(s.terminals.length === 0 ? 'SMARTPOS_EMBEDDED' : s.tenant.default_mode);
   const [terminalId, setTerminalId] = useState<string>(s.terminals.find((t) => t.online)?.id ?? '');
-  const [chassis, setChassis] = useState<Chassis>('STONE');
+  const [chassis, setChassis] = useState<Chassis>(deviceChassis);
   const [cashGiven, setCashGiven] = useState('');
   const [busy, setBusy] = useState(false);
   const [closedOrderId, setClosedOrderId] = useState<string | null>(null);
@@ -271,7 +271,10 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
 
     if (reviewHold) return toast.error('Há uma cobrança sem confirmação. Confira o extrato da maquininha antes de cobrar de novo.');
     if (opMode === 'TEF_POS_WIRELESS' && (!terminal || !terminal.online)) return toast.error('Selecione uma maquininha online.');
-    const driver = createDriver({ terminal: opMode === 'TEF_POS_WIRELESS' ? terminal : null, chassis: opMode === 'TEF_POS_WIRELESS' ? (terminal?.acquirer === 'PAGBANK' ? 'PAGBANK' : 'STONE') : chassis, mode: opMode });
+    const driver = createDriver({ terminal: opMode === 'TEF_POS_WIRELESS' ? terminal : null, chassis: opMode === 'TEF_POS_WIRELESS' ? (terminal?.acquirer === 'PAGBANK' ? 'PAGBANK' : 'STONE') : chassis, mode: opMode, demoStore: isDemoStore(useTcheStore.getState()) });
+    // Sem maquininha de verdade: nada é reservado, travado nem registrado como recusa.
+    const unavailable = driver.chargeUnavailable?.();
+    if (unavailable) return toast.error(unavailable);
     const req: ChargeRequest = { request_id: uuid(), idempotency_key, amount, method, table_label: table.label, order_id: orderId, description, item_ids: itemIds };
     const lock = s.beginTerminalCharge(orderId, req.request_id, amount);
     if (!lock.ok) return toast.error(lock.error);
@@ -571,6 +574,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
           </div>
           {opMode === 'TEF_POS_WIRELESS' ? (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {s.terminals.length === 0 && <p className="p-2 text-sm text-slate-700 sm:col-span-2">Nenhuma maquininha cadastrada nesta loja. O dono ou o gerente cadastra na Retaguarda.</p>}
               {s.terminals.map((t) => (
                 <button key={t.id} disabled={!t.online} onClick={() => setTerminalId(t.id)} className={`flex min-h-touch-lg items-center justify-between rounded-xl border-2 px-3 text-left disabled:opacity-40 ${terminalId === t.id ? 'border-ouro bg-ouro/10' : 'border-slate-200 bg-base'}`}>
                   <span>
