@@ -34,7 +34,7 @@ class FakeImage {
   decode = () => Promise.resolve();
   set src(u: string) {
     pending.delete(this);
-    if (!u.includes('/product-photos/')) return;
+    if (!u.includes('/product-photos/') && !u.startsWith('blob:')) return;
     asked.push(u);
     pending.add(this);
     if (!silent.has(u)) queueMicrotask(() => this.answer(!broken.has(u)));
@@ -66,6 +66,30 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+/** IndexedDB que não responde até `answer()`; daí em diante entrega o arquivo na hora. O link lido fica guardado no módulo: uma foto por teste. */
+function stuckDisk() {
+  const waiting: (() => void)[] = [];
+  let stuck = true;
+  let reads = 0;
+  URL.createObjectURL = () => 'blob:local';
+  URL.revokeObjectURL = () => undefined;
+  const later = (f: () => void) => { if (stuck) waiting.push(f); else queueMicrotask(f); };
+  const transaction = () => {
+    const tx: { oncomplete?: () => void; objectStore?: unknown } = {};
+    tx.objectStore = () => ({ get: () => { queueMicrotask(() => tx.oncomplete?.()); return { result: new Blob(['foto']) }; }, delete: () => { queueMicrotask(() => tx.oncomplete?.()); return {}; } });
+    return tx;
+  };
+  vi.stubGlobal('indexedDB', {
+    open: () => {
+      reads++;
+      const req: { result: unknown; onsuccess?: () => void } = { result: { transaction, close: () => undefined } };
+      later(() => req.onsuccess?.());
+      return req;
+    },
+  });
+  return { ref: `idb:${crypto.randomUUID()}`, reads: () => reads, answer: () => { stuck = false; waiting.splice(0).forEach((f) => f()); } };
+}
 
 describe('quais pratos entram na vitrine', () => {
   it('só com foto, no cardápio, não esgotado, fora da balança e de categoria ativa', () => {
@@ -453,6 +477,37 @@ describe('painel de TV', () => {
     expect(photos()).toEqual([]);
   });
 
+  it('GPT r3 P2-01: o arquivo da foto do aparelho nunca responde: em 10 s entra o próximo prato, e a resposta atrasada não muda a tela', async () => {
+    const disk = stuckDisk();
+    edit('101', { photo_path: disk.ref });
+    withPhoto('102');
+    await openBoard();
+    await pass(9_000);
+    expect(photos()).toEqual([]);
+    await pass(1_500);
+    expect(photos()).toEqual([url(byCode('102'))]);
+    disk.answer();
+    await pass(50);
+    expect(photos()).toEqual([url(byCode('102'))]);
+    expect(asked).toEqual([url(byCode('102'))]);
+    // O arquivo respondeu: na vez dele, o prato entra.
+    await pass(8_100);
+    expect(document.querySelector('img[src="blob:local"]')).toBeTruthy();
+  });
+
+  it('GPT r3 P2-01: só a foto presa: a tela fica como era e a próxima tentativa sai em 30 s', async () => {
+    const disk = stuckDisk();
+    edit('101', { photo_path: disk.ref });
+    await openBoard();
+    await pass(10_100);
+    expect(disk.reads()).toBe(1);
+    disk.answer();
+    await pass(28_000);
+    expect(document.querySelector('img[src="blob:local"]')).toBeNull();
+    await pass(2_500);
+    expect(document.querySelector('img[src="blob:local"]')).toBeTruthy();
+  });
+
   it('GPT r1 P3-01: com a vitrine escondida pela fila, não troca de prato nem busca foto', async () => {
     withPhoto('101', '102');
     queue(32);
@@ -495,5 +550,49 @@ describe('photoOpens (conferência antes de a foto entrar na vitrine)', () => {
     expect(await photoOpens(path(byCode('101')), CLOUD, stop.signal)).toBe(false);
     expect(asked).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(timers);
+  });
+
+  it('GPT r3 P2-01: leitura do arquivo que não responde: desiste em 10 s, ou na hora se for cancelada', async () => {
+    const disk = stuckDisk();
+    await pass(10_000); // os relógios da própria loja vencem antes
+    const timers = vi.getTimerCount();
+    const answers: string[] = [];
+    void photoOpens(disk.ref, null).then((ok) => answers.push(`limite ${ok}`));
+    const stop = new AbortController();
+    void photoOpens(disk.ref, null, stop.signal).then((ok) => answers.push(`cancelada ${ok}`));
+    await pass(5_000);
+    expect(answers).toEqual([]);
+    stop.abort();
+    await pass(0);
+    expect(answers).toEqual(['cancelada false']);
+    expect(vi.getTimerCount()).toBe(timers + 1);
+    await pass(5_000);
+    expect(answers).toEqual(['cancelada false', 'limite false']);
+    expect(vi.getTimerCount()).toBe(timers);
+    // Resposta atrasada: não abre imagem nenhuma, e a tentativa seguinte já encontra o link.
+    const opened = vi.spyOn(FakeImage.prototype, 'answer');
+    disk.answer();
+    await pass(50);
+    expect(opened).not.toHaveBeenCalled();
+    expect(await photoOpens(disk.ref, null)).toBe(true);
+    expect(disk.reads()).toBe(2);
+  });
+
+  it('GPT r3 P2-01: os 10 s contam a leitura do arquivo e a imagem juntas; erro ao montar o link não espera', async () => {
+    const disk = stuckDisk();
+    silent.add('blob:local');
+    let answer: boolean | undefined;
+    void photoOpens(disk.ref, null).then((ok) => { answer = ok; });
+    await pass(6_000);
+    disk.answer();
+    await pass(3_900);
+    expect([asked, answer]).toEqual([['blob:local'], undefined]);
+    await pass(200);
+    expect(answer).toBe(false);
+    expect(pending.size).toBe(0);
+    const other = stuckDisk();
+    other.answer();
+    URL.createObjectURL = () => { throw new Error('sem memória'); };
+    expect(await photoOpens(other.ref, null)).toBe(false);
   });
 });

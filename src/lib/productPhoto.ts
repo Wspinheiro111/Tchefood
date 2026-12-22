@@ -215,25 +215,40 @@ export async function resolvePhotoUrl(ref: string): Promise<string | null> {
 
 const PHOTO_OPEN_MS = 10_000;
 
-/** A foto abre agora neste aparelho? Não: arquivo que sumiu daqui, sem internet e fora do cache, link que não responde ou `signal` cancelado. */
-export async function photoOpens(ref: string, cloudUrl: string | null, signal?: AbortSignal): Promise<boolean> {
-  const src = knownPhotoUrl(ref, cloudUrl) ?? (isLocalPhoto(ref) ? await resolvePhotoUrl(ref).catch(() => null) : null);
-  if (!src || signal?.aborted) return false;
+/**
+ * A foto abre agora neste aparelho? Não: arquivo que sumiu daqui, sem internet e fora do cache, ou `signal` cancelado.
+ * O limite vale para a conferência inteira, com a leitura do arquivo no aparelho. Leitura que responde depois dele não
+ * muda mais esta resposta; o link dela fica pronto para a próxima tentativa.
+ */
+export function photoOpens(ref: string, cloudUrl: string | null, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
   return new Promise((resolve) => {
-    const img = new Image();
+    let over = false;
+    let img: HTMLImageElement | null = null;
     const done = (ok: boolean) => {
+      over = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
-      img.onload = img.onerror = null;
-      if (!ok) img.src = ''; // ainda baixando: o navegador larga o pedido
+      if (img) {
+        img.onload = img.onerror = null;
+        if (!ok) img.src = ''; // ainda baixando: o navegador larga o pedido
+      }
       resolve(ok);
     };
     const cancel = () => done(false);
     const timer = setTimeout(cancel, PHOTO_OPEN_MS);
     signal?.addEventListener('abort', cancel);
-    img.onload = () => done(true);
-    img.onerror = cancel;
-    img.src = src;
+    const open = (src: string | null) => {
+      if (over) return;
+      if (!src) return cancel();
+      img = new Image();
+      img.onload = () => done(true);
+      img.onerror = cancel;
+      img.src = src;
+    };
+    const known = knownPhotoUrl(ref, cloudUrl);
+    if (known) open(known);
+    else resolvePhotoUrl(ref).then(open, () => open(null));
   });
 }
 

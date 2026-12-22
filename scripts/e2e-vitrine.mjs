@@ -1,4 +1,4 @@
-// Teste em navegador REAL (Chromium via Playwright) da vitrine do totem e do painel de TV (PR #95, GPT rodadas 1 e 2).
+// Teste em navegador REAL (Chromium via Playwright) da vitrine do totem e do painel de TV (PR #95, GPT rodadas 1 a 3).
 // Uso: npx vite --port 5199 & node scripts/e2e-vitrine.mjs [url]   (servidor de desenvolvimento: o teste monta a loja pelo store)
 // O jsdom não carrega imagem nem calcula altura: aqui as fotos falham de verdade e as senhas são medidas na tela.
 import { createRequire } from 'node:module';
@@ -51,6 +51,34 @@ const vitrine = (page) => page.evaluate(() => {
 const esperaFoto = async (page) => {
   for (let t = 0; t < 4000; t += 100) { if ((await vitrine(page))?.foto) return true; await page.waitForTimeout(100); }
   return false;
+};
+/** Foto só deste aparelho (101), com a leitura presa: outra gravação aberta no mesmo IndexedDB. Devolve como soltar. */
+const prenderArquivo = async (page) => {
+  await page.evaluate(async ({ FOTO, PIXEL }) => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('tchefood-product-photos', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('photos');
+      req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
+    });
+    const loja = db.transaction('photos', 'readwrite').objectStore('photos');
+    loja.put(new Blob([Uint8Array.from(atob(PIXEL), (c) => c.charCodeAt(0))], { type: 'image/png' }), FOTO);
+    window.__soltar = false;
+    const segurar = () => { if (window.__soltar) return db.close(); loja.get('x').onsuccess = segurar; };
+    segurar();
+    const { useTcheStore } = await import('/src/store/useTcheStore.ts');
+    useTcheStore.setState((s) => ({ products: s.products.map((p) => (p.code === '101' ? { ...p, photo_path: `idb:${FOTO}` } : p)) }));
+  }, { FOTO, PIXEL: PIXEL.toString('base64') });
+  return () => page.evaluate(() => { window.__soltar = true; });
+};
+/** Prato na vitrine com foto aberta (da nuvem ou do aparelho), ou null. */
+const prato = (page) => page.evaluate(() => {
+  const box = document.querySelector('.bg-neutral-950.overflow-hidden');
+  return box && box.querySelector('img[src^="blob:"], img[src*="product-photos"]')?.naturalWidth ? box.querySelector('.text-5xl').textContent : null;
+});
+const esperaPrato = async (page, nome, ms) => {
+  const inicio = Date.now();
+  while (Date.now() - inicio < ms) { if ((await prato(page)) === nome) return Date.now() - inicio; await page.waitForTimeout(100); }
+  return null;
 };
 const painel = (page) => page.getByRole('button', { name: 'Painel TV' }).first().click();
 
@@ -125,6 +153,26 @@ async () => {
   await page.setViewportSize({ width: 700, height: 1080 });
   await page.waitForTimeout(500);
   check('TV, vitrine escondida no meio da conferência: o navegador encerra o pedido da foto', abertos === 1 && pedidos > 1 && encerrados === pedidos, `${encerrados} de ${pedidos} encerrados`);
+  await fechar();
+},
+async () => {
+  const { page, nomes, fechar } = await abrir('8888', ['102'], {});
+  const soltar = await prenderArquivo(page);
+  await painel(page);
+  const t = await esperaPrato(page, nomes['102'].name, 20_000);
+  check('TV, arquivo da foto do aparelho não responde: em 10 s entra o próximo prato', t !== null && t > 8000 && t < 13_000, `${t} ms`);
+  await soltar();
+  check('TV, o arquivo voltou a responder: o prato dele entra na vez', (await esperaPrato(page, nomes['101'].name, 20_000)) !== null);
+  await fechar();
+},
+async () => {
+  const { page, nomes, fechar } = await abrir('4444', [], {});
+  const soltar = await prenderArquivo(page);
+  await page.waitForTimeout(12_000);
+  await soltar();
+  await page.waitForTimeout(2000);
+  check('totem, só a foto presa: tela parada de antes, e a resposta atrasada não muda a tela', !(await prato(page)) && (await page.getByText('Bem-vindo ao').count()) === 1);
+  check('totem, a vitrine entra na tentativa seguinte', (await esperaPrato(page, nomes['101'].name, 32_000)) !== null);
   await fechar();
 },
 ];
