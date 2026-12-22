@@ -15,13 +15,17 @@ export function useSettingsFailure(store: SettingsStore) {
 }
 
 /**
- * A parte da tela que depende de um ajuste salvo no aparelho. Se ele não abriu, no lugar dela aparece o aviso, para
- * ninguém ver conta feita com o padrão nem gravar por cima; o resto do app segue funcionando (GPT, rodada 2 do PR #92).
+ * A parte da tela que depende de um ajuste salvo no aparelho. Enquanto ele abre, ela espera; se ele não abriu, no lugar
+ * dela aparece o aviso. Ninguém vê conta feita com o padrão nem muda o que ainda vai ser trocado pelo que está salvo, e o
+ * resto do app segue funcionando (GPT, rodadas 2 e 3 do PR #92).
  */
 export function SettingsGate({ store, what, children }: { store: SettingsStore; what: string; children: ReactNode }) {
   const failure = useSettingsFailure(store);
   const [confirming, setConfirming] = useState(false);
   if (!failure) return <>{children}</>;
+  if (failure.reason === 'loading') {
+    return <p role="status" className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">Abrindo {what}…</p>;
+  }
   const reopen = () => {
     setConfirming(false);
     void store.persist.rehydrate();

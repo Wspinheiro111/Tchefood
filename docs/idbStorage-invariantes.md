@@ -45,7 +45,7 @@ C. **`select` (getItem) só conclui numa seleção estável**: depois de qualque
 | `select`, 6 seleções instáveis | devolve o mais novo visto, provisório | nada apagado; gravação recusada | r25 P2-04, **r26 P2-02** |
 | Chave antiga `::copia` trocada por outra instância | nunca removida por `retire` | conteúdo novo continua lá e é candidato | **r26 P2-01a/b** |
 | Hidratação do Zustand + gravação automática | grava o estado hidratado só se a seleção foi estável | ver provisório | r24 P2-01 e r25 P2-03 com a store real |
-| `removeItem` (só escritor) | primeiro a transação de exclusão no IndexedDB termina; só então saem a memória, as cópias, os conflitos e a marca `::gravado`. IndexedDB que não lê ou não apaga: lança `StorageNotWritableError` e nada muda, nem no disco nem na sessão | decisão explícita de limpar a loja, que acontece inteira ou não acontece: a cópia pode ser o único lugar com as vendas mais novas | **#92 r1 P2-01, r2 P0** |
+| `removeItem` (só escritor) | primeiro a transação de exclusão no IndexedDB termina; só então saem a memória, as cópias, os conflitos e a marca `::gravado`. IndexedDB que não lê ou não apaga: lança `StorageNotWritableError` e nada muda, nem no disco nem na sessão | decisão explícita de limpar a loja, que acontece inteira ou não acontece: a cópia pode ser o único lugar com as vendas mais novas. Se o IndexedDB apagou e o localStorage recusou a limpeza, o que ficou lá continua (não perde nada, mas pode voltar a abrir) e não há erro: tratar isso antes de criar um chamador de produção | **#92 r1 P2-01, r2 P0** |
 
 ## O que foi antecipado para o piloto (rodada 29)
 
@@ -155,6 +155,11 @@ Testes: `src/__tests__/naoPerderVendas.test.tsx`.
   ações que o mudam são recusadas (`SETTINGS_LOCKED`) e o `SettingsGate` põe o aviso no lugar das telas que fazem conta com ele
   (Taxas e recebíveis, Fechamento anual, "quanto sobra", metas, campanha de retorno, cadastro AR), com "Tentar de novo". Começar do
   zero, em dois toques, só com os motivos `unknown` e `missing`.
+- **Ajuste auxiliar ainda abrindo** (motivo `loading`; GPT, rodada 3 do PR #92). Do início da hidratação (`onRehydrateStorage` →
+  `settingsRehydration`) até o estado lido ser migrado e aplicado, inclusive no "Tentar de novo", as telas mostram "Abrindo…" e as
+  ações são recusadas (`SETTINGS_LOADING`): a memória ainda tem o padrão, e a mudança seria trocada pelo que estava salvo. Com duas
+  aberturas ao mesmo tempo, só a última a terminar libera. O store de um ajuste novo precisa usar `idbSettingsStorage`,
+  `settingsRehydration` e `settingsLocked` nas ações, e o `SettingsGate` nas telas.
 - **Sem IndexedDB** (WebView antiga) o localStorage é o armazenamento e segue a mesma regra (`localOnly`).
 - **Demonstração embutida em outra página** (iframe em que o navegador nega o localStorage por política, `deniedInFrame`): nada pode
   ser lido nem gravado ali, então ela abre sem a pergunta de aparelho novo, só na memória. Nenhuma loja opera nesse estado: o PIN só

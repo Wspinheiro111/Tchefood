@@ -227,6 +227,13 @@ let broken: 'não' | 'abre' | 'lê' = 'não';
 let writesFail = false;
 /** Chaves cuja leitura falha com o resto do banco funcionando. */
 const brokenKeys = new Set<string>();
+/** Chaves cuja leitura não termina enquanto estiverem aqui (ver `release`). */
+const heldKeys = new Set<string>();
+const heldReads: (() => void)[] = [];
+function release() {
+  heldKeys.clear();
+  for (const go of heldReads.splice(0)) go();
+}
 function fakeIndexedDB() {
   const db = {
     objectStoreNames: { contains: () => true },
@@ -237,7 +244,7 @@ function fakeIndexedDB() {
       const request = (run: () => unknown, key: string) => {
         left++;
         const req: { onsuccess?: () => void; onerror?: () => void; result?: unknown; error?: unknown } = {};
-        setTimeout(() => {
+        const start = () => setTimeout(() => {
           if (t.error) return; // transação abortada: o resto dela não acontece
           if ((mode === 'readonly' && (broken === 'lê' || brokenKeys.has(key))) || (mode === 'readwrite' && writesFail)) {
             req.error = t.error = new DOMException('disco com defeito', 'UnknownError');
@@ -250,6 +257,8 @@ function fakeIndexedDB() {
           req.onsuccess?.();
           setTimeout(() => { if (--left === 0) t.oncomplete?.(); }, 0);
         }, 0);
+        if (mode === 'readonly' && heldKeys.has(key)) heldReads.push(start);
+        else start();
         return req;
       };
       t.objectStore = () => ({
@@ -774,6 +783,7 @@ describe('GPT, rodada 2 do PR #92: excluir sem confirmação, ajuste auxiliar co
   });
   afterEach(() => {
     brokenKeys.clear();
+    release();
     Storage.prototype.setItem = realSet;
     Storage.prototype.removeItem = realRemove;
     vi.restoreAllMocks();
@@ -984,6 +994,110 @@ describe('GPT, rodada 2 do PR #92: excluir sem confirmação, ajuste auxiliar co
       expect(document.body.textContent).toContain('1,99%');
       expect(fees.getState().dailyGoals[1]).toBe(1500);
       expect(disk.get(FEES)).toBe(saved[FEES]);
+    });
+
+    // GPT, rodada 3 do PR #92, P2-01: com a leitura ainda correndo, a mudança era aceita e depois trocada pelo que foi lido.
+    it('taxas e metas ainda abrindo: a tela espera, a mudança é recusada, e só vale depois de aplicado o que estava salvo', async () => {
+      const { saved, today } = await saveSettings();
+      heldKeys.add(FEES);
+      const { S, store, idb, fees } = await openAll();
+      S.getState().login('4826');
+      expect(idb.getStorageStatus()).toBe('ok');
+      expect(fees.persist.hasHydrated()).toBe(false);
+      const { BackOffice: Office } = await import('../screens/BackOffice');
+      render(createElement(Office));
+      expect(screen.getByText('Como está o dia?')).toBeTruthy();
+      expect(screen.queryByText('Meta do dia')).toBeNull();
+      for (const tab of ['Painel do dono', 'Fechamento anual', 'Clientes & Cashback', 'Taxas e recebíveis']) {
+        fireEvent.click(screen.getByRole('button', { name: tab }));
+        expect(screen.getByRole('status').textContent).toMatch(/^Abrindo /);
+        expect(screen.queryByRole('alert')).toBeNull();
+      }
+      const f = fees.getState();
+      const before = JSON.stringify(f);
+      for (const err of [
+        f.setDailyGoal(1, 10), f.saveFeeRule({ ...rule, method: 'PIX' }), f.setAppCommission('IFOOD', 1), f.adoptLegacyFees(day.tenantId), f.discardLegacyFees(),
+        f.restoreLegacyFees(), f.saveWinbackCampaign(f.winbackCampaign),
+      ]) expect(err).toMatch(/Ainda abrindo .*Nada foi mudado/);
+      f.removeFeeRule('x');
+      f.markWinbackSent('x');
+      expect(JSON.stringify(fees.getState())).toBe(before);
+      // A operação não espera por elas.
+      sellOneMore(S, today);
+      expect(await store.awaitPersisted()).toBe(true);
+      await act(async () => { release(); await tick(80); });
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(document.body.textContent).toContain('1,99%');
+      expect(fees.getState().dailyGoals[1]).toBe(1500);
+      expect(disk.get(FEES)).toBe(saved[FEES]);
+      expect(fees.getState().setDailyGoal(2, 999)).toBeNull();
+      await tick(80);
+      const again = await openAll();
+      expect(again.fees.getState().dailyGoals).toMatchObject({ 1: 1500, 2: 999 });
+    });
+
+    it('cardápio AR ainda abrindo: idem, e nada entra na fila da nuvem', async () => {
+      await saveSettings();
+      heldKeys.add(AR);
+      const { S, idb, ar } = await openAll();
+      S.getState().login('4826');
+      expect(idb.getStorageStatus()).toBe('ok');
+      const { MenuAdmin } = await import('../screens/admin/MenuAdmin');
+      render(createElement(MenuAdmin));
+      fireEvent.click(screen.getByRole('button', { name: /3D|AR/ }));
+      expect(screen.getByRole('status').textContent).toMatch(/^Abrindo os modelos 3D salvos/);
+      const outbox = S.getState().outbox;
+      expect(ar.getState().saveArModel(model(day.sodaId))).toMatchObject({ ok: false, error: expect.stringMatching(/Ainda abrindo/) });
+      expect(ar.getState().removeArModel(day.xisId)).toMatchObject({ ok: false, error: expect.stringMatching(/Ainda abrindo/) });
+      expect(S.getState().outbox).toBe(outbox);
+      await act(async () => { release(); await tick(80); });
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(ar.getState().arModels.map((m) => m.product_id)).toEqual([day.xisId]);
+      expect(ar.getState().saveArModel(model(day.sodaId))).toMatchObject({ ok: true });
+      await tick(80);
+      const again = await openAll();
+      expect(again.ar.getState().arModels.map((m) => m.product_id)).toEqual([day.xisId, day.sodaId]);
+    });
+
+    it('Tentar de novo: enquanto lê não há outro toque, e o ajuste só é liberado com o que estava salvo já na memória', async () => {
+      const { saved } = await saveSettings();
+      brokenKeys.add(FEES);
+      const { S, idb, fees } = await openAll();
+      S.getState().login('4826');
+      const { SettingsGate } = await import('../components/SettingsGate');
+      render(createElement(SettingsGate, { store: fees, what: 'as taxas', children: 'tela das taxas' }));
+      brokenKeys.clear();
+      heldKeys.add(FEES);
+      const freed: unknown[] = [];
+      const off = idb.subscribeStorageStatus(() => { if (!idb.settingsFailure(FEES)) freed.push(fees.getState().dailyGoals[1]); });
+      fireEvent.click(screen.getByRole('button', { name: 'Tentar de novo' }));
+      expect(screen.queryAllByRole('button')).toEqual([]);
+      expect(screen.getByRole('status').textContent).toMatch(/^Abrindo as taxas/);
+      expect(fees.getState().setDailyGoal(1, 10)).toMatch(/Ainda abrindo/);
+      await act(async () => { release(); await tick(80); });
+      off();
+      expect(freed.length).toBeGreaterThan(0);
+      expect(new Set(freed)).toEqual(new Set([1500]));
+      expect(screen.getByText('tela das taxas')).toBeTruthy();
+      expect(disk.get(FEES)).toBe(saved[FEES]);
+    });
+
+    it('duas aberturas ao mesmo tempo: só libera quando a última termina', async () => {
+      await saveSettings();
+      const { idb, fees } = await openAll();
+      heldKeys.add(FEES);
+      void fees.persist.rehydrate();
+      await tick();
+      heldKeys.clear(); // a segunda lê normalmente; a primeira segue presa
+      await fees.persist.rehydrate();
+      await tick();
+      expect(idb.settingsFailure(FEES)).toMatchObject({ reason: 'loading' });
+      expect(fees.getState().setDailyGoal(1, 10)).toMatch(/Ainda abrindo/);
+      release();
+      await tick(80);
+      expect(idb.settingsFailure(FEES)).toBeNull();
+      expect(fees.getState().setDailyGoal(1, 10)).toBeNull();
+      await tick(80);
     });
 
     it('"não havia nada salvo" por engano: o que foi mudado não cobre o que estava salvo, e a operação não para', async () => {

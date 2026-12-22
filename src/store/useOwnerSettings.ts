@@ -7,7 +7,7 @@
  */
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import { idbSettingsStorage, settingsFailure, settingsRehydration, SETTINGS_LOCKED } from '../lib/idbStorage';
+import { idbSettingsStorage, settingsLocked, settingsRehydration } from '../lib/idbStorage';
 import { round2 } from '../lib/money';
 import { validateFeeRule, type FeeRule } from '../lib/cardFees';
 import { nowISO, uuid } from '../lib/ids';
@@ -168,8 +168,8 @@ export function useStoreFees(): StoreFees {
 }
 
 const STORE_NAME = 'tchefood-owner-settings';
-/** O que está salvo não abriu: nenhuma mudança é aceita, porque a memória tem só o padrão (ver `settingsFailure`). */
-const locked = (): boolean => settingsFailure(STORE_NAME) !== null;
+/** Enquanto o que está salvo não abriu, nenhuma mudança é aceita: a memória tem só o padrão (ver `settingsLocked`). */
+const locked = () => settingsLocked(STORE_NAME);
 
 const DEFAULT_CAMPAIGN: WinbackCampaign = { template: DEFAULT_WINBACK_TEMPLATE, offer: '10% de desconto', coupon: 'VOLTA10' };
 
@@ -178,7 +178,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
     (set) => ({
       dailyGoals: NO_GOALS,
       setDailyGoal: (weekday, value) => {
-        if (locked()) return SETTINGS_LOCKED;
+        if (locked()) return locked();
         if (!Number.isInteger(weekday) || weekday < 0 || weekday > 6) return 'Dia da semana inválido.';
         if (value !== null && (!Number.isFinite(value) || value <= 0 || value > MAX_DAILY_GOAL)) return 'Informe uma meta maior que zero.';
         set((s) => ({ dailyGoals: { ...s.dailyGoals, [weekday]: value === null ? null : round2(value) } }));
@@ -189,7 +189,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
       legacyOrigin: null,
       legacyConfirmedTenantId: null,
       adoptLegacyFees: (tenantId) => {
-        if (locked()) return SETTINGS_LOCKED;
+        if (locked()) return locked();
         if (!currentIsOwner()) return 'Só o proprietário confirma de qual loja são as taxas antigas.';
         if (tenantId !== currentTenantId()) return 'Só dá para trazer as taxas antigas para a loja que está neste aparelho.';
         let err: string | null = null;
@@ -215,7 +215,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
       },
       legacyArchive: [],
       discardLegacyFees: () => {
-        if (locked()) return SETTINGS_LOCKED;
+        if (locked()) return locked();
         if (!currentIsManager()) return NOT_MANAGER;
         let err: string | null = null;
         set((s) => {
@@ -230,7 +230,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
         return err;
       },
       restoreLegacyFees: () => {
-        if (locked()) return SETTINGS_LOCKED;
+        if (locked()) return locked();
         if (!currentIsManager()) return NOT_MANAGER;
         let err: string | null = null;
         set((s) => {
@@ -249,7 +249,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
         return err;
       },
       saveFeeRule: (input) => {
-        if (locked()) return SETTINGS_LOCKED;
+        if (locked()) return locked();
         const rule: FeeRule = {
           id: input.id ?? uuid(),
           acquirer: input.acquirer,
@@ -283,7 +283,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
         });
       },
       setAppCommission: (channel, pct) => {
-        if (locked()) return SETTINGS_LOCKED;
+        if (locked()) return locked();
         if (pct !== null && (!Number.isFinite(pct) || pct < 0 || pct > 50)) return 'Comissão entre 0% e 50%.';
         const tenantId = currentTenantId();
         set((s) => {
@@ -294,7 +294,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
       },
       winbackCampaign: DEFAULT_CAMPAIGN,
       saveWinbackCampaign: (c) => {
-        if (locked()) return SETTINGS_LOCKED;
+        if (locked()) return locked();
         const err = validateCampaign(c);
         if (err) return err;
         set({ winbackCampaign: { template: c.template.trim(), offer: c.offer.trim(), coupon: normalizeCouponCode(c.coupon)! } });

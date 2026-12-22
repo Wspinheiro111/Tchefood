@@ -7,7 +7,7 @@
  */
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import { idbSettingsStorage, settingsFailure, settingsRehydration, SETTINGS_LOCKED } from '../lib/idbStorage';
+import { idbSettingsStorage, settingsLocked, settingsRehydration } from '../lib/idbStorage';
 import { nowISO, uuid } from '../lib/ids';
 import { AR_EVENTS_KEEP, normalizeComponents, validateArModel, type ArModelDraft } from '../lib/ar/arModels';
 import { PIZZA_DEMO_COMPONENTS, PIZZA_DEMO_DIAMETER_CM, PIZZA_DEMO_EXPLODE_ANIMATION, PIZZA_DEMO_GLB } from '../lib/ar/pizzaDemo';
@@ -51,7 +51,8 @@ function enqueue(table: SyncEvent['table'], op: SyncEvent['op'], row: { id: UUID
 const STORE_NAME = 'tchefood-ar';
 
 function canManage(): ActionResult {
-  if (settingsFailure(STORE_NAME)) return fail(SETTINGS_LOCKED); // com os modelos salvos sem abrir, salvar criaria repetido na nuvem
+  const locked = settingsLocked(STORE_NAME);
+  if (locked) return fail(locked); // com os modelos salvos sem abrir, salvar criaria repetido na nuvem
   return selectCan(useTcheStore.getState(), 'MENU_MANAGE') ? { ok: true, data: undefined } : fail('Sem permissão para alterar o cardápio.');
 }
 

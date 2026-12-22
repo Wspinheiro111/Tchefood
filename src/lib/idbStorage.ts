@@ -248,10 +248,21 @@ export function clearLoadFailed(k: string) {
 }
 /** Falha ao abrir os dados da operação, para a tela cheia: o motivo e o texto técnico para o suporte. */
 export const loadFailure = (): { reason: LoadFailureReason; detail: string } | null => [...loadFailures].find(([k]) => ofOperation(k))?.[1] ?? null;
+/** Ajustes auxiliares com abertura em andamento, e quantas: do início da hidratação até o estado lido ser aplicado. */
+const settingsOpening = new Map<string, number>();
+const LOADING = { reason: 'loading', detail: '' } as const;
 /** O ajuste auxiliar `k` não pode ser usado nem mudado agora, e por quê (null: está aberto). */
-export const settingsFailure = (k: string): { reason: LoadFailureReason; detail: string } | null => loadFailures.get(k) ?? null;
+export const settingsFailure = (k: string): { reason: LoadFailureReason | 'loading'; detail: string } | null =>
+  settingsOpening.has(k) ? LOADING : loadFailures.get(k) ?? null;
 /** Resposta das ações que mudam um ajuste auxiliar enquanto ele não abre. */
 export const SETTINGS_LOCKED = 'O que está salvo aqui não abriu neste aparelho. Nada foi mudado: toque em Tentar de novo na tela ou reabra o app.';
+export const SETTINGS_LOADING = 'Ainda abrindo o que está salvo neste aparelho. Nada foi mudado: espere um instante e tente de novo.';
+/** Por que as ações de `k` são recusadas agora (null: pode mudar). */
+export function settingsLocked(k: string): string | null {
+  const failure = settingsFailure(k);
+  if (!failure) return null;
+  return failure.reason === 'loading' ? SETTINGS_LOADING : SETTINGS_LOCKED;
+}
 /** Chaves que alguém confirmou, na tela, que começam do zero (ver `confirmNewDevice`). */
 const confirmedNewKeys = new Set<string>();
 /**
@@ -888,14 +899,25 @@ export const idbSettingsStorage: StateStorage = {
 };
 
 /**
- * Para o `onRehydrateStorage` de um ajuste auxiliar (recebe só o erro): o que foi lido mas não dá para usar trava o ajuste,
- * como o que não foi lido. O persist chama de novo com o erro de um ouvinte depois de uma abertura boa: aí ele já está aberto.
+ * Para o `onRehydrateStorage` de um ajuste auxiliar: chamada no início de cada abertura, devolve o que o persist chama no
+ * fim (recebe só o erro), depois de ler, migrar e aplicar o estado. Entre os dois o ajuste está ABRINDO: ninguém o usa nem
+ * o muda, porque a memória ainda não tem o que está salvo, e a mudança seria trocada por ele sem aviso (GPT, rodada 3 do
+ * PR #92). O que foi lido mas não dá para usar trava o ajuste, como o que não foi lido. O persist chama de novo com o erro
+ * de um ouvinte depois de uma abertura boa: aí ela já terminou.
  */
 export function settingsRehydration(k: string): (error: unknown) => void {
-  let opened = false;
+  settingsKeys.add(k);
+  settingsOpening.set(k, (settingsOpening.get(k) ?? 0) + 1);
+  refreshStatus();
+  let finished = false;
   return (error) => {
-    if (error && !opened) markLoadFailed(k, error);
-    opened ||= !error;
+    if (finished) return;
+    finished = true;
+    const others = settingsOpening.get(k)! - 1;
+    if (others > 0) settingsOpening.set(k, others);
+    else settingsOpening.delete(k);
+    if (error) markLoadFailed(k, error);
+    else refreshStatus();
   };
 }
 
