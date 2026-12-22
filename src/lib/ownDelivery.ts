@@ -96,6 +96,7 @@ export function settlementPreview(courierId: string, deliveries: readonly OwnDel
 
 export function validateZone(z: Pick<DeliveryZone, 'name' | 'fee' | 'eta_minutes'>): string | null {
   if (z.name.trim().length < 2) return 'Informe o nome do bairro.';
+  if (Number.isNaN(z.fee)) return 'Informe a taxa de entrega (0,00 se o bairro não paga taxa).';
   if (!Number.isFinite(z.fee) || z.fee < 0 || z.fee > MAX_DELIVERY_FEE) return `Taxa entre R$ 0,00 e R$ ${MAX_DELIVERY_FEE},00.`;
   if (!Number.isInteger(z.eta_minutes) || z.eta_minutes < 5 || z.eta_minutes > 240) return 'Tempo de entrega entre 5 e 240 minutos.';
   return null;
@@ -104,6 +105,7 @@ export function validateZone(z: Pick<DeliveryZone, 'name' | 'fee' | 'eta_minutes
 export function validateCourier(c: Pick<Courier, 'name' | 'phone' | 'fee_per_delivery'>): string | null {
   if (c.name.trim().length < 2) return 'Informe o nome do entregador.';
   if (c.phone !== null && c.phone !== '' && !normalizePhone(c.phone)) return 'Telefone com DDD (ou deixe em branco).';
+  if (Number.isNaN(c.fee_per_delivery)) return 'Informe o ganho por entrega (0,00 se não recebe por entrega).';
   if (!Number.isFinite(c.fee_per_delivery) || c.fee_per_delivery < 0 || c.fee_per_delivery > MAX_COURIER_FEE) return `Valor por entrega entre R$ 0,00 e R$ ${MAX_COURIER_FEE},00.`;
   return null;
 }

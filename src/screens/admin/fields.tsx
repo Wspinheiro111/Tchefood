@@ -62,12 +62,11 @@ export function FormError({ error }: { error: string | null }) {
   return <p className="mb-3 rounded-lg bg-brasa/20 p-2 text-sm font-semibold text-rose-700">{error}</p>;
 }
 
-/**
- * Lê valor em reais digitado no padrão brasileiro ("1.234,50") ou com ponto ("12.5").
- * Devolve NaN quando não é número; a regra de 2 casas fica no validador do cadastro.
- */
-export function parseMoneyInput(v: string): number {
-  const t = v.trim().replace(/^R\$\s*/, '');
+export { parseMoneyInput } from '../../lib/moneyInput';
+
+/** Número com vírgula ou ponto que não é dinheiro (percentual, centímetros). NaN quando não é número. */
+export function parseDecimalInput(v: string): number {
+  const t = v.trim();
   if (t === '') return NaN;
   const normalized = t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t;
   if (!/^-?\d+(\.\d+)?$/.test(normalized)) return NaN;

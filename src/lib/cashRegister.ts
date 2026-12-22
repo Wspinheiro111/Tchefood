@@ -101,13 +101,7 @@ export function ownerCashOutside(
   return sessions.length > 0 || cloudRanges.length > 0 ? cashOutsideSessions(payments, sessions, since, now, cloudRanges) : undefined;
 }
 
-/** Valor digitado na tela ("1.234,56" ou "1234.56") em reais; NaN se não for número. */
-export function parseMoneyInput(raw: string): number {
-  const t = raw.trim().replace(/\s|R\$/g, '');
-  if (t === '') return NaN;
-  const normalized = t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t;
-  return /^\d+(\.\d{1,2})?$/.test(normalized) ? Number(normalized) : NaN;
-}
+export { parseMoneyInput } from './moneyInput';
 
 export function validCashAmount(v: number, allowZero = false): boolean {
   return Number.isFinite(v) && (allowZero ? v >= 0 : v > 0) && v <= CASH_MAX_AMOUNT && toCents(v) === Math.round(v * 100);

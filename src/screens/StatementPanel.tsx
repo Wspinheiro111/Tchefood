@@ -3,6 +3,7 @@ import { Ban, BadgePercent, CheckCheck, CreditCard, HandPlatter, Lock, Printer, 
 import { useTcheStore } from '../store/useTcheStore';
 import type { ItemStatus, OrderItem } from '../types';
 import { formatBRL, formatQty, round2 } from '../lib/money';
+import { MONEY_NOT_UNDERSTOOD, parseOptionalMoney } from '../lib/moneyInput';
 import { conferenceLines } from '../lib/receipts';
 import { printDocument, useTerminalBus } from '../lib/payments/drivers';
 import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
@@ -290,7 +291,7 @@ function Row({ label, value }: { label: React.ReactNode; value: React.ReactNode 
 
 function DiscountSheet({ open, gross, onClose, onNext }: { open: boolean; gross: number; onClose: () => void; onNext: (amount: number) => void }) {
   const [raw, setRaw] = useState('');
-  const value = Number(raw.replace(',', '.')) || 0;
+  const value = parseOptionalMoney(raw);
   return (
     <Sheet open={open} onClose={onClose} title="Valor do desconto" footer={<Btn block size="lg" disabled={!(value > 0) || value > gross} onClick={() => { onNext(round2(value)); setRaw(''); }}><Ban className="h-5 w-5" /> Continuar para PIN do gerente</Btn>}>
       <p className="mb-2 text-sm text-slate-500">Conta bruta (itens + taxa): {formatBRL(gross)}</p>
@@ -301,6 +302,7 @@ function DiscountSheet({ open, gross, onClose, onNext }: { open: boolean; gross:
         placeholder="0,00"
         className="mb-3 min-h-touch-lg w-full rounded-xl border border-slate-300 bg-base px-3 text-2xl font-bold outline-none focus:border-ouro"
       />
+      {Number.isNaN(value) && <p className="mb-3 text-sm text-rose-600">{MONEY_NOT_UNDERSTOOD}</p>}
       <div className="flex flex-wrap gap-2">
         {[5, 10, 15, 20].map((pct) => (
           <button key={pct} onClick={() => setRaw(round2((gross * pct) / 100).toFixed(2))} className="min-h-touch rounded-xl bg-slate-200 px-4 font-bold">{pct}%</button>

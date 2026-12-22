@@ -3,6 +3,7 @@ import { AlertTriangle, Beer, Droplets, Gauge, History, RefreshCw } from 'lucide
 import { isManagerRole, selectCurrentUser, useTcheStore } from '../store/useTcheStore';
 import type { KegTap } from '../types';
 import { formatBRL } from '../lib/money';
+import { MONEY_NOT_UNDERSTOOD, parseOptionalMoney } from '../lib/moneyInput';
 import { formatLiters, kegStatus, KEG_LOSS_CRITICAL_PCT, KEG_LOSS_WARN_PCT, type KegStatus } from '../lib/kegs';
 import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
 import { Btn, Sheet, toast } from '../components/ui';
@@ -195,16 +196,17 @@ function ChangeKegSheet({ tap, onClose, canSee }: { tap: KegTap | null; onClose:
   const [cost, setCost] = useState('');
   const [auth, setAuth] = useState(false);
   if (!tap || !canSee) return null;
-  const keg = { beer_name: beer.trim() || tap.beer_name, total_capacity_ml: parseLiters(liters), keg_cost: Math.round((Number(cost.replace(',', '.')) || 0) * 100) / 100 };
+  const keg = { beer_name: beer.trim() || tap.beer_name, total_capacity_ml: parseLiters(liters), keg_cost: parseOptionalMoney(cost) };
   return (
     <>
-      <Sheet open={!auth} onClose={onClose} title={`Trocar barril · Torneira ${tap.tap_number}`} footer={<Btn block size="lg" variant="gold" disabled={keg.total_capacity_ml <= 0} onClick={() => setAuth(true)}>Continuar (PIN do gerente)</Btn>}>
+      <Sheet open={!auth} onClose={onClose} title={`Trocar barril · Torneira ${tap.tap_number}`} footer={<Btn block size="lg" variant="gold" disabled={keg.total_capacity_ml <= 0 || Number.isNaN(keg.keg_cost)} onClick={() => setAuth(true)}>Continuar (PIN do gerente)</Btn>}>
         <p className="mb-3 text-sm text-slate-500">O barril atual vai para o histórico com o faturado e o desperdício. O novo começa cheio.</p>
         <input value={beer} onChange={(e) => setBeer(e.target.value)} placeholder={tap.beer_name} className="mb-2 min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
         <div className="grid grid-cols-2 gap-2">
           <input inputMode="decimal" value={liters} onChange={(e) => setLiters(e.target.value.replace(/[^\d.,]/g, ''))} placeholder="Litros" className="min-h-touch rounded-xl border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
           <input inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value.replace(/[^\d.,]/g, ''))} placeholder="Custo do barril (R$)" className="min-h-touch rounded-xl border border-slate-300 bg-base px-3 outline-none focus:border-ouro" />
         </div>
+        {Number.isNaN(keg.keg_cost) && <p className="mt-2 text-sm text-rose-600">{MONEY_NOT_UNDERSTOOD}</p>}
       </Sheet>
       <ManagerAuthSheet
         open={auth}
