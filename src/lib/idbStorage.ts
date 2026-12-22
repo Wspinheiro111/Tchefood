@@ -143,7 +143,9 @@ export function storedOnlyInMemory(k: string): boolean {
  *
  * Formato da cópia: { seq, id, v, base }, chave `<nome>::copia::<seq>.<instância>` (uma por gravação, nunca trocada).
  * `base` é a impressão do texto que o IndexedDB tinha quando a cópia foi feita (null: não se sabe); ver `pick`.
- * `blind` marca a cópia feita sem ter lido o IndexedDB na sessão; ver `unread`.
+ * `blind` marca a cópia feita sem ter lido o IndexedDB na sessão; ver `unread`. As versões anteriores não conhecem o campo
+ * e decidem só pelo número: por isso a cópia `blind` sem `base` conta a partir do que a sessão abriu (1, 2, 3… quando
+ * abriu do zero), e não pela hora. Assim, se o app voltar para uma versão anterior, ela também não cobre a loja.
  */
 const FALLBACK_SUFFIX = '::copia';
 const CONFLICT_SUFFIX = '::conflito';
@@ -166,7 +168,8 @@ const seen = (seq: number) => {
   if (seq > lastSeq) lastSeq = seq;
 };
 const memorySeq = new Map<string, number>();
-const memoryBase = new Map<string, string | null>();
+/** De onde veio o texto que ficou só na memória: a mesma `base` e o mesmo `blind` de uma cópia. */
+const memoryFrom = new Map<string, { base: string | null; blind: boolean }>();
 /** Impressão do texto que o IndexedDB tinha na última leitura ou gravação boa desta chave (ausente: não se sabe). */
 const dbKnown = new Map<string, string | null>();
 /** Cópias vistas na última seleção (o `retire` age só sobre elas). */
@@ -177,11 +180,11 @@ const provisionalValue = new Map<string, string | null>();
 /**
  * LEITURA QUE FALHOU NÃO É APARELHO VAZIO (GPT, rodada 1 do PR #92). Chaves abertas nesta sessão sem o IndexedDB ter
  * sido lido, com o texto que está na memória (`v`; null: nada, o app abriu do zero) e a `base` da cópia de onde ele
- * veio. Enquanto a chave estiver aqui nada entra nem sai do IndexedDB: as gravações vão só para a cópia. Quando ele
+ * veio (`seq` é o número dela; 0: nenhuma). Enquanto a chave estiver aqui nada entra nem sai do IndexedDB: as gravações vão só para a cópia. Quando ele
  * volta a ser lido, a chave só sai daqui se a seleção devolver exatamente o texto da memória; se devolver outro, a
  * sessão fica provisória (tela bloqueada) e a próxima abertura mostra o que estava no IndexedDB.
  */
-const unread = new Map<string, { v: string | null; base: string | null }>();
+const unread = new Map<string, { v: string | null; base: string | null; seq: number }>();
 /**
  * Situação do armazenamento, para a tela (GPT, rodada 27 do PR #54, P1-02): 'ok'; 'readonly' (outra instância é a
  * escritora: esta não pode gravar); 'blocked' (a hidratação foi provisória: gravar poderia cobrir um estado mais novo);
@@ -193,11 +196,18 @@ let writerKnown: boolean | null = null;
 /**
  * Por que o que está salvo não abriu: 'corrupt' (foi lido, mas não dá para usar); 'unreadable' (não foi lido, e este
  * aparelho já teve dados); 'unknown' (não foi lido, e não dá para saber se já teve); 'missing' (foi lido, está vazio, e
- * este aparelho já teve dados).
+ * este aparelho já teve dados). Só nos ajustes auxiliares: 'blocked' (o que foi aberto não era o mais novo).
  */
-export type LoadFailureReason = 'corrupt' | 'unreadable' | 'unknown' | 'missing';
+export type LoadFailureReason = 'corrupt' | 'unreadable' | 'unknown' | 'missing' | 'blocked';
 /** Chaves cujo conteúdo salvo não pôde ser aberto nesta sessão, com o motivo: nada grava nem apaga por cima delas. */
 const loadFailures = new Map<string, { reason: LoadFailureReason; detail: string }>();
+/**
+ * AJUSTES AUXILIARES (metas e taxas do dono, cardápio AR; chaves abertas por `idbSettingsStorage`). Cada um tem a própria
+ * trava e a própria situação (`settingsFailure`): o que falha neles para só a parte da tela que usa aquele ajuste e não
+ * entra em `getStorageStatus`, que é da operação (GPT, rodada 2 do PR #92, P1-92-R2-02).
+ */
+const settingsKeys = new Set<string>();
+const ofOperation = (k: string) => !settingsKeys.has(k);
 let status: StorageStatus = 'ok';
 const statusListeners = new Set<() => void>();
 export const getStorageStatus = (): StorageStatus => status;
@@ -206,18 +216,18 @@ export function subscribeStorageStatus(f: () => void): () => void {
   return () => statusListeners.delete(f);
 }
 function refreshStatus() {
-  const next: StorageStatus = writerKnown === false ? 'readonly' : loadFailures.size > 0 ? 'failed' : provisional.size > 0 ? 'blocked' : 'ok';
-  if (next === status) return;
-  status = next;
-  notifyStatus();
+  status = writerKnown === false ? 'readonly' : [...loadFailures.keys()].some(ofOperation) ? 'failed' : [...provisional].some(ofOperation) ? 'blocked' : 'ok';
+  for (const f of [...statusListeners]) f(); // sempre: pode ter mudado só o motivo, ou só a situação de um ajuste
 }
-function notifyStatus() {
-  for (const f of [...statusListeners]) f();
-}
-/** Erro de `setItem` quando esta instância não pode gravar: o chamador (ex.: `awaitPersisted`) vê a falha. */
+const NOT_WRITABLE = {
+  readonly: 'Outra instância do app é a escritora neste aparelho: esta só lê.',
+  blocked: 'O estado hidratado não era o mais novo: reabra o app.',
+  undeleted: 'O aparelho não confirmou a exclusão: nada foi apagado.',
+} as const;
+/** Erro de `setItem` e `removeItem` quando não dá para gravar ou apagar: o chamador (ex.: `awaitPersisted`) vê a falha. */
 export class StorageNotWritableError extends Error {
-  constructor(reason: 'readonly' | 'blocked') {
-    super(reason === 'readonly' ? 'Outra instância do app é a escritora neste aparelho: esta só lê.' : 'O estado hidratado não era o mais novo: reabra o app.');
+  constructor(reason: keyof typeof NOT_WRITABLE, cause?: unknown) {
+    super(cause instanceof Error ? `${NOT_WRITABLE[reason]} (${cause.message})` : NOT_WRITABLE[reason]);
     this.name = 'StorageNotWritableError';
   }
 }
@@ -230,29 +240,34 @@ export function markLoadFailed(k: string, cause: unknown) {
     reason: cause instanceof StorageUnreadableError ? cause.reason : 'corrupt',
     detail: (cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause)).slice(0, 200),
   });
-  if (status === 'failed') notifyStatus(); // já estava bloqueado: só o motivo mudou
-  else refreshStatus();
+  refreshStatus();
 }
 /** O estado de `k` foi aberto: o que está em memória volta a ser o da loja. */
 export function clearLoadFailed(k: string) {
   if (loadFailures.delete(k)) refreshStatus();
 }
-/** Falha ao abrir, para a tela: o motivo e o texto técnico para o suporte. */
-export const loadFailure = (): { reason: LoadFailureReason; detail: string } | null => [...loadFailures.values()][0] ?? null;
-/** Alguém confirmou, na tela, que este aparelho começa do zero (ver `confirmNewDevice`). */
-let confirmedNew = false;
+/** Falha ao abrir os dados da operação, para a tela cheia: o motivo e o texto técnico para o suporte. */
+export const loadFailure = (): { reason: LoadFailureReason; detail: string } | null => [...loadFailures].find(([k]) => ofOperation(k))?.[1] ?? null;
+/** O ajuste auxiliar `k` não pode ser usado nem mudado agora, e por quê (null: está aberto). */
+export const settingsFailure = (k: string): { reason: LoadFailureReason; detail: string } | null => loadFailures.get(k) ?? null;
+/** Resposta das ações que mudam um ajuste auxiliar enquanto ele não abre. */
+export const SETTINGS_LOCKED = 'O que está salvo aqui não abriu neste aparelho. Nada foi mudado: toque em Tentar de novo na tela ou reabra o app.';
+/** Chaves que alguém confirmou, na tela, que começam do zero (ver `confirmNewDevice`). */
+const confirmedNewKeys = new Set<string>();
 /**
- * O aparelho começa do zero por decisão de quem está nele, nunca sozinho: a abertura seguinte sem dados devolve vazio em
- * vez de falhar. Não apaga nem libera nada: se o IndexedDB não foi lido, a sessão continua sem gravar nele (`unread`).
+ * A chave começa do zero por decisão de quem está no aparelho, nunca sozinha: a PRÓXIMA abertura dela sem dados devolve
+ * vazio em vez de falhar. Vale só para essa chave e só para essa abertura, dê ela certo ou não (`getItem` consome). Não
+ * apaga nem libera nada: se o IndexedDB não foi lido, a sessão continua sem gravar nele (`unread`).
  */
 export function confirmNewDevice(k: string) {
-  confirmedNew = true;
+  confirmedNewKeys.add(k);
   unread.delete(k); // a chave vai ser aberta de novo agora
 }
 function markProvisional(k: string, v: string | null) {
   const held = unread.get(k);
   if (!provisional.has(k)) provisionalValue.set(k, held ? held.v : v); // o que vale é o que foi hidratado primeiro
   provisional.add(k);
+  if (settingsKeys.has(k)) loadFailures.set(k, { reason: 'blocked', detail: NOT_WRITABLE.blocked }); // parado até abrir de novo
   refreshStatus();
 }
 /**
@@ -268,10 +283,10 @@ function settleProvisional(k: string, v: string | null) {
  * Fim de uma seleção que vale `v`. `read`: o IndexedDB foi lido nela. Se a chave tinha sido aberta sem leitura, é aqui
  * que o texto da memória é conferido com o que o aparelho tem (ver `unread`).
  */
-function conclude(k: string, v: string | null, read: boolean, base: string | null = null): string | null {
+function conclude(k: string, v: string | null, read: boolean, base: string | null = null, seq = 0): string | null {
   const held = unread.get(k);
   if (!read) {
-    if (!held && !dbKnown.has(k)) unread.set(k, { v, base });
+    if (!held && !dbKnown.has(k)) unread.set(k, { v, base, seq });
   } else if (held && held.v !== v) markProvisional(k, v);
   else unread.delete(k);
   settleProvisional(k, v);
@@ -458,12 +473,11 @@ function retire(k: string, covered: Entry[], winnerV: string, winnerId: string |
 function dropMemory(k: string) {
   forgetMemory(k);
   memorySeq.delete(k);
-  memoryBase.delete(k);
+  memoryFrom.delete(k);
 }
 function clearProvisional(k: string) {
-  provisional.delete(k);
   provisionalValue.delete(k);
-  refreshStatus();
+  if (provisional.delete(k)) refreshStatus();
 }
 async function writeDb(k: string, v: string, seq: number) {
   await tx('readwrite', (s) => {
@@ -565,7 +579,7 @@ function savedMark(k: string): boolean | null {
 /** Não há o que abrir, e isso não prova que o aparelho é novo: quem decide é a pessoa, na tela (StorageGuard). */
 export class StorageUnreadableError extends Error {
   constructor(
-    readonly reason: Exclude<LoadFailureReason, 'corrupt'>,
+    readonly reason: Exclude<LoadFailureReason, 'corrupt' | 'blocked'>,
     what: string,
     cause?: unknown,
   ) {
@@ -588,7 +602,8 @@ function deniedInFrame(): boolean {
   }
 }
 
-async function select(k: string): Promise<string | null> {
+/** `confirmedNew`: quem está no aparelho confirmou, para esta abertura, que a chave começa do zero. */
+async function select(k: string, confirmedNew = false): Promise<string | null> {
   const writer = await isStorageWriter();
   let last: Candidate | null = null;
   for (let attempt = 0; attempt < MAX_SELECTIONS; attempt++) {
@@ -613,7 +628,7 @@ async function select(k: string): Promise<string | null> {
     const entries = listEntries(k);
     const mem = memory.get(k);
     const outside: Candidate[] = entries.map((e) => ({ seq: e.seq, v: e.v, base: e.base, blind: e.blind, id: e.id, entry: e }));
-    if (mem !== undefined) outside.push({ seq: memorySeq.get(k) ?? 0, v: mem, base: memoryBase.get(k), blind: unread.has(k), id: INSTANCE, mem: true });
+    if (mem !== undefined) outside.push({ seq: memorySeq.get(k) ?? 0, v: mem, ...memoryFrom.get(k), id: INSTANCE, mem: true });
     const best = pick(fromDb, outside);
     if (writer && fromDb) markSaved(k);
     if (!best) {
@@ -671,7 +686,7 @@ async function select(k: string): Promise<string | null> {
       retire(k, entries, best.v, fromDb.foreign || unread.has(k) ? null : INSTANCE, best.seq);
       seenCopies.delete(k);
     }
-    return conclude(k, best.v, snap !== null, best.base);
+    return conclude(k, best.v, snap !== null, best.base, best.seq);
   }
   // Seleção que não ficou estável: devolve o mais novo visto (null hidrataria uma loja vazia), sem apagar nada,
   // e nenhuma gravação é aceita até uma seleção estável devolver exatamente isto.
@@ -695,11 +710,12 @@ async function mayTouchDb(k: string): Promise<boolean> {
 /** Sem IndexedDB (WebView antiga) o localStorage é o armazenamento, com a mesma regra: não ler não prova que está vazio. */
 const localOnly: StateStorage = {
   getItem: (k) => {
+    const confirmedNew = confirmedNewKeys.delete(k);
     if (memory.has(k)) return fallback.getItem(k);
     try {
       return typeof localStorage === 'undefined' ? null : localStorage.getItem(k);
     } catch (e) {
-      unread.set(k, { v: null, base: null });
+      unread.set(k, { v: null, base: null, seq: 0 });
       if (confirmedNew || deniedInFrame()) return null;
       throw new StorageUnreadableError('unknown', 'o localStorage não abriu', e);
     }
@@ -720,23 +736,32 @@ const localOnly: StateStorage = {
     }
     return fallback.setItem(k, v);
   },
-  removeItem: (k) => (unread.has(k) ? forgetMemory(k) : fallback.removeItem(k)),
+  removeItem: (k) => {
+    if (unread.has(k)) throw new StorageNotWritableError('undeleted');
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(k);
+    } catch (e) {
+      throw new StorageNotWritableError('undeleted', e);
+    }
+    forgetMemory(k);
+  },
 };
 
 export const idbStorage: StateStorage = hasIndexedDB
   ? {
-      getItem: (k) => select(k),
+      getItem: (k) => select(k, confirmedNewKeys.delete(k)),
       setItem: async (k, v) => {
         if (!(await isStorageWriter())) throw new StorageNotWritableError('readonly');
         const touch = await mayTouchDb(k);
-        const seq = nextSeq();
+        let seq = nextSeq();
         try {
           if (!touch) throw new Error('IndexedDB não lido nesta sessão');
           await writeDb(k, v, seq);
         } catch {
           const held = unread.get(k);
           const base = held ? held.base : (dbKnown.get(k) ?? null);
-          if (held) unread.set(k, { v, base }); // a memória avançou: é com este texto que a volta do IndexedDB é conferida
+          if (held && base === null) seq = held.seq + 1; // ver o formato da cópia
+          if (held) unread.set(k, { v, base, seq }); // a memória avançou: é com este texto que a volta do IndexedDB é conferida
           const key = entryKey(k, seq, INSTANCE);
           const raw = JSON.stringify({ seq, id: INSTANCE, v, base, ...(held ? { blind: true } : {}) });
           try {
@@ -747,44 +772,42 @@ export const idbStorage: StateStorage = hasIndexedDB
             seenCopies.set(k, [{ seq, id: INSTANCE, v, base, key, raw }]);
           } catch {
             memorySeq.set(k, seq);
-            memoryBase.set(k, base);
+            memoryFrom.set(k, { base, blind: held !== undefined });
             keepInMemory(k, v);
           }
         }
       },
+      /**
+       * Apagar o estado é decisão explícita (sair da loja) e só acontece inteiro: primeiro o IndexedDB confirma, e só então
+       * saem a memória, as cópias de emergência, os conflitos guardados e a marca. Sem ler ou sem apagar o IndexedDB, nada
+       * muda, porque a cópia pode ser o único lugar com as vendas mais novas, e quem chamou recebe o erro (GPT, rodada 2 do
+       * PR #92, P0-92-R2-01).
+       */
       removeItem: async (k) => {
         if (!(await isStorageWriter())) throw new StorageNotWritableError('readonly');
         if (provisional.has(k)) throw new StorageNotWritableError('blocked'); // apagar agora poderia apagar um estado mais novo
-        const touch = await mayTouchDb(k);
+        if (!(await mayTouchDb(k))) throw new StorageNotWritableError('undeleted');
+        try {
+          await tx('readwrite', (s) => {
+            s.delete(k + SEQ_SUFFIX);
+            return s.delete(k);
+          });
+        } catch (e) {
+          throw new StorageNotWritableError('undeleted', e);
+        }
+        dbKnown.set(k, null);
         dropMemory(k);
-        dbKnown.delete(k);
         seenCopies.delete(k);
-        clearProvisional(k);
-        // Apagar o estado é decisão explícita (sair da loja): vão também as cópias e os conflitos guardados.
+        savedMarked.delete(k);
         try {
           const doomed: string[] = [];
           for (let i = 0; i < localStorage.length; i++) {
             const key = localStorage.key(i);
             if (key !== null && (key.startsWith(k + FALLBACK_SUFFIX) || key.startsWith(k + CONFLICT_SUFFIX + '::'))) doomed.push(key);
           }
-          for (const key of doomed) localStorage.removeItem(key);
+          for (const key of [...doomed, k + SAVED_SUFFIX]) localStorage.removeItem(key);
         } catch {
-          // nada a apagar
-        }
-        try {
-          if (!touch) throw new Error('IndexedDB não lido nesta sessão');
-          await tx('readwrite', (s) => {
-            s.delete(k + SEQ_SUFFIX);
-            return s.delete(k);
-          });
-          // Só com a exclusão confirmada o aparelho deixa de ter dados: antes disso a marca fica (GPT, rodada 1 do PR #92).
-          dbKnown.set(k, null);
-          savedMarked.delete(k);
-          fallback.removeItem(k + SAVED_SUFFIX);
-        } catch {
-          // Não apagou, ou não se sabe: o que está lá pode voltar, e nada é gravado por cima sem conferir.
-          unread.set(k, { v: null, base: null });
-          fallback.removeItem(k);
+          // localStorage negado: o que houver lá fica
         }
       },
     }
@@ -820,6 +843,7 @@ export const idbPersistStorage: StateStorage = {
       await idbStorage.removeItem(k);
     } catch (e) {
       if (!(e instanceof StorageNotWritableError)) throw e;
+      console.error('[idbStorage] exclusão recusada', e); // o `clearStorage` do persist não espera nem devolve o erro
     }
   },
   setItem: async (k, v) => {
@@ -833,25 +857,47 @@ export const idbPersistStorage: StateStorage = {
 };
 
 /**
- * Para os ajustes com armazenamento próprio (metas e taxas do dono, cardápio AR), que não têm tela de bloqueio: sem
- * conseguir ler, abrem com o padrão, e a trava de `unread` impede que o padrão seja gravado por cima do que não foi lido.
+ * Para os ajustes auxiliares (ver `settingsKeys`). Sem conseguir ler, o ajuste abre com o padrão na memória e a falha fica
+ * registrada só para ele: nada dele é gravado, as mudanças são recusadas (`settingsFailure`) e a parte da tela que o usa
+ * mostra o aviso (SettingsGate) até uma nova abertura conseguir ler.
  */
 export const idbSettingsStorage: StateStorage = {
   ...idbPersistStorage,
   getItem: (k) => {
+    settingsKeys.add(k);
+    // Só a abertura do ajuste passa por aqui: o que está na memória vai ser trocado pelo que for lido agora. Se ele estava
+    // parado, a falha registrada continua até lá, e nada é gravado no meio do caminho.
+    unread.delete(k);
+    clearProvisional(k);
+    const opened = (v: string | null) => {
+      if (!provisional.has(k)) clearLoadFailed(k);
+      return v;
+    };
     const orDefault = (e: unknown) => {
       if (!(e instanceof StorageUnreadableError)) throw e;
-      openedKeys.add(k);
+      markLoadFailed(k, e);
       return null;
     };
     try {
       const found = idbPersistStorage.getItem(k);
-      return found instanceof Promise ? found.catch(orDefault) : found;
+      return found instanceof Promise ? found.then(opened, orDefault) : opened(found);
     } catch (e) {
       return orDefault(e);
     }
   },
 };
+
+/**
+ * Para o `onRehydrateStorage` de um ajuste auxiliar (recebe só o erro): o que foi lido mas não dá para usar trava o ajuste,
+ * como o que não foi lido. O persist chama de novo com o erro de um ouvinte depois de uma abertura boa: aí ele já está aberto.
+ */
+export function settingsRehydration(k: string): (error: unknown) => void {
+  let opened = false;
+  return (error) => {
+    if (error && !opened) markLoadFailed(k, error);
+    opened ||= !error;
+  };
+}
 
 /**
  * Pede ao navegador para não apagar os dados do site quando o aparelho ficar sem espaço. Sem a API, ou com o pedido

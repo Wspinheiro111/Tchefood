@@ -10,6 +10,8 @@ import { listPointPayments, listPointRefunds, type ServerPointPayment } from '..
 import { PointRefunds, RefundReopenedOrders } from '../components/PointRefund';
 import { useShiftPeriod } from '../lib/useShiftStart';
 import { Badge, Btn, toast } from '../components/ui';
+import { SettingsGate } from '../components/SettingsGate';
+import { useOwnerSettings } from '../store/useOwnerSettings';
 import { NfceViewer, nfceCloudLabel } from './NfceViewer';
 import { PrinterSettings } from './PrinterSettings';
 import { CrmPanel } from './CrmPanel';
@@ -111,9 +113,9 @@ export function BackOffice({ onExit, onOpenCheckout }: { onExit?: (view: BackOff
         ))}
       </div>
       {tab === 'owner' && <OwnerDashboard onNavigate={navigate} />}
-      {tab === 'fees' && <FeesReceivables />}
+      {tab === 'fees' && <SettingsGate store={useOwnerSettings} what="as taxas e comissões salvas"><FeesReceivables /></SettingsGate>}
       {tab === 'financeiro' && <Financeiro />}
-      {tab === 'annual' && <AnnualClose onReviewFees={() => setTab('fees')} />}
+      {tab === 'annual' && <SettingsGate store={useOwnerSettings} what="as taxas e comissões salvas, que entram nos relatórios"><AnnualClose onReviewFees={() => setTab('fees')} /></SettingsGate>}
       {tab === 'entrega' && <OwnDeliveryAdmin />}
       {tab === 'dash' && <Dashboard />}
       {tab === 'recon' && <Reconciliation {...(onOpenCheckout ? { onOpenCheckout } : {})} />}

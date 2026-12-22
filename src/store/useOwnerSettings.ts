@@ -7,7 +7,7 @@
  */
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import { idbSettingsStorage } from '../lib/idbStorage';
+import { idbSettingsStorage, settingsFailure, settingsRehydration, SETTINGS_LOCKED } from '../lib/idbStorage';
 import { round2 } from '../lib/money';
 import { validateFeeRule, type FeeRule } from '../lib/cardFees';
 import { nowISO, uuid } from '../lib/ids';
@@ -167,6 +167,10 @@ export function useStoreFees(): StoreFees {
   return useOwnerSettings((s) => storeFees(s, tenantId));
 }
 
+const STORE_NAME = 'tchefood-owner-settings';
+/** O que está salvo não abriu: nenhuma mudança é aceita, porque a memória tem só o padrão (ver `settingsFailure`). */
+const locked = (): boolean => settingsFailure(STORE_NAME) !== null;
+
 const DEFAULT_CAMPAIGN: WinbackCampaign = { template: DEFAULT_WINBACK_TEMPLATE, offer: '10% de desconto', coupon: 'VOLTA10' };
 
 export const useOwnerSettings = create<OwnerSettingsState>()(
@@ -174,6 +178,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
     (set) => ({
       dailyGoals: NO_GOALS,
       setDailyGoal: (weekday, value) => {
+        if (locked()) return SETTINGS_LOCKED;
         if (!Number.isInteger(weekday) || weekday < 0 || weekday > 6) return 'Dia da semana inválido.';
         if (value !== null && (!Number.isFinite(value) || value <= 0 || value > MAX_DAILY_GOAL)) return 'Informe uma meta maior que zero.';
         set((s) => ({ dailyGoals: { ...s.dailyGoals, [weekday]: value === null ? null : round2(value) } }));
@@ -184,6 +189,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
       legacyOrigin: null,
       legacyConfirmedTenantId: null,
       adoptLegacyFees: (tenantId) => {
+        if (locked()) return SETTINGS_LOCKED;
         if (!currentIsOwner()) return 'Só o proprietário confirma de qual loja são as taxas antigas.';
         if (tenantId !== currentTenantId()) return 'Só dá para trazer as taxas antigas para a loja que está neste aparelho.';
         let err: string | null = null;
@@ -209,6 +215,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
       },
       legacyArchive: [],
       discardLegacyFees: () => {
+        if (locked()) return SETTINGS_LOCKED;
         if (!currentIsManager()) return NOT_MANAGER;
         let err: string | null = null;
         set((s) => {
@@ -223,6 +230,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
         return err;
       },
       restoreLegacyFees: () => {
+        if (locked()) return SETTINGS_LOCKED;
         if (!currentIsManager()) return NOT_MANAGER;
         let err: string | null = null;
         set((s) => {
@@ -241,6 +249,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
         return err;
       },
       saveFeeRule: (input) => {
+        if (locked()) return SETTINGS_LOCKED;
         const rule: FeeRule = {
           id: input.id ?? uuid(),
           acquirer: input.acquirer,
@@ -266,6 +275,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
         return dup ? 'Já existe uma taxa para essa maquininha, forma e bandeira. Edite a que existe.' : null;
       },
       removeFeeRule: (id) => {
+        if (locked()) return;
         const tenantId = currentTenantId();
         set((s) => {
           const cur = storeFees(s, tenantId);
@@ -273,6 +283,7 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
         });
       },
       setAppCommission: (channel, pct) => {
+        if (locked()) return SETTINGS_LOCKED;
         if (pct !== null && (!Number.isFinite(pct) || pct < 0 || pct > 50)) return 'Comissão entre 0% e 50%.';
         const tenantId = currentTenantId();
         set((s) => {
@@ -283,17 +294,20 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
       },
       winbackCampaign: DEFAULT_CAMPAIGN,
       saveWinbackCampaign: (c) => {
+        if (locked()) return SETTINGS_LOCKED;
         const err = validateCampaign(c);
         if (err) return err;
         set({ winbackCampaign: { template: c.template.trim(), offer: c.offer.trim(), coupon: normalizeCouponCode(c.coupon)! } });
         return null;
       },
       winbackContacts: [],
-      markWinbackSent: (customerId) =>
-        set((s) => ({ winbackContacts: [...s.winbackContacts, { customer_id: customerId, coupon: s.winbackCampaign.coupon, contacted_at: nowISO() }] })),
+      markWinbackSent: (customerId) => {
+        if (locked()) return;
+        set((s) => ({ winbackContacts: [...s.winbackContacts, { customer_id: customerId, coupon: s.winbackCampaign.coupon, contacted_at: nowISO() }] }));
+      },
     }),
     {
-      name: 'tchefood-owner-settings',
+      name: STORE_NAME,
       storage: createJSONStorage(() => idbSettingsStorage),
       // v2 = taxas da maquininha e comissão dos apps; v3 = campanha do cliente sumido;
       // v4 = taxas e comissões separadas por loja (as antigas ficam sem loja até confirmar).
@@ -329,6 +343,10 @@ export const useOwnerSettings = create<OwnerSettingsState>()(
         if (typeof out.winbackCampaign !== 'object' || out.winbackCampaign === null) out.winbackCampaign = DEFAULT_CAMPAIGN;
         if (!Array.isArray(out.winbackContacts)) out.winbackContacts = [];
         return out as unknown as OwnerSettingsState;
+      },
+      onRehydrateStorage: () => {
+        const finished = settingsRehydration(STORE_NAME);
+        return (_state, error) => finished(error);
       },
     },
   ),
