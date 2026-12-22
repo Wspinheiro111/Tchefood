@@ -142,14 +142,16 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
 
   const goPay = () => {
     if (cart.count === 0) return toast.error('Pedido vazio: lance um produto.');
-    const changeFor = addr.changeFor.trim() ? parseMoneyInput(addr.changeFor) : null;
-    if (isDelivery && addr.payOnDelivery && Number.isNaN(changeFor)) return toast.error(MONEY_NOT_UNDERSTOOD);
+    // O troco só existe em dinheiro na entrega: nas outras formas o texto do campo nem é lido.
+    const cashOnDelivery = isDelivery && addr.payOnDelivery;
+    const changeFor = cashOnDelivery && addr.changeFor.trim() ? parseMoneyInput(addr.changeFor) : null;
+    if (Number.isNaN(changeFor)) return toast.error(MONEY_NOT_UNDERSTOOD);
     const r = useTcheStore.getState().createPickupOrder({
       lines: cart.toInput(),
       fulfillment,
       customerName: name,
       delivery: isDelivery
-        ? { customerName: name, phone: addr.phone, address: addr.address, reference: addr.reference, zoneId: addr.zoneId, payOnDelivery: addr.payOnDelivery, changeFor: addr.payOnDelivery ? changeFor : null }
+        ? { customerName: name, phone: addr.phone, address: addr.address, reference: addr.reference, zoneId: addr.zoneId, payOnDelivery: addr.payOnDelivery, changeFor }
         : undefined,
     });
     if (!r.ok) return toast.error(r.error);

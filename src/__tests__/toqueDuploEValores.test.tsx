@@ -11,6 +11,7 @@ import { useTcheStore } from '../store/useTcheStore';
 import { useOwnerSettings } from '../store/useOwnerSettings';
 import { parseMoneyInput as cashParser } from '../lib/cashRegister';
 import { parseMoneyInput as adminParser, parseDecimalInput } from '../screens/admin/fields';
+import { FULFILLMENT_LABEL } from '../lib/kiosk';
 import { MONEY_MAX, MONEY_NOT_UNDERSTOOD, parseMoneyInput, parseOptionalMoney } from '../lib/moneyInput';
 import { AFTER_PAYMENT_PAUSE_MS, CheckoutScreen } from '../screens/CheckoutScreen';
 import { FichaRapidaScreen } from '../screens/FichaRapidaScreen';
@@ -317,6 +318,70 @@ describe('P2-1: as telas leem o valor digitado do mesmo jeito', () => {
     fireEvent.click(within(screen.getByRole('complementary', { name: 'Conta' })).getByRole('button', { name: /cozinha|Cobrar/i }));
     expect(create).toHaveBeenCalledTimes(1);
     expect(toasts()).toContain('Valor não entendido');
+  });
+
+  describe('troco da entrega conforme a forma de pagamento (GPT, rodada 2 do PR #91)', () => {
+    type Sent = { fulfillment: string; delivery?: { payOnDelivery: boolean; changeFor: number | null } };
+    /** PDV com um produto lançado, modo Entrega. Devolve o que foi mandado para o pedido. */
+    const openDelivery = () => {
+      expect(st().login('1111').ok).toBe(true);
+      const create = vi.fn((_i: unknown) => ({ ok: false as const, error: 'só conferindo o que foi enviado' }));
+      useTcheStore.setState({ createPickupOrder: create as never });
+      render(<PickupCounterScreen />);
+      const p = st().products.find((x) => x.active && x.available && !x.sold_by_weight && !x.requires_meat_doneness && !x.allows_half_and_half && !st().productModifierGroups.some((l) => l.product_id === x.id))!;
+      const busca = screen.getByRole('combobox', { name: 'Buscar produto' });
+      type(busca, p.code);
+      fireEvent.keyDown(busca, { key: 'Enter' });
+      fireEvent.click(screen.getByRole('button', { name: /^Entrega/ }));
+      return {
+        create,
+        sent: () => create.mock.calls.map((c) => c[0] as Sent),
+        send: () => fireEvent.click(within(screen.getByRole('complementary', { name: 'Conta' })).getByRole('button', { name: /cozinha|Cobrar/i })),
+      };
+    };
+
+    it.each([['1,2,3'], [HUGE]])('dinheiro na entrega com troco ilegível (%s) é recusado', (raw) => {
+      const pdv = openDelivery();
+      fireEvent.click(screen.getByRole('button', { name: 'Dinheiro na entrega' }));
+      type(screen.getByLabelText('Troco para'), raw);
+      pdv.send();
+      expect(pdv.create).not.toHaveBeenCalled();
+      expect(toasts()).toContain('Valor não entendido');
+    });
+
+    it.each([['1,2,3'], [HUGE]])('troco ilegível (%s) e depois "Pagar agora": o pedido sai, sem valor de troco', (raw) => {
+      const pdv = openDelivery();
+      fireEvent.click(screen.getByRole('button', { name: 'Dinheiro na entrega' }));
+      type(screen.getByLabelText('Troco para'), raw);
+      fireEvent.click(screen.getByRole('button', { name: 'Pagar agora' }));
+      expect(screen.queryByLabelText('Troco para')).toBeNull();
+      pdv.send();
+      expect(toasts()).not.toContain('Valor não entendido');
+      expect(pdv.sent()).toHaveLength(1);
+      expect(pdv.sent()[0]!.delivery).toMatchObject({ payOnDelivery: false, changeFor: null });
+      // Voltar para dinheiro na entrega começa com o campo vazio: o texto ilegível não reaparece.
+      fireEvent.click(screen.getByRole('button', { name: 'Dinheiro na entrega' }));
+      expect(screen.getByLabelText('Troco para')).toHaveProperty('value', '');
+    });
+
+    it.each([[FULFILLMENT_LABEL.TAKEOUT, 'TAKEOUT'], [FULFILLMENT_LABEL.DINE_IN, 'DINE_IN']] as const)('troco ilegível e depois %s: o pedido sai sem dados de entrega', (button, mode) => {
+      const pdv = openDelivery();
+      fireEvent.click(screen.getByRole('button', { name: 'Dinheiro na entrega' }));
+      type(screen.getByLabelText('Troco para'), '1,2,3');
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${button}`) }));
+      pdv.send();
+      expect(toasts()).not.toContain('Valor não entendido');
+      expect(pdv.sent()).toHaveLength(1);
+      expect(pdv.sent()[0]).toMatchObject({ fulfillment: mode, delivery: undefined });
+    });
+
+    it('dinheiro na entrega com "1.200,00" vai como 1200', () => {
+      const pdv = openDelivery();
+      fireEvent.click(screen.getByRole('button', { name: 'Dinheiro na entrega' }));
+      type(screen.getByLabelText('Troco para'), '1.200,00');
+      pdv.send();
+      expect(pdv.sent()[0]!.delivery).toMatchObject({ payOnDelivery: true, changeFor: 1200 });
+    });
   });
 
   it('desconto: "1.200" não vira R$ 1,20', async () => {
