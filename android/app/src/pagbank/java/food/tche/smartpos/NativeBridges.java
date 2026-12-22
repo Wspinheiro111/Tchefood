@@ -38,12 +38,14 @@ final class NativeBridges {
         }
     }
 
-    /** Os dois serviços que o próprio wrapper procura (WrapperCompatibilityFactory); ele já os declara em queries. */
+    /**
+     * Os dois serviços que o próprio wrapper procura (WrapperCompatibilityFactory); ele já os declara em queries. Instalado
+     * mas desativado nas configurações do Android também não atende.
+     */
     private static boolean hasPaymentService(Context context) {
         for (String service : new String[]{"br.com.uol.pagseguro.plugpagservice", "br.com.uol.pagseguro.plugpag.libterminal.appservice"}) {
             try {
-                context.getPackageManager().getPackageInfo(service, 0);
-                return true;
+                if (context.getPackageManager().getApplicationInfo(service, 0).enabled) return true;
             } catch (PackageManager.NameNotFoundException ignored) {
                 // Tenta o outro.
             }

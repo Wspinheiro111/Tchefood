@@ -33,4 +33,14 @@ describe('APK: configuração que não pode sumir', () => {
     expect(queries).toMatch(/android:scheme="payment-app"\s+android:host="pay"/);
     expect(stone).toContain('android:launchMode="singleTask"');
   });
+
+  // A regra é testada em FileRequestTest.java; aqui, que a tela usa o número do pedido na ida, na volta e na queda da página.
+  it('escolha de arquivo: o resultado volta com o número do pedido que abriu o seletor', () => {
+    const activity = readFileSync(resolve(__dirname, '../android/app/src/main/java/food/tche/smartpos/MainActivity.java'), 'utf8');
+    const body = (name: string) => activity.match(new RegExp(` ${name}\\([^)]*\\) \\{([\\s\\S]*?)\\n {4,8}\\}\\n`))![1]!;
+    expect(body('onShowFileChooser')).toMatch(/int code = fileRequest\.open\([\s\S]*startActivityForResult\(pick, code\);/);
+    expect(body('onActivityResult')).toContain('fileRequest.answer(requestCode, ');
+    expect(body('onPageGone')).toContain('fileRequest.cancel();');
+    expect(activity.match(/startActivityForResult\(/g)).toHaveLength(1);
+  });
 });

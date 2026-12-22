@@ -138,6 +138,8 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
   sistema ainda fecha o app, como antes (o Android só avisa o app a partir do 8).
 - **Escolha de arquivo** (`<input type="file">`): abre o seletor do Android com todos os tipos, porque ele não reconhece
   `.xml` nem `.glb` como filtro. Quem confere o conteúdo é a página. Só aceita `content://`.
+  Cada pedido tem um número próprio (`FileRequest.java`, testado em `FileRequestTest.java`): o resultado de um pedido que
+  já acabou (a página caiu ou a tela foi recriada com o seletor aberto) é descartado, e nunca vai para outro campo.
 - **`alert`, `confirm` e `prompt` não abrem e valem "cancelar"**, de propósito: há ações que apagam dados do aparelho
   protegidas só por `confirm`. Ação nova que precise de confirmação no APK usa uma janela do próprio sistema (`Sheet`).
 - **Tema escuro, tamanho de letra, idioma, teclado ou leitor USB e janela dividida** não recriam a tela

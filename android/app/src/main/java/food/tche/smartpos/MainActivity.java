@@ -54,7 +54,6 @@ public class MainActivity extends Activity {
 
     private static final String TAG = "TcheFood";
     private static final int REQUEST_BLUETOOTH = 41;
-    private static final int REQUEST_FILE = 42;
 
     /** Pergunta à página se ela tratou o botão Voltar (src/lib/androidBack.ts). Página que não carregou responde não. */
     private static final String BACK_SCRIPT =
@@ -69,7 +68,7 @@ public class MainActivity extends Activity {
     private boolean started;
     private boolean reloadOnStart;
     private final List<Long> renderCrashes = new ArrayList<>();
-    private ValueCallback<Uri[]> fileCallback;
+    private final FileRequest<Uri[]> fileRequest = new FileRequest<>(SystemClock.elapsedRealtime());
     private final BackPress back = new BackPress();
 
     @Override
@@ -142,7 +141,7 @@ public class MainActivity extends Activity {
         if (current) {
             webView = null;
             back.pageGone();
-            answerFileChooser(null);
+            fileRequest.cancel();
         }
         if (gone.getParent() instanceof ViewGroup) ((ViewGroup) gone.getParent()).removeView(gone);
         gone.destroy();
@@ -218,8 +217,7 @@ public class MainActivity extends Activity {
         /** &lt;input type="file"&gt;: XML da nota de compra e modelos 3D do cardápio. */
         @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-            answerFileChooser(null); // uma escolha anterior sem resposta travaria o campo na página
-            fileCallback = callback;
+            int code = fileRequest.open(callback::onReceiveValue);
             // Todo tipo de arquivo, e não o que a página filtra: o Android não reconhece ".xml" nem ".glb" como tipo e
             // esconderia o arquivo certo. Quem confere o conteúdo é a página.
             Intent pick = new Intent(Intent.ACTION_GET_CONTENT)
@@ -227,9 +225,9 @@ public class MainActivity extends Activity {
                     .setType("*/*")
                     .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
             try {
-                startActivityForResult(pick, REQUEST_FILE);
+                startActivityForResult(pick, code);
             } catch (ActivityNotFoundException e) {
-                answerFileChooser(null);
+                fileRequest.cancel();
                 Toast.makeText(MainActivity.this, "Este aparelho não tem aplicativo para escolher arquivos.", Toast.LENGTH_LONG).show();
             }
             return true;
@@ -259,18 +257,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (requestCode != REQUEST_FILE) {
-            super.onActivityResult(requestCode, resultCode, data);
-            return;
-        }
-        answerFileChooser(resultCode == RESULT_OK ? pickedFiles(data) : null);
-    }
-
-    /** Responde à página (nulo = cancelou). Sem resposta, o campo de arquivo não abre mais. */
-    private void answerFileChooser(Uri[] files) {
-        ValueCallback<Uri[]> callback = fileCallback;
-        fileCallback = null;
-        if (callback != null) callback.onReceiveValue(files);
+        super.onActivityResult(requestCode, resultCode, data);
+        fileRequest.answer(requestCode, resultCode == RESULT_OK ? pickedFiles(data) : null);
     }
 
     /** Só content://: um file:// devolvido por outro app poderia apontar para os arquivos internos do Tchê Food. */
