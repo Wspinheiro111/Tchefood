@@ -11,7 +11,7 @@ import { useTcheStore } from '../store/useTcheStore';
 import { useOwnerSettings } from '../store/useOwnerSettings';
 import { parseMoneyInput as cashParser } from '../lib/cashRegister';
 import { parseMoneyInput as adminParser, parseDecimalInput } from '../screens/admin/fields';
-import { MONEY_NOT_UNDERSTOOD, parseMoneyInput, parseOptionalMoney } from '../lib/moneyInput';
+import { MONEY_MAX, MONEY_NOT_UNDERSTOOD, parseMoneyInput, parseOptionalMoney } from '../lib/moneyInput';
 import { AFTER_PAYMENT_PAUSE_MS, CheckoutScreen } from '../screens/CheckoutScreen';
 import { FichaRapidaScreen } from '../screens/FichaRapidaScreen';
 import { PickupCounterScreen } from '../screens/PickupCounterScreen';
@@ -20,7 +20,12 @@ import { KegMonitorScreen } from '../screens/KegMonitorScreen';
 import { OwnerDashboard } from '../screens/OwnerDashboard';
 import { OwnDeliveryAdmin } from '../screens/admin/OwnDeliveryAdmin';
 import { useToast } from '../components/ui';
+import { useTerminalBus } from '../lib/payments/drivers';
+import { setReviewHold } from '../lib/payments/reviewHolds';
+import { uuid } from '../lib/ids';
 
+/** 309 dígitos: o Number vira Infinity. */
+const HUGE = '9'.repeat(309);
 const st = () => useTcheStore.getState();
 const original = useTcheStore.getState();
 const toasts = () => useToast.getState().toasts.map((t) => JSON.stringify(t)).join('\n');
@@ -76,6 +81,23 @@ describe('leitura única de valor em dinheiro', () => {
     expect(parseOptionalMoney('  ')).toBe(0);
     expect(parseOptionalMoney('1,2,3')).toBeNaN();
   });
+  it('vale até o limite do banco; acima dele (e o texto que vira Infinity) não é valor (GPT, rodada 1 do PR #91)', () => {
+    expect(MONEY_MAX).toBe(99_999_999.99);
+    expect(parseMoneyInput('99.999.999,99')).toBe(99_999_999.99);
+    expect(Number(HUGE)).toBe(Infinity);
+    for (const raw of ['100000000', '100.000.000,00', '9'.repeat(20), HUGE, `${HUGE},00`, `R$ ${HUGE}`]) {
+      expect(parseMoneyInput(raw)).toBeNaN();
+      expect(parseOptionalMoney(raw)).toBeNaN();
+    }
+  });
+  it('o registro também recusa valor não finito, venha de onde vier', () => {
+    const id = openCheckout();
+    for (const amount of [Infinity, NaN]) {
+      const r = st().registerPayment({ orderId: id, amount, method: 'CASH', status: 'APPROVED', terminal_id: null, acquirer: 'CASH_DESK', acquirer_cnpj: null, card_brand: null, nsu: null, authorization_code: null, terminal_serial: null, idempotency_key: uuid(), item_ids: [] });
+      expect(r.ok).toBe(false);
+    }
+    expect(paid(id)).toHaveLength(0);
+  });
   it('percentual e centímetros continuam com a leitura de número comum', () => {
     expect(parseDecimalInput('12,5')).toBe(12.5);
     expect(parseDecimalInput('35.125')).toBe(35.125);
@@ -129,6 +151,49 @@ describe('P0-2: toque duplo em Receber no modo por pessoa', () => {
     expect(paid(id)).toHaveLength(1);
   });
 
+  it.each([['Crédito', 'CREDIT'], ['Pix', 'PIX']] as const)('maquininha (%s): depois de aprovada, o segundo toque não abre a cobrança da próxima pessoa', async (label, method) => {
+    const id = openCheckout();
+    vi.useFakeTimers();
+    render(<CheckoutScreen orderId={id} onBack={() => undefined} onClosed={() => undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    fireEvent.click(screen.getByRole('button', { name: /SmartPOS Embarcado/ }));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Cobrar na SmartPOS/ })); });
+    const pending = useTerminalBus.getState().pending!;
+    expect(pending.request.method).toBe(method);
+    await act(async () => {
+      useTerminalBus.getState().finish({ status: 'APPROVED', acquirer: 'STONE', acquirer_cnpj: '16501555000157', card_brand: method === 'PIX' ? 'PIX' : 'VISA', nsu: '123456', authorization_code: 'ABC123', terminal_serial: 'STONE-EMBEDDED', terminal_id: null, masked_pan: null, mode: 'SMARTPOS_EMBEDDED' });
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(paid(id)).toHaveLength(1);
+    const btn = screen.getByRole('button', { name: /^Recebido/ }) as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    await act(async () => { fireEvent.click(btn); });
+    expect(useTerminalBus.getState().pending).toBeNull();
+    await tick(AFTER_PAYMENT_PAUSE_MS);
+    expect(screen.getByRole('button', { name: /^Cobrar na SmartPOS/ })).toBeTruthy();
+  });
+
+  it('conferência pelo comprovante: a cobrança seguinte também espera a pausa', async () => {
+    const id = openCheckout();
+    const share = Math.round((order(id).remaining_balance / 4) * 100) / 100;
+    setReviewHold({ order_id: id, amount: share, reason: 'sem confirmação', code: 'MANUAL_REVIEW', method: 'CREDIT', acquirer: 'STONE', refund: 'TERMINAL', idempotency_key: uuid() });
+    vi.useFakeTimers();
+    render(<CheckoutScreen orderId={id} onBack={() => undefined} onClosed={() => undefined} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Dinheiro' }));
+    fireEvent.click(screen.getByRole('button', { name: /registrar comprovante/ }));
+    const dialog = screen.getByRole('dialog');
+    type(within(dialog).getByPlaceholderText('Só números'), '445566');
+    type(within(dialog).getByPlaceholderText('Letras e números'), 'AB12CD');
+    for (let i = 0; i < 4; i++) await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: '9' })); });
+    await tick(50);
+    expect(paid(id)).toHaveLength(1);
+    expect(chargeButton().textContent).toContain('Recebido');
+    await act(async () => { fireEvent.click(chargeButton()); });
+    expect(paid(id)).toHaveLength(1);
+    await tick(AFTER_PAYMENT_PAUSE_MS);
+    expect(chargeButton().textContent).toMatch(/^Receber/);
+  });
+
   it('sair da tela durante a pausa não deixa temporizador solto', async () => {
     const id = openCheckout();
     vi.useFakeTimers();
@@ -155,15 +220,16 @@ describe('P2-1: as telas leem o valor digitado do mesmo jeito', () => {
     expect(toasts().replace(/\u00a0/g, ' ')).toContain(`Troco: ${brl(1000 - p!.amount)}`);
   });
 
-  it('conta da mesa: valor recebido que não deu para ler avisa e não recebe', async () => {
+  it.each([['texto ruim', '1,2,3'], ['309 dígitos', HUGE]])('conta da mesa: valor recebido que não deu para ler avisa e não recebe (%s)', async (_n, raw) => {
     const id = openCheckout();
     render(<CheckoutScreen orderId={id} onBack={() => undefined} onClosed={() => undefined} />);
     fireEvent.click(screen.getByRole('button', { name: 'Dinheiro' }));
     const given = screen.getByText('Valor recebido (para troco)').parentElement!.querySelector('input')!;
-    type(given, '1,2,3');
+    type(given, raw);
     expect(screen.getByText(MONEY_NOT_UNDERSTOOD)).toBeTruthy();
     await act(async () => { fireEvent.click(chargeButton()); });
     expect(toasts()).toContain('Valor não entendido');
+    expect(toasts()).not.toContain('Troco');
     expect(paid(id)).toHaveLength(0);
   });
 
@@ -194,10 +260,13 @@ describe('P2-1: as telas leem o valor digitado do mesmo jeito', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Dinheiro' }));
     const given = screen.getByPlaceholderText('Valor recebido (para troco)');
     const go = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: /^(Cobrar|Receber) R\$/ })); });
-    type(given, '1,2,3');
-    await go();
-    expect(paid(sale.data.id)).toHaveLength(0);
-    expect(toasts()).toContain('Valor não entendido');
+    for (const raw of ['1,2,3', HUGE]) {
+      useToast.setState({ toasts: [] });
+      type(given, raw);
+      await go();
+      expect(paid(sale.data.id)).toHaveLength(0);
+      expect(toasts()).toContain('Valor não entendido');
+    }
     type(given, '1.000,00');
     await go();
     await waitFor(() => expect(paid(sale.data.id)).toHaveLength(1));
@@ -215,10 +284,13 @@ describe('P2-1: as telas leem o valor digitado do mesmo jeito', () => {
     const box = within(screen.getByRole('complementary', { name: 'Cobrança' }));
     fireEvent.click(box.getByRole('button', { name: /^Dinheiro/ }));
     const given = box.getByPlaceholderText('Valor recebido (para troco)');
-    type(given, '1,2,3');
-    await act(async () => { fireEvent.click(box.getByRole('button', { name: /^Cobrar R\$/ })); });
-    expect(paid(o.data.id)).toHaveLength(0);
-    expect(toasts()).toContain('Valor não entendido');
+    for (const raw of ['1,2,3', HUGE]) {
+      useToast.setState({ toasts: [] });
+      type(given, raw);
+      await act(async () => { fireEvent.click(box.getByRole('button', { name: /^Cobrar R\$/ })); });
+      expect(paid(o.data.id)).toHaveLength(0);
+      expect(toasts()).toContain('Valor não entendido');
+    }
     type(given, '1.000,00');
     await act(async () => { fireEvent.click(box.getByRole('button', { name: /^Cobrar R\$/ })); });
     await waitFor(() => expect(paid(o.data.id)).toHaveLength(1));
