@@ -27,6 +27,7 @@ import { useTerminalBus } from '../lib/payments/drivers';
 import { ProductSheet } from '../components/ProductSheet';
 import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
 import { usePickupCart, usePickupMenu } from '../components/pickup/usePickupCart';
+import { MemoryOnlyBanner } from '../components/UnsavedStorageBanner';
 import { toast } from '../components/ui';
 import { CategoryIcon } from './OrderScreen';
 import { useSalePrice } from '../lib/useSalePrice';
@@ -182,6 +183,7 @@ export function KioskScreen() {
 
   return (
     <div className="fixed inset-0 z-40 flex select-none flex-col bg-[#fff8ef] text-neutral-900">
+      <MemoryOnlyBanner />
       {/* Topo */}
       {step.name !== 'welcome' && (
         <header className="flex items-center gap-3 border-b border-orange-200 bg-white/70 px-5 py-3">

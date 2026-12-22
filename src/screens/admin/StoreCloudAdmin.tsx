@@ -1,7 +1,7 @@
 /** Etapa 0 — Loja (dados, permissões, loja nova) e Nuvem (login do aparelho e envio da fila). */
 import { useEffect, useState } from 'react';
 import { Cloud, CloudDownload, CloudOff, RefreshCw, Store, Users } from 'lucide-react';
-import { ADOPT_CLOUD_DISCOUNT_NEEDS_MANAGER, isRejectedItemPrice, REJECTED_ORDER_ONLY_CPF, revertibleRejectedDiscount, selectCan, selectCurrentUser, useTcheStore, type CloudSession, type TenantDraft } from '../../store/useTcheStore';
+import { ADOPT_CLOUD_DISCOUNT_NEEDS_MANAGER, isRejectedItemPrice, REJECTED_ORDER_ONLY_CPF, revertibleRejectedDiscount, salesOnlyOnThisDevice, selectCan, selectCurrentUser, useTcheStore, type CloudSession, type TenantDraft } from '../../store/useTcheStore';
 import type { Permission, SyncEvent, UserRole } from '../../types';
 import { CONFIGURABLE_ROLES, PERMISSIONS, PERMISSION_LABEL, can } from '../../lib/permissions';
 import { ROLE_LABEL } from '../../lib/catalog';
@@ -159,12 +159,23 @@ function PermissionsMatrix() {
   );
 }
 
+/** Loja de verdade que nunca foi à nuvem: as vendas só existem aqui e a troca de loja apaga de vez. */
+function LocalSalesWarning() {
+  const count = useTcheStore(salesOnlyOnThisDevice);
+  if (count === 0) return null;
+  return (
+    <p role="alert" className="my-2 rounded-xl border border-brasa bg-brasa/10 p-3 text-sm font-bold text-brasa">
+      {count === 1 ? 'Há 1 venda que só existe neste aparelho e será apagada' : `Há ${count} vendas que só existem neste aparelho e serão apagadas`}. Não dá para desfazer.
+    </p>
+  );
+}
+
 const EMPTY_TENANT: TenantFormState = { name: '', legal_name: '', cnpj: '', state_registration: '', city: '', state: 'RS', fee: '10' };
 
 /**
  * Tira o aparelho da demonstração (ou troca de loja): apaga cardápio, mesas,
  * equipe e histórico DESTE aparelho e começa com o proprietário informado.
- * Recusado com conta aberta ou fila sem enviar para a nuvem.
+ * Recusado com conta aberta ou fila sem enviar para a nuvem (também com o aparelho já desconectado dela).
  */
 function NewStorePanel({ cloud, onDone }: { cloud?: CloudSession; onDone?: () => void }) {
   const start = useTcheStore((s) => s.startNewStore);
@@ -189,7 +200,7 @@ function NewStorePanel({ cloud, onDone }: { cloud?: CloudSession; onDone?: () =>
   return (
     <Panel title={cloud ? 'Começar a loja desta conta' : 'Iniciar loja nova neste aparelho'} action={<Btn variant="danger" onClick={() => setOpen(true)}>{cloud ? 'Começar' : 'Iniciar loja nova'}</Btn>}>
       <p className="text-sm text-slate-500">
-        Apaga deste aparelho o cardápio, as mesas, a equipe e o histórico de demonstração, e começa a loja do zero com você como proprietário. Contas abertas impedem. {cloud ? 'A loja fica ligada à conta da nuvem que você acabou de entrar.' : ''}
+        Apaga deste aparelho o cardápio, as mesas, a equipe e o histórico (contas, pagamentos e auditoria), e começa a loja do zero com você como proprietário. Contas abertas impedem. {cloud ? 'A loja fica ligada à conta da nuvem que você acabou de entrar.' : ''}
       </p>
       <Sheet open={open && !auth} onClose={() => setOpen(false)} wide title="Dados da loja nova" footer={<Btn block size="lg" variant="primary" onClick={next}>Continuar</Btn>}>
         <FormError error={error} />
@@ -203,7 +214,7 @@ function NewStorePanel({ cloud, onDone }: { cloud?: CloudSession; onDone?: () =>
         open={auth}
         onClose={() => setAuth(false)}
         title="Apagar dados deste aparelho"
-        summary={<>Tudo que está neste aparelho será substituído pela loja <b>{draft?.name}</b>. Confirme com o PIN <b>atual</b> do proprietário.</>}
+        summary={<>Tudo que está neste aparelho será substituído pela loja <b>{draft?.name}</b>. <LocalSalesWarning />Confirme com o PIN <b>atual</b> do proprietário.</>}
         confirmLabel="Apagar e iniciar loja"
         quickReasons={['Sair da demonstração', 'Aparelho trocado de loja']}
         successMessage="Loja nova iniciada. Entre com o seu novo PIN quando sair."
@@ -354,8 +365,9 @@ function JoinStorePanel({ session, team, onDone }: { session: CloudSession; team
   return (
     <Panel title={<span className="flex items-center gap-2"><CloudDownload className="h-4 w-4" /> Baixar a loja desta conta</span>}>
       <p className="mb-3 text-sm text-slate-500">
-        A loja já tem equipe na nuvem. Este aparelho troca os dados dele (cardápio, mesas, equipe e histórico de demonstração) pelos cadastros da loja: cardápio, combos, mesas, equipe, maquininhas, permissões e fornecedores. Clientes e saldo do cashback vêm; contas e pagamentos de outros aparelhos não. Confirme com o PIN de um gerente ou do proprietário da loja.
+        A loja já tem equipe na nuvem. Este aparelho troca os dados dele (cardápio, mesas, equipe e histórico de contas e pagamentos) pelos cadastros da loja: cardápio, combos, mesas, equipe, maquininhas, permissões e fornecedores. Clientes e saldo do cashback vêm; contas e pagamentos de outros aparelhos não. Confirme com o PIN de um gerente ou do proprietário da loja.
       </p>
+      <LocalSalesWarning />
       <FormError error={error} />
       {managers.length === 0 ? (
         <p className="text-sm text-slate-500">A loja não tem gerente nem proprietário ativo na nuvem.</p>

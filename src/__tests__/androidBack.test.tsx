@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import App from '../App';
 import { Sheet, useToast } from '../components/ui';
+import { clearLoadFailed, markLoadFailed, StorageUnreadableError } from '../lib/idbStorage';
 import { useTerminalBus } from '../lib/payments/drivers';
 import { useTcheStore } from '../store/useTcheStore';
 import type { UserRole } from '../types';
@@ -145,6 +146,25 @@ describe('Voltar do Android', () => {
     expect(back()).toBe(true);
     view.rerender(<Sheet open={false} onClose={() => closed.push('baixo')} title="Baixo">x</Sheet>);
     expect(closed).toEqual(['cima', 'baixo']);
+    expect(back()).toBe(false);
+  });
+
+  it('dados do aparelho que não abriram: o Voltar desfaz a confirmação de começar do zero e nada atrás dela reage', () => {
+    openApp('MANAGER');
+    nav('Caixa');
+    act(() => { markLoadFailed('teste-voltar', new StorageUnreadableError('missing', 'vazio')); });
+    try {
+      expect(back()).toBe(false); // a tela cheia não fecha, e o Caixa atrás dela não volta ao mapa
+      fireEvent.click(screen.getByRole('button', { name: 'Começar de novo neste aparelho' }));
+      expect(screen.getByRole('button', { name: 'Começar sem os dados antigos' })).toBeTruthy();
+      expect(back()).toBe(true);
+      expect(screen.queryByRole('button', { name: 'Começar sem os dados antigos' })).toBeNull();
+      expect(screen.getByRole('alertdialog')).toBeTruthy();
+      expect(back()).toBe(false);
+    } finally {
+      act(() => { clearLoadFailed('teste-voltar'); });
+    }
+    expect(back()).toBe(true); // liberada, o Caixa volta ao mapa
     expect(back()).toBe(false);
   });
 

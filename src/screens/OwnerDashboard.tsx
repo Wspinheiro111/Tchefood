@@ -29,6 +29,7 @@ import { leftover, type LeftoverReport } from '../lib/cardFees';
 import { reviewSummary, type ReviewSummary } from '../lib/reviews';
 import { ownerAlerts, type AlertTarget, type OwnerAlert } from '../lib/ownerAlerts';
 import { Btn, Sheet, toast } from '../components/ui';
+import { SettingsGate, useSettingsFailure } from '../components/SettingsGate';
 
 /** Tela de fora da Retaguarda que um aviso pode abrir. */
 export type DashboardNavTarget = AlertTarget;
@@ -159,7 +160,9 @@ export function OwnerDashboard({ onNavigate }: { onNavigate: (target: DashboardN
         <DeliveriesCard d={deliveries} onOpen={() => onNavigate('delivery')} />
       </div>
 
-      <LeftoverCard r={left} badge={PERIOD_LABEL[period]} onSetup={() => onNavigate('fees')} />
+      <SettingsGate store={useOwnerSettings} what="as metas, taxas e comissões salvas">
+        <LeftoverCard r={left} badge={PERIOD_LABEL[period]} onSetup={() => onNavigate('fees')} />
+      </SettingsGate>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card title="Dependo demais de um canal?" badge={PERIOD_LABEL[period]}>
@@ -425,6 +428,7 @@ function RankList({ title, rows, tone, empty }: { title: string; rows: Array<{ p
 
 function DayCard({ period, overview, now }: { period: DashboardPeriod; overview: ReturnType<typeof dayOverview>; now: Date }) {
   const goals = useOwnerSettings((s) => s.dailyGoals);
+  const goalsFailed = useSettingsFailure(useOwnerSettings) !== null; // o aviso com o motivo fica no cartão das taxas, logo abaixo
   const [editGoal, setEditGoal] = useState(false);
   const weekday = brasiliaWeekday(shiftStartBrasilia(now)) as keyof typeof goals;
   const goal = period === 'today' ? goals[weekday] : null;
@@ -453,7 +457,7 @@ function DayCard({ period, overview, now }: { period: DashboardPeriod; overview:
         {period === 'today' && <Stat value={overview.projection === null ? '—' : formatBRL(overview.projection)} label={overview.projection === null ? 'projeção (sem histórico)' : 'projeção do dia'} />}
       </div>
 
-      {period === 'today' && (
+      {period === 'today' && !goalsFailed && (
         <div className="mt-4">
           <div className="mb-1 flex items-center justify-between gap-2 text-sm">
             <span className="flex items-center gap-1 font-semibold"><Target className="h-4 w-4" aria-hidden /> Meta do dia</span>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BarChart3, Beer, Bike, ChefHat, CloudOff, HelpCircle, LayoutGrid, LogOut, MonitorPlay, QrCode as QrIcon, RefreshCw, ShoppingBag, Smartphone, Ticket, Wallet } from 'lucide-react';
 import { BrandLogo, BrandMark } from './components/Brand';
-import { awaitPersisted, selectCurrentUser, useTcheStore } from './store/useTcheStore';
+import { awaitPersisted, isDemoStore, selectCurrentUser, useTcheStore } from './store/useTcheStore';
 import { useOnline } from './lib/useOnline';
 import { useAndroidBack } from './lib/androidBack';
 import { OfflineCloudBanner } from './components/OfflineCloudBanner';
@@ -26,8 +26,9 @@ import { CashRegisterScreen } from './screens/CashRegisterScreen';
 import { useCloudSync } from './lib/sync/useCloudSync';
 import { setClaimAlertHandler } from './lib/payments/claimSupervisor';
 import { SmartPosSimulator } from './components/SmartPosSimulator';
-import { UnsavedStorageBanner } from './components/UnsavedStorageBanner';
+import { MemoryOnlyBanner, UnsavedStorageBanner } from './components/UnsavedStorageBanner';
 import { StorageGuard } from './components/StorageGuard';
+import { requestPersistentStorage } from './lib/idbStorage';
 import { PrintSimulatorModal } from './components/PrintSimulator';
 import { ToastHost, toast } from './components/ui';
 import { CloudStaleBanner } from './components/CloudStaleBanner';
@@ -98,6 +99,11 @@ function AppBody() {
   // Etapa 0: envia a fila para o Supabase quando há internet e o aparelho está conectado.
   useCloudSync(online);
   const topRef = useStickyTopHeight();
+  // Loja de verdade: pede ao navegador para não apagar os dados do app quando o aparelho ficar sem espaço.
+  const demo = useTcheStore(isDemoStore);
+  useEffect(() => {
+    if (hydrated && !demo) void requestPersistentStorage();
+  }, [hydrated, demo]);
   // Reserva liberada pelo gerente antes do pagamento chegar ao servidor (laço de sincronização): alerta na tela.
   useEffect(() => {
     setClaimAlertHandler((text) => toast.alert(`${text}`));
@@ -176,6 +182,7 @@ function AppBody() {
   if (!user) {
     return (
       <>
+        <MemoryOnlyBanner />
         <OfflineCloudBanner online={online} />
         {helpOpen ? <HelpCenter onClose={() => setHelpOpen(false)} /> : <LoginScreen onHelp={() => setHelpOpen(true)} />}
         <ToastHost />
@@ -232,6 +239,7 @@ function AppBody() {
         </header>
         <CloudStaleBanner />
       </div>
+      <MemoryOnlyBanner underHeader />
       <UnsavedStorageBanner />
       <OfflineCloudBanner online={online} underHeader />
 
