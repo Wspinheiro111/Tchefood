@@ -9,7 +9,7 @@ O sistema é o mesmo do navegador (`npm run build` → `dist/`), então toda tel
 |---|---|---|---|
 | `pagbank` (`food.tche.smartpos`) | Moderninha Smart / SmartPOS PagBank | PlugPag dentro da máquina (`window.PlugPagBridge`) | Bobina pelo PlugPag; rede e Bluetooth pelo `SmartPosNative` |
 | `stone` (`food.tche.smartpos.stone`) | Maquininha Android da Stone (apps Stone já instalados) | App de pagamento da Stone por DeepLink (`window.StoneBridge`) | Bobina pelo app de impressão da Stone; rede e Bluetooth pelo `SmartPosNative` |
-| `tablet` (`food.tche.smartpos.tablet`) | Celular ou tablet Android comum | Pela nuvem: Stone Connect, Mercado Pago Point (ou simulador) | Rede e Bluetooth pelo `SmartPosNative` |
+| `tablet` (`food.tche.smartpos.tablet`) | Celular ou tablet Android comum | Pela nuvem: Stone Connect, Mercado Pago Point (simulador só na loja de demonstração) | Rede e Bluetooth pelo `SmartPosNative` |
 
 As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/iPad o caminho é o PWA (instalar pelo navegador), com TEF pela nuvem.
 

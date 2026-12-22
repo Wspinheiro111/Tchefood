@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Banknote, CheckCircle2, CreditCard, Minus, Plus, Printer, QrCode as QrIcon, ScanLine, Ticket, Trash2, XCircle } from 'lucide-react';
-import { COUNTER_EVENT_LABEL, useTcheStore, type CounterLine } from '../store/useTcheStore';
+import { COUNTER_EVENT_LABEL, isDemoStore, useTcheStore, type CounterLine } from '../store/useTcheStore';
 import type { EventTicket, Order, PaymentMethod, Product, SelectedModifier } from '../types';
 import { effectivePrice } from '../lib/catalog';
 import { computeItemTotal, formatBRL, round2, toCents } from '../lib/money';
 import { MONEY_NOT_UNDERSTOOD, parseOptionalMoney } from '../lib/moneyInput';
 import { uuid } from '../lib/ids';
-import { createDriver, useTerminalBus, type Chassis, type ChargeRequest } from '../lib/payments/drivers';
+import { createDriver, deviceChassis, useTerminalBus, type Chassis, type ChargeRequest } from '../lib/payments/drivers';
 import { getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
 import { cardReceiptLines } from '../lib/receipts';
 import { requirePaymentClaim } from '../lib/payments/paymentClaim';
@@ -196,7 +196,7 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
   // Combo: sai uma ficha por item do combo (cada um é retirado na praça dele), não do combo.
   const ticketItems = items.filter((i) => !items.some((c) => c.combo_parent_item_id === i.id));
   const [method, setMethod] = useState<PaymentMethod>('CREDIT');
-  const [chassis, setChassis] = useState<Chassis>('STONE');
+  const [chassis, setChassis] = useState<Chassis>(deviceChassis);
   const [cashGiven, setCashGiven] = useState('');
   const [busy, setBusy] = useState(false);
   const [hold, setHold] = useState<ReviewHold | null>(() => getReviewHold(orderId));
@@ -258,7 +258,10 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
       }
     }
     if (hold) return toast.error('Há uma cobrança sem confirmação. Confira o extrato da maquininha antes de cobrar de novo.');
-    const driver = createDriver({ terminal: null, chassis, mode: 'SMARTPOS_EMBEDDED' });
+    const driver = createDriver({ terminal: null, chassis, mode: 'SMARTPOS_EMBEDDED', demoStore: isDemoStore(useTcheStore.getState()) });
+    // Sem maquininha de verdade: nada é reservado, travado nem registrado como recusa.
+    const unavailable = driver.chargeUnavailable?.();
+    if (unavailable) return toast.error(unavailable);
     const req: ChargeRequest = { request_id: uuid(), idempotency_key, amount, method: method as ChargeRequest['method'], table_label: 'Balcão', order_id: orderId, description: `${ticketItems.reduce((a, i) => a + i.quantity, 0)} ficha(s)` };
     const lock = s.beginTerminalCharge(orderId, req.request_id, amount);
     if (!lock.ok) return toast.error(lock.error);
