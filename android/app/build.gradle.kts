@@ -114,4 +114,8 @@ dependencies {
     implementation("androidx.webkit:webkit:1.11.0")
     implementation("androidx.annotation:annotation:1.8.0")
     "pagbankImplementation"("br.com.uol.pagseguro.plugpagservice.wrapper:wrapper:1.35.0")
+    // O wrapper foi compilado em Kotlin 2.0 e o POM dele não declara nenhuma dependência. A biblioteca que vinha de
+    // carona pelo androidx (1.7.10) não tem kotlin.enums.EnumEntries, e o APK fechava ao abrir (NoClassDefFoundError
+    // em new PlugPag). Sem RxJava de propósito: só as classes "Async/Observables" do wrapper usam, e a ponte não as chama.
+    "pagbankImplementation"("org.jetbrains.kotlin:kotlin-stdlib:1.9.22")
 }

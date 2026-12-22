@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Sem esta a WebView responde navigator.onLine = true mesmo sem rede, e o sistema nunca avisa "sem internet". -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Impressoras térmicas Bluetooth (SmartPosJsBridge.printBluetoothEscPos). -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
@@ -12,9 +14,11 @@
         android:label="${appLabel}"
         android:supportsRtl="true"
         android:usesCleartextTraffic="false">
+        <!-- configChanges: recriar a tela recarrega o sistema inteiro (perde o login e o que está em digitação). Tema
+             escuro automático, tamanho de letra, idioma, teclado ou leitor USB e janela dividida não podem fazer isso. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

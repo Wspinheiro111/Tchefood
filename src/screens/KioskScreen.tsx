@@ -31,6 +31,7 @@ import { MemoryOnlyBanner } from '../components/UnsavedStorageBanner';
 import { toast } from '../components/ui';
 import { CategoryIcon } from './OrderScreen';
 import { useSalePrice } from '../lib/useSalePrice';
+import { useAndroidBack } from '../lib/androidBack';
 
 /**
  * Totem de autoatendimento (tela do cliente). O cliente monta o pedido, paga na maquininha
@@ -77,6 +78,10 @@ export function KioskScreen() {
   const order = useTcheStore((s) => (orderId ? s.orders.find((o) => o.id === orderId) : undefined));
   const lastTouch = useRef(Date.now());
   const logoTaps = useRef<number[]>([]);
+
+  // Voltar do Android não faz nada no totem: o cliente não sai do app nem perde o pedido. Uma janela aberta por cima
+  // (produto, PIN do gerente) ainda fecha com ele.
+  useAndroidBack(true, () => true);
 
   const activeCat = catId || cats[0]?.id || '';
   // Pedido já criado e ainda não pago: os itens ficaram travados na primeira tentativa de pagamento.

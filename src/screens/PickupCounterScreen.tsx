@@ -13,7 +13,7 @@ import { ProductSheet } from '../components/ProductSheet';
 import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
 import { ConfirmReviewedChargeSheet } from '../components/ConfirmReviewedChargeSheet';
 import { usePickupCart, usePickupMenu } from '../components/pickup/usePickupCart';
-import { Badge, Btn, toast } from '../components/ui';
+import { Badge, Btn, toast, useCheckoutBack } from '../components/ui';
 import { CategoryIcon } from './OrderScreen';
 import { useSalePrice } from '../lib/useSalePrice';
 import { parsePdvQuery, PDV_SHORTCUTS, searchProducts } from '../lib/pdvSearch';
@@ -498,6 +498,7 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
   const [voidOpen, setVoidOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const cashRef = useRef<HTMLInputElement>(null);
+  useCheckoutBack(busy, onDone);
 
   // Atalhos da cobrança (desligados com o PIN do gerente ou o comprovante abertos).
   const keys = useRef({ charge: () => {}, onDone, blocked: false });
