@@ -157,7 +157,9 @@ Testes: `src/__tests__/naoPerderVendas.test.tsx`.
   zero, em dois toques, só com os motivos `unknown` e `missing`.
 - **Sem IndexedDB** (WebView antiga) o localStorage é o armazenamento e segue a mesma regra (`localOnly`).
 - **Demonstração embutida em outra página** (iframe em que o navegador nega o localStorage por política, `deniedInFrame`): nada pode
-  ser lido nem gravado ali, então ela abre direto, só na memória.
+  ser lido nem gravado ali, então ela abre sem a pergunta de aparelho novo, só na memória. Nenhuma loja opera nesse estado: o PIN só
+  entra depois de uma gravação confirmada. Se a página também nega o `navigator.locks` (iframe de origem opaca), o que aparece é o
+  aviso de "Outra janela está em uso", como antes deste PR.
 - Loja de verdade pede `navigator.storage.persist()` ao abrir (o navegador pode negar; é só uma proteção a mais).
 
 Limites: se o sistema apagar o IndexedDB e o localStorage juntos, não há como saber que o aparelho já teve uma loja, e ele abre como
