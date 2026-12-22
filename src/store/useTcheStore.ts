@@ -86,7 +86,7 @@ import {
 import { can, PERMISSION_LABEL } from '../lib/permissions';
 import { nowISO, stableUuid, uuid } from '../lib/ids';
 import { MAX_REVIEW_COMMENT } from '../lib/reviews';
-import { getStorageStatus, idbPersistStorage, storedOnlyInMemory } from '../lib/idbStorage';
+import { clearLoadFailed, getStorageStatus, idbPersistStorage, markLoadFailed, storedOnlyInMemory } from '../lib/idbStorage';
 import { createSeedData, DEMO_TENANT_ID, isQrSelfService, KIOSK_TABLE_ID, QR_SELF_SERVICE_PIN, SEED_STAFF, SEED_TENANT, SEED_TERMINALS } from '../data/seed';
 import { nextPickupNumber, sanitizePickupName } from '../lib/kiosk';
 import { clearReviewHold, getReviewHold, getReviewHoldByKey, reviewHoldKey, setReviewHold } from '../lib/payments/reviewHolds';
@@ -709,7 +709,10 @@ interface Actions {
 
   setSoundEnabled: (enabled: boolean) => void;
   setHalfAndHalfPricing: (rule: HalfAndHalfPricing) => void;
+  /** Volta tudo aos dados de exemplo, sem conferir nada. A tela usa `restoreDemo`. */
   resetDemo: () => void;
+  /** "Restaurar seed": só na loja de demonstração (loja de verdade perderia as vendas sem volta). */
+  restoreDemo: () => ActionResult<void>;
 
   // Compras / estoque
   /** Importa a NF-e de compra (XML) com as decisões da conferência. Só gerente/proprietário. */
@@ -1277,6 +1280,37 @@ export function cloudLinkedStore(s: Pick<TcheState, 'cloud' | 'cloudLinkedTenant
 }
 
 /**
+ * Trocar a loja deste aparelho apaga a fila e os recusados. Numa loja ligada à nuvem isso é venda que o servidor
+ * ainda não tem, e desconectar não muda nada: a fila continua valendo até subir (auditoria geral de 22/12/2026,
+ * P0-3). A fila da demonstração e a da loja que nunca foi à nuvem não têm para onde subir: não seguram.
+ */
+function cloudQueueBlocksStoreChange(s: TcheState, action: 'iniciar uma loja nova' | 'trocar a loja deste aparelho'): string | null {
+  if (!cloudLinkedStore(s)) return null;
+  const pending = s.outbox.length;
+  const rejected = (s.syncRejected ?? []).length;
+  if (pending > 0) {
+    return s.cloud
+      ? `Ainda há ${pending} evento(s) sem enviar para a nuvem. Sincronize antes.`
+      : `Há ${pending} evento(s) desta loja que ainda não subiram para a nuvem e seriam apagados. Conecte de novo na aba Nuvem, espere a fila zerar e só depois volte aqui para ${action}.`;
+  }
+  if (rejected > 0) {
+    return s.cloud
+      ? `Há ${rejected} evento(s) recusado(s) pela nuvem. Resolva e reenvie antes de ${action}.`
+      : `Há ${rejected} evento(s) desta loja recusado(s) pela nuvem que seriam apagados. Conecte de novo na aba Nuvem, resolva e reenvie antes de ${action}.`;
+  }
+  return null;
+}
+
+/**
+ * Vendas fechadas que só existem neste aparelho (loja de verdade que nunca foi ligada à nuvem): somem quando a loja
+ * do aparelho é trocada, então a tela diz quantas são antes do PIN.
+ */
+export function salesOnlyOnThisDevice(s: TcheState): number {
+  if (isDemoStore(s) || cloudLinkedStore(s)) return 0;
+  return s.orders.filter((o) => o.status === 'CLOSED').length;
+}
+
+/**
  * Sangria do acerto já feita neste aparelho: a autorização cita o acerto e tira da gaveta
  * exatamente o ganho devido (em centavos). Sangria de outro valor citando o acerto não resolve a
  * pendência (GPT, rodada 12 do PR #54; a nuvem recusa essa sangria).
@@ -1606,6 +1640,9 @@ function undoQueuedPayment(state: TcheState, payment: Payment, replacement: Paym
   });
   return { update, nfceIssued };
 }
+
+/** Chave do estado do app no armazenamento do aparelho. */
+export const STATE_KEY = 'tchefood-state-v1';
 
 export const useTcheStore = create<TcheState>()(
   persist(
@@ -4866,13 +4903,8 @@ export const useTcheStore = create<TcheState>()(
           if (state.orders.some((o) => o.status === 'OPEN' || o.status === 'PAYING')) {
             return fail('Há contas abertas. Feche todas antes de iniciar uma loja nova.');
           }
-          if (state.cloud && state.outbox.length > 0) {
-            return fail(`Ainda há ${state.outbox.length} evento(s) sem enviar para a nuvem. Sincronize antes.`);
-          }
-          const rejectedCount = (state.syncRejected ?? []).length;
-          if (state.cloud && rejectedCount > 0) {
-            return fail(`Há ${rejectedCount} evento(s) recusado(s) pela nuvem. Resolva e reenvie antes de iniciar uma loja nova.`);
-          }
+          const queued = cloudQueueBlocksStoreChange(state, 'iniciar uma loja nova');
+          if (queued) return fail(queued);
           const settling = courierSettleBlocksStoreChange(state);
           if (settling) return fail(settling);
           const check = validateTenantDraft(input.tenant);
@@ -4980,6 +5012,7 @@ export const useTcheStore = create<TcheState>()(
               syncEvent('dining_tables', 'INSERT', counter),
               syncEvent('dining_tables', 'INSERT', kiosk),
             ],
+            syncRejected: [],
             // Da loja anterior: os horários dos caixas da nuvem e as contas de itens atrasados
             // (auditoria interna, rodada 8 do PR #54).
             cloudCashRanges: [],
@@ -5044,12 +5077,8 @@ export const useTcheStore = create<TcheState>()(
           if (state.tenant.id !== DEMO_TENANT_ID && state.orders.some((o) => o.status === 'OPEN' || o.status === 'PAYING')) {
             return fail('Há contas abertas. Feche todas antes de trocar a loja deste aparelho.');
           }
-          if (state.cloud && state.outbox.length > 0) {
-            return fail(`Ainda há ${state.outbox.length} evento(s) sem enviar para a nuvem. Sincronize antes.`);
-          }
-          if (state.cloud && (state.syncRejected ?? []).length > 0) {
-            return fail('Há eventos recusados pela nuvem. Resolva e reenvie antes de trocar a loja deste aparelho.');
-          }
+          const queued = cloudQueueBlocksStoreChange(state, 'trocar a loja deste aparelho');
+          if (queued) return fail(queued);
           const settling = courierSettleBlocksStoreChange(state);
           if (settling) return fail(settling);
           const tenantId = snapshot.tenant.id;
@@ -7287,6 +7316,12 @@ export const useTcheStore = create<TcheState>()(
 
         resetDemo: () => set({ ...initialData(), ...initialDevice(), hydrated: true }),
 
+        restoreDemo: () => {
+          if (!isDemoStore(get())) return fail('Esta é uma loja de verdade: os dados de exemplo só voltam na loja de demonstração.');
+          get().resetDemo();
+          return { ok: true, data: undefined };
+        },
+
         importPurchaseInvoice: (xml, decisions) => {
           const user = currentUser();
           if (!user) return fail('Sessão expirada. Faça login novamente.');
@@ -7349,7 +7384,7 @@ export const useTcheStore = create<TcheState>()(
       };
     },
     {
-      name: 'tchefood-state-v1',
+      name: STATE_KEY,
       // v2 = Etapa 0 (cadastros e nuvem); v3 = Fase 5 (barril, fichas, balança, cashback);
       // v4 = totem / pedido com senha; v5 = compras por XML (estoque, código de barras);
       // v6 = combos; v7 = nuvem → aparelho (pullStatus);
@@ -7368,21 +7403,35 @@ export const useTcheStore = create<TcheState>()(
         for (const [k, v] of Object.entries(rest)) if (typeof v !== 'function') data[k] = v;
         return data as Partial<TcheState>;
       },
-      onRehydrateStorage: () => () => {
-        // Estado novo vindo do armazenamento: o relógio monotônico da sessão anterior não vale mais.
-        loginLockClock = null;
-        // Com o fallback síncrono (localStorage), este callback roda ainda dentro de
-        // create(), antes de useTcheStore existir; adiamos para depois da atribuição.
-        // Sessão salva antes de cloudTenantId existir: a loja dos dados é a da sessão.
-        // Aparelho de uma versão anterior, ligado à nuvem, sem o vínculo gravado: grava agora
-        // (GPT, rodada 11 do PR #54).
-        queueMicrotask(() =>
-          useTcheStore.setState((s) => ({
-            hydrated: true,
-            cloudTenantId: inferCloudTenantId(s),
-            ...(s.cloud && s.cloudLinkedTenantId === undefined ? { cloudLinkedTenantId: s.cloud.tenant_id } : {}),
-          })),
-        );
+      onRehydrateStorage: () => {
+        let opened = false;
+        return (_state, error) => {
+          if (error) {
+            // O persist chama de novo com o erro de um ouvinte depois de uma abertura boa: o estado já é o da loja.
+            console.error('[tchefood] falha ao abrir os dados salvos', error);
+            if (opened) return;
+            // Seguir daqui mostraria a demonstração e a primeira gravação apagaria a loja: `hydrated` fica false, nada
+            // mais é gravado e a tela avisa (StorageGuard) (auditoria geral de 22/12/2026, P1-22).
+            markLoadFailed(STATE_KEY, error);
+            return;
+          }
+          opened = true;
+          clearLoadFailed(STATE_KEY);
+          // Estado novo vindo do armazenamento: o relógio monotônico da sessão anterior não vale mais.
+          loginLockClock = null;
+          // Com o fallback síncrono (localStorage), este callback roda ainda dentro de
+          // create(), antes de useTcheStore existir; adiamos para depois da atribuição.
+          // Sessão salva antes de cloudTenantId existir: a loja dos dados é a da sessão.
+          // Aparelho de uma versão anterior, ligado à nuvem, sem o vínculo gravado: grava agora
+          // (GPT, rodada 11 do PR #54).
+          queueMicrotask(() =>
+            useTcheStore.setState((s) => ({
+              hydrated: true,
+              cloudTenantId: inferCloudTenantId(s),
+              ...(s.cloud && s.cloudLinkedTenantId === undefined ? { cloudLinkedTenantId: s.cloud.tenant_id } : {}),
+            })),
+          );
+        };
       },
     },
   ),

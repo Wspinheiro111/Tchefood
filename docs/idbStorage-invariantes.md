@@ -43,7 +43,7 @@ C. **`select` (getItem) só conclui numa seleção estável**: depois de qualque
 | `select`, 6 seleções instáveis | devolve o mais novo visto, provisório | nada apagado; gravação recusada | r25 P2-04, **r26 P2-02** |
 | Chave antiga `::copia` trocada por outra instância | nunca removida por `retire` | conteúdo novo continua lá e é candidato | **r26 P2-01a/b** |
 | Hidratação do Zustand + gravação automática | grava o estado hidratado só se a seleção foi estável | ver provisório | r24 P2-01 e r25 P2-03 com a store real |
-| `removeItem` (só escritor) | apaga estado, cópias e conflitos | decisão explícita de limpar a loja | — |
+| `removeItem` (só escritor) | apaga estado, cópias, conflitos e a marca `::gravado` | decisão explícita de limpar a loja | — |
 
 ## O que foi antecipado para o piloto (rodada 29)
 
@@ -58,7 +58,7 @@ C. **`select` (getItem) só conclui numa seleção estável**: depois de qualque
 | Lock demora a soltar ao recarregar (> 4 x 200 ms) | a instância entra só leitura, mas a fila do lock a recarrega assim que ele soltar |
 | Página restaurada do bfcache (lock solto ao congelar) | `pageshow` com `persisted` recarrega |
 | APK suspenso/morto | a WebView solta o lock ao morrer; a abertura seguinte pede o lock de novo e hidrata do disco |
-| Armazenamento cheio (IndexedDB e localStorage recusam) | já tratado antes: estado só em memória, `storedOnlyInMemory`, faixa de aviso e `awaitPersisted` false |
+| Armazenamento cheio (IndexedDB e localStorage recusam) | estado só em memória, `storedOnlyInMemory`, `awaitPersisted` false e, em loja de verdade, a faixa `MemoryOnlyBanner` (login, totem e telas da equipe), que tenta gravar de novo a cada 15 s |
 | Sem `navigator.locks` na WebView | instância escritora sem exclusão; vale a regra das rodadas anteriores. Confirmar no aparelho do piloto |
 
 ## Verificação em navegador real
@@ -112,3 +112,21 @@ Nenhuma mudança em IndexedDB. As regras 1 a 4 da rodada 33 continuam; muda como
    ela passou de APROVADO para ESTORNADO; o wrapper lê só essa anotação, depois do miolo.
 6. Ordem única de travas dos caminhos financeiros: ver `docs/travas-financeiras.md` (antes/depois da r33, e a inversão pré-existente
    item → conta, que fica registrada para outro PR).
+
+## Auditoria geral de 22/12/2026: abrir com falha não cobre a loja
+
+Testes: `src/__tests__/naoPerderVendas.test.tsx`.
+
+- **Hidratação que falha** (texto cortado, migração que lança, IndexedDB ilegível): o callback do persist chama
+  `markLoadFailed(chave, erro)`. `hydrated` continua false, o status vira `failed`, `idbPersistStorage` não grava nem apaga a
+  chave até recarregar e o `StorageGuard` mostra o aviso com o motivo técnico para o suporte. Antes o app abria com a
+  demonstração em memória e a primeira gravação cobria a loja.
+- **Ilegível não é vazio.** `<nome>::gravado` no localStorage diz que este aparelho já teve o estado no IndexedDB (posta pela
+  escritora ao ler ou gravar; sai no `removeItem`). Com ela, IndexedDB ilegível e sem cópias vira `StorageUnreadableError` em vez
+  de null. Sem ela (aparelho novo, ou onde o IndexedDB nunca funcionou) nada muda.
+- **Abertura do IndexedDB recusada não fica guardada**: a operação seguinte tenta abrir de novo.
+- Loja de verdade pede `navigator.storage.persist()` ao abrir (o navegador pode negar; é só uma proteção a mais).
+
+Limites: na primeira abertura depois desta atualização a marca ainda não existe, então um IndexedDB ilegível justamente nela se
+comporta como antes. `failed` vale só para o estado principal (`STATE_KEY`); cardápio AR e metas/taxas do dono têm armazenamento
+próprio e seguem como estavam. Se o sistema apagar o IndexedDB e o localStorage juntos, não há o que recuperar no aparelho.

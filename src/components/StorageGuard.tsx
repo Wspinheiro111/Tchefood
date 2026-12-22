@@ -1,11 +1,19 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { getStorageStatus, onWriterAvailable, subscribeStorageStatus } from '../lib/idbStorage';
+import { getStorageStatus, loadFailureDetail, onWriterAvailable, subscribeStorageStatus } from '../lib/idbStorage';
 
 export const STORAGE_READONLY_MESSAGE =
   'O Tchê Food já está aberto em outra janela ou aba deste aparelho. Esta aqui só mostra a tela e NÃO grava nada: vendas, pagamentos e alterações feitas aqui não ficam salvas. Feche esta janela e use a outra.';
 export const STORAGE_BLOCKED_MESSAGE =
   'Este aparelho não conseguiu confirmar qual é o estado mais novo salvo. Para não cobrir dados mais novos, nada pode ser feito até recarregar o app. Toque em Recarregar.';
+export const STORAGE_FAILED_MESSAGE =
+  'O app não conseguiu abrir os dados salvos neste aparelho. Nada foi apagado e nada é gravado por cima. Toque em Recarregar. Se este aviso continuar, não limpe os dados do app nem o desinstale: chame o suporte.';
+
+const GUARD = {
+  readonly: { title: 'Outra janela está em uso', text: STORAGE_READONLY_MESSAGE },
+  blocked: { title: 'Reabra o app', text: STORAGE_BLOCKED_MESSAGE },
+  failed: { title: 'Não deu para abrir os dados', text: STORAGE_FAILED_MESSAGE },
+} as const;
 
 /** Tela cheia que impede o trabalho sobre um estado que não pode ser gravado (GPT, rodada 27 do PR #54, P1-02). */
 export function StorageGuard() {
@@ -48,8 +56,9 @@ export function StorageGuard() {
   return createPortal(
     <div role="alertdialog" aria-modal="true" aria-label="Armazenamento bloqueado" className="fixed inset-0 z-[100] grid place-items-center bg-black/80 p-6">
       <div className="max-w-md rounded-2xl bg-white p-6 text-center shadow-xl">
-        <h2 className="mb-2 text-lg font-black text-brasa">{status === 'readonly' ? 'Outra janela está em uso' : 'Reabra o app'}</h2>
-        <p className="mb-4 text-sm font-semibold text-slate-700">{status === 'readonly' ? STORAGE_READONLY_MESSAGE : STORAGE_BLOCKED_MESSAGE}</p>
+        <h2 className="mb-2 text-lg font-black text-brasa">{GUARD[status].title}</h2>
+        <p className="mb-4 text-sm font-semibold text-slate-700">{GUARD[status].text}</p>
+        {status === 'failed' && <p className="mb-4 break-words text-xs text-slate-500">Para o suporte: {loadFailureDetail()}</p>}
         <button onClick={() => window.location.reload()} className="min-h-touch rounded-xl bg-brasa px-5 font-black text-white">
           Recarregar
         </button>
