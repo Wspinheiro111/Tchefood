@@ -24,7 +24,9 @@ import { computeItemTotal, formatBRL } from '../lib/money';
 import { FULFILLMENT_LABEL, formatPickupNumber } from '../lib/kiosk';
 import { chargePickupOrder, printPickupReceipt } from '../lib/pickupCharge';
 import { useTerminalBus } from '../lib/payments/drivers';
+import { ProductPhoto } from '../components/ProductPhoto';
 import { ProductSheet } from '../components/ProductSheet';
+import { ProductShowcase } from '../components/ProductShowcase';
 import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
 import { usePickupCart, usePickupMenu } from '../components/pickup/usePickupCart';
 import { MemoryOnlyBanner } from '../components/UnsavedStorageBanner';
@@ -32,6 +34,7 @@ import { toast } from '../components/ui';
 import { CategoryIcon } from './OrderScreen';
 import { useSalePrice } from '../lib/useSalePrice';
 import { useAndroidBack } from '../lib/androidBack';
+import { useShowcase } from '../lib/showcase';
 
 /**
  * Totem de autoatendimento (tela do cliente). O cliente monta o pedido, paga na maquininha
@@ -55,6 +58,7 @@ type PayMethod = 'CREDIT' | 'DEBIT' | 'PIX';
 const IDLE_MS = 90_000;
 const IDLE_WARNING_MS = 15_000;
 const DONE_RESET_MS = 20_000;
+const SHOWCASE_MS = 6_000;
 
 const PAY_OPTIONS: Array<{ key: PayMethod; label: string; hint: string; icon: typeof CreditCard }> = [
   { key: 'CREDIT', label: 'Crédito', hint: 'Aproxime ou insira o cartão', icon: CreditCard },
@@ -254,9 +258,15 @@ export function KioskScreen() {
                       disabled={!p.available}
                       className="flex flex-col overflow-hidden rounded-3xl border-2 border-orange-100 bg-white text-left shadow-sm active:scale-[0.98] active:border-brasa disabled:opacity-40"
                     >
-                      <span className="grid h-28 place-items-center bg-amber-100 text-brasa">
-                        <CategoryIcon name={cat?.icon_name ?? null} className="h-14 w-14" />
-                      </span>
+                      <ProductPhoto
+                        photo={p.photo_path}
+                        className="aspect-[16/10] w-full"
+                        fallback={
+                          <span className="grid aspect-[16/10] w-full place-items-center bg-amber-100 text-brasa">
+                            <CategoryIcon name={cat?.icon_name ?? null} className="h-14 w-14" />
+                          </span>
+                        }
+                      />
                       <span className="flex flex-1 flex-col gap-1 p-4">
                         <span className="text-lg font-black leading-tight">{p.name}</span>
                         {p.description && <span className="line-clamp-2 text-sm text-neutral-500">{p.description}</span>}
@@ -286,6 +296,7 @@ export function KioskScreen() {
             <ul className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto">
               {cart.lines.map((l) => (
                 <li key={l.key} className="flex items-center gap-3 rounded-3xl bg-white p-4 shadow-sm">
+                  <ProductPhoto photo={sellable.find((p) => p.id === l.product_id)?.photo_path} className="h-20 w-20 shrink-0" fallback={null} />
                   <div className="min-w-0 flex-1">
                     <div className="text-xl font-black leading-tight">{l.label}</div>
                     {l.details.map((d) => <div key={d} className="text-sm text-neutral-500">{d}</div>)}
@@ -418,6 +429,25 @@ export function KioskScreen() {
 }
 
 function Welcome({ name, onStart, onLogo }: { name: string; onStart: () => void; onLogo: () => void }) {
+  const { product: showcase, onPhotoFail } = useShowcase(SHOWCASE_MS);
+  if (!showcase) return <PlainWelcome name={name} onStart={onStart} onLogo={onLogo} />;
+  // Com foto no cadastro: a tela parada é vitrine, com o restaurante na frente e a nossa marca embaixo.
+  return (
+    <div className="h-full" onClick={onStart}>
+      <ProductShowcase product={showcase} onPhotoFail={onPhotoFail} className="h-full" top={<div className="text-center text-6xl font-bold leading-tight">{name}</div>}>
+        <div className="mt-6 flex min-h-[88px] items-center justify-center gap-4 rounded bg-brasa text-3xl font-bold">
+          <Hand className="h-10 w-10" /> Toque para pedir
+        </div>
+        <button aria-label="Logo" onClick={(e) => { e.stopPropagation(); onLogo(); }} className="mx-auto mt-4 flex min-h-touch-lg items-center gap-3 px-4 text-lg text-white/80">
+          Feito com <BrandLogo variant="dark" className="h-10 w-auto" />
+        </button>
+      </ProductShowcase>
+    </div>
+  );
+}
+
+/** Loja ainda sem foto nos produtos. */
+function PlainWelcome({ name, onStart, onLogo }: { name: string; onStart: () => void; onLogo: () => void }) {
   const priceOf = useSalePrice();
   const products = useTcheStore((s) => s.products);
   const highlights = useMemo(() => products.filter((p) => p.active && p.available && !p.sold_by_weight).slice(0, 6), [products]);

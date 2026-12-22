@@ -4,6 +4,7 @@ import { useSalePrice } from '../lib/useSalePrice';
 import { QR_PRICE_CHANGED, useTcheStore } from '../store/useTcheStore';
 import type { Product } from '../types';
 import { computeItemTotal, formatBRL, fromCents, halfAndHalfPrice, toCents } from '../lib/money';
+import { ProductPhoto } from '../components/ProductPhoto';
 import { ProductSheet, type ProductDraft } from '../components/ProductSheet';
 import { QrCode } from '../components/QrCode';
 import { Badge, toast } from '../components/ui';
@@ -167,8 +168,12 @@ function CustomerPhone({ tableId }: { tableId: string }) {
               };
               return (
                 <button key={p.id} disabled={!p.available} onClick={open} className="flex w-full items-center gap-3 rounded-2xl bg-white p-3 text-left shadow disabled:opacity-40">
-                  <span className="relative grid h-16 w-16 shrink-0 place-items-center rounded-xl bg-rose-50 text-rose-600">
-                    <CategoryIcon name={catIcon} className="h-8 w-8" />
+                  <span className="relative h-20 w-24 shrink-0">
+                    <ProductPhoto
+                      photo={p.photo_path}
+                      className="h-full w-full"
+                      fallback={<span className="grid h-full w-full place-items-center rounded-xl bg-rose-50 text-rose-600"><CategoryIcon name={catIcon} className="h-8 w-8" /></span>}
+                    />
                     {has3d && (
                       <span className="absolute -bottom-1 -right-1 flex items-center gap-0.5 rounded-md bg-rose-600 px-1 py-0.5 text-[9px] font-black text-white shadow">
                         <Rotate3d className="h-3 w-3" /> 3D

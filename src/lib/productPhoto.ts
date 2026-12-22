@@ -213,6 +213,45 @@ export async function resolvePhotoUrl(ref: string): Promise<string | null> {
   return objectUrls.get(ref)!;
 }
 
+const PHOTO_OPEN_MS = 10_000;
+
+/**
+ * A foto abre agora neste aparelho? Não: arquivo que sumiu daqui, sem internet e fora do cache, ou `signal` cancelado.
+ * O limite vale para a conferência inteira, com a leitura do arquivo no aparelho. Leitura que responde depois dele não
+ * muda mais esta resposta; o link dela fica pronto para a próxima tentativa.
+ */
+export function photoOpens(ref: string, cloudUrl: string | null, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let over = false;
+    let img: HTMLImageElement | null = null;
+    const done = (ok: boolean) => {
+      over = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      if (img) {
+        img.onload = img.onerror = null;
+        if (!ok) img.src = ''; // ainda baixando: o navegador larga o pedido
+      }
+      resolve(ok);
+    };
+    const cancel = () => done(false);
+    const timer = setTimeout(cancel, PHOTO_OPEN_MS);
+    signal?.addEventListener('abort', cancel);
+    const open = (src: string | null) => {
+      if (over) return;
+      if (!src) return cancel();
+      img = new Image();
+      img.onload = () => done(true);
+      img.onerror = cancel;
+      img.src = src;
+    };
+    const known = knownPhotoUrl(ref, cloudUrl);
+    if (known) open(known);
+    else resolvePhotoUrl(ref).then(open, () => open(null));
+  });
+}
+
 /** Apaga o arquivo do aparelho (foto trocada, removida ou já enviada). Foto da nuvem não tem arquivo aqui. */
 export async function deletePhoto(ref: string | null | undefined): Promise<void> {
   if (!isLocalPhoto(ref)) return;
