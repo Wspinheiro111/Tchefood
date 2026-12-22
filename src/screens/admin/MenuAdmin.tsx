@@ -2,13 +2,16 @@
  * Etapa 0 — Cardápio na tela: categorias, produtos, adicionais, vínculos,
  * preço por horário e esgotado. Toda regra fica no store; aqui só coletamos.
  */
-import { useMemo, useState } from 'react';
-import { Clock, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Camera, Clock, CloudUpload, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { selectCan, useTcheStore } from '../../store/useTcheStore';
 import type { Category, ModifierGroup, ModifierOption, PriceSchedule, Product, ProductionSector } from '../../types';
 import { SECTORS, SECTOR_NAME, WEEKDAY_SHORT, activeSchedule } from '../../lib/catalog';
 import { formatBRL } from '../../lib/money';
 import { Badge, Btn, Sheet, toast } from '../../components/ui';
+import { ProductPhoto } from '../../components/ProductPhoto';
+import { PHOTO_ACCEPT, deletePhoto, isLocalPhoto, preparePhoto, storePhoto } from '../../lib/productPhoto';
+import { discardPhoto, pendingPhotos, sendProductPhoto } from '../../lib/productPhotoSync';
 import { Field, FormError, Panel, Select, TextInput, Toggle, moneyToInput, parseIntInput, parseMoneyInput } from './fields';
 import { ArAdmin } from './ArAdmin';
 
@@ -58,6 +61,23 @@ function ProductsPanel({ canManage }: { canManage: boolean }) {
   const [q, setQ] = useState('');
   const [showInactive, setShowInactive] = useState(false);
   const [editing, setEditing] = useState<Product | 'new' | null>(null);
+  // Loja na nuvem: foto que não subiu (sem internet na hora de salvar, ou loja conectada depois).
+  const hasCloud = useTcheStore((s) => s.cloud !== null);
+  const pending = hasCloud ? pendingPhotos(products) : [];
+  const [sending, setSending] = useState(false);
+  const sendPending = async () => {
+    setSending(true);
+    let sent = 0;
+    let error: string | null = null;
+    for (const p of pending) {
+      error = await sendProductPhoto(p.id);
+      if (error) break;
+      sent++;
+    }
+    setSending(false);
+    if (error) toast.error(`${sent > 0 ? `${sent} foto(s) enviada(s). ` : ''}Faltou enviar: ${error}`);
+    else toast.success(sent === 1 ? 'Foto enviada para a nuvem.' : `${sent} fotos enviadas para a nuvem.`);
+  };
 
   const groups = useMemo(() => {
     const term = q.trim().toLowerCase();
@@ -91,6 +111,12 @@ function ProductsPanel({ canManage }: { canManage: boolean }) {
           </button>
         )}
       </div>
+      {canManage && pending.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border border-amarelo bg-amarelo/20 p-2 text-sm">
+          <span>{pending.length === 1 ? '1 foto está só neste aparelho.' : `${pending.length} fotos estão só neste aparelho.`} Os outros aparelhos ainda não mostram.</span>
+          <Btn variant="secondary" disabled={sending} onClick={() => void sendPending()}><CloudUpload className="h-4 w-4" /> {sending ? 'Enviando…' : 'Enviar fotos'}</Btn>
+        </div>
+      )}
       {groups.length === 0 && <p className="p-4 text-center text-sm text-slate-500">Nenhum produto encontrado.</p>}
       {groups.map((g) => (
         <div key={g.category.id} className="mb-4">
@@ -100,6 +126,11 @@ function ProductsPanel({ canManage }: { canManage: boolean }) {
               const rule = activeSchedule(p.id, schedules, now);
               return (
                 <div key={p.id} className={`flex flex-wrap items-center gap-3 p-3 ${p.active ? '' : 'opacity-50'}`}>
+                  <ProductPhoto
+                    photo={p.photo_url}
+                    className="h-12 w-12 shrink-0 border border-slate-300"
+                    fallback={<span className="grid h-12 w-12 shrink-0 place-items-center border border-dashed border-slate-300 text-slate-400" title="Sem foto"><Camera className="h-4 w-4" /></span>}
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="font-bold">
                       <span className="mr-2 font-mono text-xs text-slate-500">{p.code}</span>
@@ -157,6 +188,61 @@ interface ProductForm {
   groupIds: string[];
 }
 
+/** O que fazer com a foto ao salvar: manter a de hoje, trocar pela escolhida ou ficar sem. */
+type PhotoChoice = { kind: 'keep' } | { kind: 'new'; blob: Blob; preview: string } | { kind: 'remove' };
+
+function PhotoField({ current, choice, onChange }: { current: string | null; choice: PhotoChoice; onChange: (c: PhotoChoice) => void }) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const preview = choice.kind === 'new' ? choice.preview : null;
+  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
+
+  const pick = async (file: File | undefined) => {
+    if (!file) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const blob = await preparePhoto(file);
+      onChange({ kind: 'new', blob, preview: URL.createObjectURL(blob) });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const has = choice.kind === 'new' || (choice.kind === 'keep' && current !== null);
+  const empty = <span className="grid h-24 w-32 shrink-0 place-items-center border border-dashed border-slate-300 bg-base text-slate-400"><Camera className="h-6 w-6" /></span>;
+  return (
+    <div role="group" aria-label="Foto do produto" className="mb-3">
+      <span className="mb-1 block text-sm font-semibold text-slate-700">Foto</span>
+      <div className="flex flex-wrap items-center gap-3">
+        {has ? <ProductPhoto photo={preview ?? current} alt="Foto do produto" className="h-24 w-32 shrink-0 border border-slate-300" fallback={empty} /> : empty}
+        <div className="flex flex-wrap gap-2">
+          <Btn variant="secondary" disabled={busy} onClick={() => inputRef.current?.click()}><Camera className="h-4 w-4" /> {busy ? 'Preparando…' : has ? 'Trocar foto' : 'Escolher foto'}</Btn>
+          {has && <Btn variant="ghost" disabled={busy} onClick={() => { setError(null); onChange(current === null ? { kind: 'keep' } : { kind: 'remove' }); }}><Trash2 className="h-4 w-4" /> Remover foto</Btn>}
+        </div>
+      </div>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={PHOTO_ACCEPT}
+        aria-label="Arquivo da foto"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          // Limpa para escolher o mesmo arquivo de novo também avisar.
+          e.target.value = '';
+          void pick(file);
+        }}
+      />
+      {error ? <p role="alert" className="mt-1 text-xs font-semibold text-brasa">{error}</p>
+        : <p className="mt-1 text-xs text-slate-500">Aparece no PDV. Use uma foto deitada, com o prato no centro: as bordas podem ser cortadas.{isLocalPhoto(current) && choice.kind === 'keep' ? ' Esta foto está só neste aparelho.' : ''}</p>}
+    </div>
+  );
+}
+
 function ProductEditor({ product, onClose }: { product: Product | null; onClose: () => void }) {
   const categories = useTcheStore((s) => s.categories);
   const groups = useTcheStore((s) => s.modifierGroups);
@@ -186,11 +272,26 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
       : [],
   }));
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [photo, setPhoto] = useState<PhotoChoice>({ kind: 'keep' });
   const up = <K extends keyof ProductForm>(k: K, v: ProductForm[K]) => setF((x) => ({ ...x, [k]: v }));
 
-  const save = () => {
+  const save = async () => {
+    if (saving) return;
     const price = parseMoneyInput(f.price);
     if (Number.isNaN(price)) return setError('Preço inválido. Use o formato 49,90.');
+    // A foto nova é gravada no aparelho antes do cadastro que aponta para ela.
+    let newRef: string | null = null;
+    if (photo.kind === 'new') {
+      setSaving(true);
+      try {
+        newRef = await storePhoto(photo.blob);
+      } catch {
+        return setError('Não foi possível guardar a foto neste aparelho. Libere espaço, ou remova a foto e salve sem ela.');
+      } finally {
+        setSaving(false);
+      }
+    }
     const res = saveProduct({
       id: product?.id,
       category_id: f.category_id,
@@ -208,8 +309,19 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
       cfop: f.cfop,
       csosn_cst: f.csosn_cst,
       unit: f.unit,
+      ...(photo.kind === 'keep' ? {} : { photo_url: newRef }),
     });
-    if (!res.ok) return setError(res.error);
+    if (!res.ok) {
+      void deletePhoto(newRef);
+      return setError(res.error);
+    }
+    if (photo.kind !== 'keep') void discardPhoto(product?.photo_url);
+    if (newRef && useTcheStore.getState().cloud) {
+      const { id, name } = res.data;
+      void sendProductPhoto(id).then((err) => {
+        if (err) toast.alert(`A foto de ${name} está só neste aparelho. ${err} Envie de novo em Cardápio › Produtos.`);
+      });
+    }
     const linkRes = setLinks(res.data.id, f.groupIds);
     if (!linkRes.ok) return setError(`Produto salvo, mas os adicionais não: ${linkRes.error}`);
     toast.success(product ? `${res.data.name} atualizado.` : `${res.data.name} criado.`);
@@ -220,8 +332,9 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
   const toggleGroup = (id: string) => up('groupIds', f.groupIds.includes(id) ? f.groupIds.filter((g) => g !== id) : [...f.groupIds, id]);
 
   return (
-    <Sheet open onClose={onClose} wide title={product ? `Editar ${product.name}` : 'Novo produto'} footer={<Btn block size="lg" onClick={save}>Salvar produto</Btn>}>
+    <Sheet open onClose={onClose} wide title={product ? `Editar ${product.name}` : 'Novo produto'} footer={<Btn block size="lg" disabled={saving} onClick={() => void save()}>Salvar produto</Btn>}>
       <FormError error={error} />
+      <PhotoField current={product?.photo_url ?? null} choice={photo} onChange={setPhoto} />
       <div className="grid gap-x-3 sm:grid-cols-2">
         <Field label="Nome"><TextInput value={f.name} maxLength={150} onChange={(e) => up('name', e.target.value)} /></Field>
         <Field label="Código" hint="Usado na busca rápida do garçom. Único na loja."><TextInput value={f.code} maxLength={20} onChange={(e) => up('code', e.target.value)} /></Field>

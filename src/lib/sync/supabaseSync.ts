@@ -28,6 +28,7 @@
  */
 import type { SyncEvent } from '../../types';
 import { describeReservedExceeds, describeTotalBelowPaid } from '../payments/pointReservation';
+import { isLocalPhoto } from '../productPhoto';
 
 export interface SyncConfig {
   url: string;
@@ -139,7 +140,22 @@ export function sanitizePayload(event: SyncEvent): Record<string, unknown> {
   const blocked = NEVER_UPLOAD[event.table] ?? [];
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(event.payload)) if (!blocked.includes(k)) out[k] = v;
+  // Foto que ainda só existe neste aparelho (idb:…): os outros não abririam, e o banco recusa.
+  if (event.table === 'products' && isLocalPhoto(out.photo_url)) delete out.photo_url;
   return out;
+}
+
+/** Corpo do PATCH de um UPDATE: a linha inteira, ou só o que a pessoa mudou (Point e foto do produto). */
+function patchFields(event: SyncEvent): Record<string, unknown> {
+  const row = sanitizePayload(event);
+  // Point: só os campos que a pessoa mudou (renomear não regrava `online` de outro aparelho). A linha inteira fica
+  // no reenvio por upsert, para a Point cujo INSERT foi recusado.
+  if (event.table === 'pos_terminals' && event.terminal_edit_fields) return pickFields(row, event.terminal_edit_fields);
+  if (event.table === 'products') {
+    if (event.product_edit_fields) return pickFields(row, event.product_edit_fields);
+    delete row.photo_url;
+  }
+  return row;
 }
 
 function pickFields(row: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {
@@ -360,9 +376,7 @@ export function buildSyncRequest(event: SyncEvent, cfg: SyncConfig): SyncRequest
       url: `${root}?id=eq.${encodeURIComponent(event.row_id)}`,
       method: 'PATCH',
       headers: { ...headers, Prefer: 'return=representation' },
-      // Point: só os campos que a pessoa mudou (renomear não regrava `online` de outro aparelho). A linha inteira fica
-      // no reenvio por upsert, para a Point cujo INSERT foi recusado.
-      body: event.table === 'pos_terminals' && event.terminal_edit_fields ? JSON.stringify(pickFields(sanitizePayload(event), event.terminal_edit_fields)) : upsert.body,
+      body: JSON.stringify(patchFields(event)),
       fallback: upsert,
     };
   }

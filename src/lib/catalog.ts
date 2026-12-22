@@ -63,8 +63,8 @@ export function validateCategory(c: Pick<Category, 'id' | 'name' | 'sort_order'>
 // ---------------------------------------------------------------------------
 // PRODUTOS
 // ---------------------------------------------------------------------------
-/** Campos da Fase 5 (balança, CMV) e de estoque são opcionais no cadastro: sem eles, o produto mantém o que já tinha. */
-type Fase5ProductFields = 'sold_by_weight' | 'tare_weight_grams' | 'cost_price' | 'stock_quantity' | 'barcode' | 'is_combo';
+/** Campos da Fase 5 (balança, CMV), de estoque e a foto são opcionais no cadastro: sem eles, o produto mantém o que já tinha. */
+type Fase5ProductFields = 'sold_by_weight' | 'tare_weight_grams' | 'cost_price' | 'stock_quantity' | 'barcode' | 'is_combo' | 'photo_url';
 export type ProductDraft = Omit<Product, 'tenant_id' | 'created_at' | Fase5ProductFields> & Partial<Pick<Product, Fase5ProductFields>>;
 
 export function validateProduct(p: ProductDraft, products: Product[], categories: Category[]): Check {

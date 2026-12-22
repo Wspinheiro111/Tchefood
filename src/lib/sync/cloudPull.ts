@@ -38,6 +38,7 @@ import type {
   SyncEvent,
   Tenant,
 } from '../../types';
+import { isLocalPhoto } from '../productPhoto';
 import type { FetchLike, SyncConfig } from './supabaseSync';
 
 /** Loja sem os segredos (o servidor é a fonte do token Focus e do CSC). */
@@ -81,7 +82,7 @@ const TABLES = {
     order: 'id',
     columns: [
       'id', 'tenant_id', 'category_id', 'code', 'name', 'description', 'price', 'sector', 'available', 'requires_meat_doneness', 'allows_half_and_half',
-      'ncm', 'cfop', 'csosn_cst', 'unit', 'cost_price', 'stock_quantity', 'barcode', 'active', 'created_at', 'sold_by_weight', 'tare_weight_grams', 'is_combo',
+      'ncm', 'cfop', 'csosn_cst', 'unit', 'cost_price', 'stock_quantity', 'barcode', 'active', 'created_at', 'sold_by_weight', 'tare_weight_grams', 'is_combo', 'photo_url',
     ],
   },
   modifierGroups: { table: 'modifier_groups', order: 'id', columns: ['id', 'tenant_id', 'name', 'min_selection', 'max_selection', 'required'] },
@@ -372,10 +373,15 @@ export function adaptTable(cloud: DiningTable, local: DiningTable | undefined): 
     : { ...cloud, status: 'FREE', current_order_id: null };
 }
 
+/** Foto escolhida aqui e ainda não enviada (idb:…) continua até subir: a nuvem ainda não a conhece. */
+export function adaptProduct(cloud: Product, local: Product | undefined): Product {
+  return isLocalPhoto(local?.photo_url) ? { ...cloud, photo_url: local!.photo_url } : cloud;
+}
+
 export const MERGE = {
   terminals: { table: 'pos_terminals', key: (r: PosTerminal) => r.id, dropMissing: false },
   categories: { table: 'categories', key: (r: Category) => r.id, dropMissing: false },
-  products: { table: 'products', key: (r: Product) => r.id, dropMissing: false },
+  products: { table: 'products', key: (r: Product) => r.id, dropMissing: false, adapt: adaptProduct },
   modifierGroups: { table: 'modifier_groups', key: (r: ModifierGroup) => r.id, dropMissing: false },
   modifierOptions: { table: 'modifier_options', key: (r: ModifierOption) => r.id, dropMissing: true },
   productModifierGroups: { table: 'product_modifier_groups', key: (r: ProductModifierGroup) => `${r.product_id}:${r.group_id}`, dropMissing: true },

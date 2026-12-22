@@ -83,6 +83,7 @@ import {
   type StaffDraft,
   type TableDraft,
 } from '../lib/catalog';
+import { isCloudPhotoUrl, isLocalPhoto, isValidPhotoRef } from '../lib/productPhoto';
 import { can, PERMISSION_LABEL } from '../lib/permissions';
 import { nowISO, stableUuid, uuid } from '../lib/ids';
 import { MAX_REVIEW_COMMENT } from '../lib/reviews';
@@ -718,6 +719,8 @@ interface Actions {
   saveCategory: (draft: CategoryDraft) => ActionResult<Category>;
   saveProduct: (draft: Omit<ProductDraft, 'id'> & { id?: UUID }) => ActionResult<Product>;
   setProductAvailable: (productId: UUID, available: boolean) => ActionResult<Product>;
+  /** A foto deste aparelho (localRef, idb:…) subiu: o cadastro passa a ter o link, se a foto do produto ainda é ela. */
+  setProductPhotoUrl: (productId: UUID, localRef: string, url: string) => ActionResult<Product>;
   saveModifierGroup: (draft: ModifierGroupDraft) => ActionResult<ModifierGroup>;
   saveModifierOption: (draft: ModifierOptionDraft) => ActionResult<ModifierOption>;
   removeModifierOption: (optionId: UUID) => ActionResult;
@@ -4486,9 +4489,16 @@ export const useTcheStore = create<TcheState>()(
             csosn_cst: draft.csosn_cst.trim(),
             unit: draft.unit.trim().toUpperCase(),
             created_at: existing?.created_at ?? nowISO(),
+            photo_url: draft.photo_url !== undefined ? draft.photo_url : existing?.photo_url ?? null,
           };
           const check = validateProduct(row, state.products, state.categories);
           if (!check.ok) return check;
+          const photo = row.photo_url ?? null;
+          const photoChanged = photo !== (existing?.photo_url ?? null);
+          if (photoChanged && !isValidPhotoRef(photo, row.tenant_id, row.id)) return fail('Foto inválida. Escolha a foto de novo.');
+          // A foto só vai para a nuvem quando mudou e já é um link (ou foi removida): a do aparelho sobe depois, por setProductPhotoUrl.
+          const event = syncEvent('products', existing ? 'UPDATE' : 'INSERT', row);
+          if (existing && photoChanged && !isLocalPhoto(photo)) event.product_edit_fields = Object.keys(row) as Array<keyof Product>;
           // Mudança de preço não mexe em item já lançado (OrderItem guarda unit_price) e fica auditada.
           const priceChanged = existing && toCents(existing.price) !== toCents(row.price);
           const log = priceChanged
@@ -4505,7 +4515,7 @@ export const useTcheStore = create<TcheState>()(
             auditLogs: log ? [log, ...s.auditLogs] : s.auditLogs,
             outbox: [
               ...s.outbox,
-              syncEvent('products', existing ? 'UPDATE' : 'INSERT', row),
+              event,
               ...(log ? [syncEvent('audit_logs', 'INSERT', log)] : []),
             ],
           }));
@@ -4522,6 +4532,21 @@ export const useTcheStore = create<TcheState>()(
           set((s) => ({
             products: s.products.map((p) => (p.id === productId ? row : p)),
             outbox: [...s.outbox, syncEvent('products', 'UPDATE', row)],
+          }));
+          return { ok: true, data: row };
+        },
+
+        setProductPhotoUrl: (productId, localRef, url) => {
+          const perm = requirePermission('MENU_MANAGE');
+          if (!perm.ok) return perm;
+          const product = get().products.find((p) => p.id === productId);
+          // Trocada ou removida enquanto subia: a foto de agora vale, a que subiu fica sem uso.
+          if (!product || !isLocalPhoto(localRef) || product.photo_url !== localRef) return fail('A foto deste produto mudou durante o envio.');
+          if (!isCloudPhotoUrl(url, product.tenant_id, product.id)) return fail('Link da foto inválido.');
+          const row: Product = { ...product, photo_url: url };
+          set((s) => ({
+            products: s.products.map((p) => (p.id === productId ? row : p)),
+            outbox: [...s.outbox, { ...syncEvent('products', 'UPDATE', row), product_edit_fields: ['photo_url'] }],
           }));
           return { ok: true, data: row };
         },
