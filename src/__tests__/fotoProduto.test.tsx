@@ -431,6 +431,26 @@ describe('envio para a nuvem', () => {
     expect(disk.size).toBe(1);
   });
 
+  it.each([false, true])('internet caiu depois do arquivo subir e antes de gravar a foto (outro aparelho trocou nesse meio tempo: %s): o reenvio aproveita o arquivo e respeita a troca', async (outroTrocou) => {
+    connect();
+    const p = product();
+    const cloud = fakeCloud(p);
+    const ref = await storePhoto(jpeg());
+    choosePhoto(p.id, ref);
+    cloud.afterUpload = () => { cloud.offline = true; };
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toMatchObject({ status: 'failed' });
+    expect(cloud.files.size).toBe(1);
+    expect(cloud.photos.get(p.id)).toBeNull();
+    expect(now(p.id)).toMatchObject({ photo_path: ref, photo_pending: { base: null } });
+    expect(await readPhoto(ref)).not.toBeNull();
+    cloud.offline = false;
+    if (outroTrocou) cloud.photos.set(p.id, pathOf(p, ID_B));
+    expect(await sendProductPhoto(p.id, cloud.fetch)).toEqual({ status: outroTrocou ? 'conflict' : 'done' });
+    expect(cloud.photos.get(p.id)).toBe(outroTrocou ? pathOf(p, ID_B) : pathOf(p, ref.slice(4)));
+    expect(cloud.files.size).toBe(1);
+    expect(now(p.id).photo_path).toBe(outroTrocou ? ref : pathOf(p, ref.slice(4)));
+  });
+
   it('foto trocada ou removida enquanto a troca anterior era gravada: a mudança nova vale por cima da que chegou, sem conflito com ela mesma', async () => {
     connect();
     for (const depois of [null, await storePhoto(jpeg('nova'))]) {
