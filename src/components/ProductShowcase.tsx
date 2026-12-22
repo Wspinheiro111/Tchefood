@@ -10,7 +10,7 @@ import { ProductPhoto } from './ProductPhoto';
 /** Tela deitada: a foto cobre o quadro. Totem em pé: cobrir ampliaria demais a foto (1000 px), então ela fica no meio, quase quadrada. */
 const FRAME = 'absolute inset-0 h-full w-full portrait:bottom-auto portrait:top-[15%] portrait:aspect-[6/7] portrait:h-auto';
 
-export function ProductShowcase({ product, className = '', top, children }: { product: Product; className?: string; top?: ReactNode; children?: ReactNode }) {
+export function ProductShowcase({ product, onPhotoFail, className = '', top, children }: { product: Product; onPhotoFail: () => void; className?: string; top?: ReactNode; children?: ReactNode }) {
   const priceOf = useSalePrice();
   const icon = useTcheStore((s) => s.categories.find((c) => c.id === product.category_id)?.icon_name ?? null);
   return (
@@ -19,6 +19,7 @@ export function ProductShowcase({ product, className = '', top, children }: { pr
       <ProductPhoto
         key={product.photo_path}
         photo={product.photo_path}
+        onFail={onPhotoFail}
         className={FRAME}
         fallback={<span className={`${FRAME} grid place-items-center bg-brasa text-white/30`}><CategoryIcon name={icon} className="h-40 w-40" /></span>}
       />

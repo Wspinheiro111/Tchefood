@@ -215,16 +215,24 @@ export async function resolvePhotoUrl(ref: string): Promise<string | null> {
 
 const PHOTO_OPEN_MS = 10_000;
 
-/** A foto abre agora neste aparelho? Não: arquivo que sumiu daqui, sem internet e fora do cache, ou link que não responde. */
-export async function photoOpens(ref: string, cloudUrl: string | null): Promise<boolean> {
+/** A foto abre agora neste aparelho? Não: arquivo que sumiu daqui, sem internet e fora do cache, link que não responde ou `signal` cancelado. */
+export async function photoOpens(ref: string, cloudUrl: string | null, signal?: AbortSignal): Promise<boolean> {
   const src = knownPhotoUrl(ref, cloudUrl) ?? (isLocalPhoto(ref) ? await resolvePhotoUrl(ref).catch(() => null) : null);
-  if (!src) return false;
+  if (!src || signal?.aborted) return false;
   return new Promise((resolve) => {
     const img = new Image();
-    const timer = setTimeout(() => done(false), PHOTO_OPEN_MS);
-    const done = (ok: boolean) => { clearTimeout(timer); resolve(ok); };
+    const done = (ok: boolean) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      img.onload = img.onerror = null;
+      if (!ok) img.src = ''; // ainda baixando: o navegador larga o pedido
+      resolve(ok);
+    };
+    const cancel = () => done(false);
+    const timer = setTimeout(cancel, PHOTO_OPEN_MS);
+    signal?.addEventListener('abort', cancel);
     img.onload = () => done(true);
-    img.onerror = () => done(false);
+    img.onerror = cancel;
     img.src = src;
   });
 }

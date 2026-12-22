@@ -1,5 +1,5 @@
 /** Vitrine para o cliente (totem parado e painel de TV): os pratos com foto, um de cada vez. */
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTcheStore } from '../store/useTcheStore';
 import type { Category, Product } from '../types';
 import { isLocalPhoto, knownPhotoUrl, photoOpens } from './productPhoto';
@@ -23,13 +23,17 @@ interface Turn {
   shown?: { id: string; photo: string };
   /** Fotos da rodada em que nenhuma abriu. */
   failed?: string;
+  /** Pratos seguidos que abriram na conferência e falharam já na tela. */
+  misses?: number;
 }
 
 /**
  * O prato da vez, trocado a cada `everyMs`. Só entra depois que a foto abriu; sem nenhuma que abra, undefined (a tela
  * fica como era). `visible` false (vitrine sem lugar na tela): não troca nem busca foto, e ao voltar confere de novo.
+ * `onPhotoFail`: a foto que está na tela deixou de abrir. O prato sai na hora e entra o próximo; se todos falharem
+ * assim, a tela fica como era até a próxima tentativa, sem piscar de um para o outro.
  */
-export function useShowcase(everyMs: number, visible = true): Product | undefined {
+export function useShowcase(everyMs: number, visible = true): { product: Product | undefined; onPhotoFail: () => void } {
   const products = useTcheStore((s) => s.products);
   const categories = useTcheStore((s) => s.categories);
   const cloudUrl = useTcheStore((s) => s.cloud?.url ?? null);
@@ -45,19 +49,28 @@ export function useShowcase(everyMs: number, visible = true): Product | undefine
     if (!visible) setTurn((t) => (t.shown || t.failed ? { at: t.at } : t));
   }, [visible]);
 
+  const size = list.length;
+  const onPhotoFail = useCallback(() => setTurn((t) => {
+    if (!t.shown) return t;
+    const misses = (t.misses ?? 0) + 1;
+    return misses < size ? { at: t.at, misses } : { at: t.at, failed: photos };
+  }), [size, photos]);
+
   useEffect(() => {
     if (!active) return;
-    let live = true;
+    const stop = new AbortController();
     const pick = async () => {
       const from = list.findIndex((p) => p.id === turn.at);
       // Com um prato na tela, tenta só o seguinte: se não abrir, o de agora fica mais uma vez e a fila anda.
       const tries = current ? 1 : list.length;
       for (let i = 1; i <= tries; i++) {
         const { id, photo_path: photo } = list[(from + i) % list.length]!;
-        const opened = await photoOpens(photo!, cloudUrl);
-        if (!live) return;
-        if (opened) return setTurn({ at: id, shown: { id, photo: photo! } });
-        if (current) return setTurn({ ...turn, at: id });
+        const opened = await photoOpens(photo!, cloudUrl, stop.signal);
+        if (stop.signal.aborted) return;
+        // O de agora ficou o turno inteiro: a contagem de falhas na tela recomeça.
+        const misses = current ? 0 : turn.misses;
+        if (opened) return setTurn({ at: id, shown: { id, photo: photo! }, misses });
+        if (current) return setTurn({ ...turn, at: id, misses });
       }
       setTurn({ at: turn.at, failed: photos });
     };
@@ -65,14 +78,14 @@ export function useShowcase(everyMs: number, visible = true): Product | undefine
     const onOnline = () => { if (!current) setTurn({ at: turn.at }); };
     window.addEventListener('online', onOnline);
     return () => {
-      live = false;
+      stop.abort();
       window.clearTimeout(timer);
       window.removeEventListener('online', onOnline);
     };
     // `photos` no lugar de `list`: preço ou outro dado que muda no cadastro não recomeça a contagem.
   }, [turn, photos, wait, active, cloudUrl]);
 
-  return current;
+  return { product: current, onPhotoFail };
 }
 
 /**

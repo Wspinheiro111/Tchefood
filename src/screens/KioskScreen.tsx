@@ -429,12 +429,12 @@ export function KioskScreen() {
 }
 
 function Welcome({ name, onStart, onLogo }: { name: string; onStart: () => void; onLogo: () => void }) {
-  const showcase = useShowcase(SHOWCASE_MS);
+  const { product: showcase, onPhotoFail } = useShowcase(SHOWCASE_MS);
   if (!showcase) return <PlainWelcome name={name} onStart={onStart} onLogo={onLogo} />;
   // Com foto no cadastro: a tela parada é vitrine, com o restaurante na frente e a nossa marca embaixo.
   return (
     <div className="h-full" onClick={onStart}>
-      <ProductShowcase product={showcase} className="h-full" top={<div className="text-center text-6xl font-bold leading-tight">{name}</div>}>
+      <ProductShowcase product={showcase} onPhotoFail={onPhotoFail} className="h-full" top={<div className="text-center text-6xl font-bold leading-tight">{name}</div>}>
         <div className="mt-6 flex min-h-[88px] items-center justify-center gap-4 rounded bg-brasa text-3xl font-bold">
           <Hand className="h-10 w-10" /> Toque para pedir
         </div>

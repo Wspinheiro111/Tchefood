@@ -3,11 +3,13 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTcheStore } from '../store/useTcheStore';
+import { ProductPhoto } from '../components/ProductPhoto';
 import { KioskScreen } from '../screens/KioskScreen';
 import { QrMenuScreen } from '../screens/QrMenuScreen';
 import { OrderBoardScreen } from '../screens/OrderBoardScreen';
 import { ProductSheet } from '../components/ProductSheet';
 import { boardHasRoomForShowcase, showcaseProducts } from '../lib/showcase';
+import { photoOpens } from '../lib/productPhoto';
 import { formatBRL } from '../lib/money';
 import type { Product } from '../types';
 
@@ -23,22 +25,34 @@ const photos = () => [...document.querySelectorAll('img')].map((i) => i.getAttri
 const broken = new Set<string>();
 const silent = new Set<string>();
 const asked: string[] = [];
+/** Conferências ainda sem resposta. */
+const pending = new Set<FakeImage>();
 class FakeImage {
-  onload?: () => void;
-  onerror?: () => void;
+  onload?: (() => void) | null;
+  onerror?: (() => void) | null;
   /** A marca animada usa decode(). */
   decode = () => Promise.resolve();
   set src(u: string) {
-    if (u.includes('/product-photos/')) asked.push(u);
-    if (!silent.has(u)) queueMicrotask(() => (broken.has(u) ? this.onerror?.() : this.onload?.()));
+    pending.delete(this);
+    if (!u.includes('/product-photos/')) return;
+    asked.push(u);
+    pending.add(this);
+    if (!silent.has(u)) queueMicrotask(() => this.answer(!broken.has(u)));
+  }
+  answer(ok: boolean) {
+    pending.delete(this);
+    (ok ? this.onload : this.onerror)?.();
   }
 }
+/** A foto que está na tela deixa de abrir (o navegador avisa no próprio <img>). */
+const failOnScreen = () => fireEvent.error(document.querySelector('img[src*="/product-photos/"]')!);
 const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const resize = (width: number, height: number) => act(() => { window.innerWidth = width; window.innerHeight = height; window.dispatchEvent(new Event('resize')); });
 
 beforeEach(() => {
   broken.clear();
   silent.clear();
+  pending.clear();
   asked.length = 0;
   vi.stubGlobal('Image', FakeImage);
   vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -101,6 +115,24 @@ describe('totem', () => {
     for (let i = 0; i < 5; i++) fireEvent.click(screen.getByRole('button', { name: 'Logo' }));
     expect(screen.getByText('Fechar o modo totem')).toBeTruthy();
     expect(screen.queryByText('Onde você vai comer?')).toBeNull();
+  });
+
+  it('GPT r2 P2-01: a foto única falha depois de entrar: volta a tela de antes, e a vitrine retorna quando ela abre', async () => {
+    withPhoto('101');
+    await openKiosk();
+    expect(photos()).toHaveLength(1);
+    broken.add(url(byCode('101')));
+    failOnScreen();
+    expect(screen.getByText('Bem-vindo ao')).toBeTruthy();
+    expect(photos()).toEqual([]);
+    // Continua fora do ar na tentativa seguinte, e só então volta.
+    await pass(31_000);
+    expect(asked).toHaveLength(2);
+    expect(screen.getByText('Bem-vindo ao')).toBeTruthy();
+    broken.clear();
+    await pass(31_000);
+    expect(photos()).toEqual([url(byCode('101'))]);
+    expect(screen.queryByText('Bem-vindo ao')).toBeNull();
   });
 
   it('troca de prato sozinha e tira na hora o que esgotou', async () => {
@@ -339,6 +371,74 @@ describe('painel de TV', () => {
     spy.mockRestore();
   });
 
+  it('GPT r2 P2-01: foto única falha na tela: painel normal sem repetir pedido; a internet que volta traz a vitrine', async () => {
+    withPhoto('101');
+    queue(2);
+    await openBoard();
+    failOnScreen();
+    await pass(50);
+    expect(screen.queryByText('Peça hoje')).toBeNull();
+    expect(senhas()).toHaveLength(2);
+    await pass(20_000);
+    expect(asked).toHaveLength(1);
+    act(() => { window.dispatchEvent(new Event('online')); });
+    await pass(50);
+    expect(photos()).toEqual([url(byCode('101'))]);
+  });
+
+  it('uma foto falha na tela: entra o próximo prato na hora; a contagem de falhas recomeça depois de um turno inteiro', async () => {
+    withPhoto('101', '102');
+    await openBoard();
+    for (let volta = 0; volta < 3; volta++) {
+      expect(photos()).toEqual([url(byCode('101'))]);
+      failOnScreen();
+      await pass(50);
+      expect(photos()).toEqual([url(byCode('102'))]);
+      await pass(8_100);
+    }
+  });
+
+  it('todas falham na tela: não fica piscando de uma para outra, espera a próxima tentativa', async () => {
+    withPhoto('101', '102');
+    await openBoard();
+    failOnScreen();
+    await pass(50);
+    failOnScreen();
+    await pass(50);
+    expect(photos()).toEqual([]);
+    const tries = asked.length;
+    await pass(29_000);
+    expect(asked).toHaveLength(tries);
+    expect(photos()).toEqual([]);
+    await pass(1_500);
+    expect(photos()).toHaveLength(1);
+  });
+
+  it('GPT r2 P3-01: esconder a vitrine no meio de uma conferência encerra o pedido; a resposta atrasada não conta', async () => {
+    withPhoto('101');
+    silent.add(url(byCode('101')));
+    await openBoard();
+    const [late] = pending;
+    const { onload } = late!;
+    expect(pending.size).toBe(1);
+    resize(700, 1080);
+    expect(pending.size).toBe(0);
+    expect([late!.onload, late!.onerror]).toEqual([null, null]);
+    onload!();
+    await pass(50);
+    expect(photos()).toEqual([]);
+    // Mostra e esconde depressa: nunca há duas conferências ao mesmo tempo.
+    for (let i = 0; i < 5; i++) {
+      resize(1920, 1080);
+      await pass(10);
+      expect(pending.size).toBe(1);
+      resize(700, 1080);
+      expect(pending.size).toBe(0);
+    }
+    cleanup();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('a vitrine que volta confere a foto de novo: pode ter saído do ar enquanto não havia lugar', async () => {
     withPhoto('101');
     await openBoard();
@@ -360,5 +460,40 @@ describe('painel de TV', () => {
     await pass(60_000);
     expect(asked).toEqual([]);
     expect(photos()).toEqual([]);
+  });
+});
+
+describe('ProductPhoto avisa quando a foto não abre', () => {
+  const show = (photo: string | null, onFail: () => void) => render(<ProductPhoto photo={photo} fallback={<i>ícone</i>} onFail={onFail} />);
+
+  it('avisa uma vez no erro do <img> e no arquivo que sumiu do aparelho; produto sem foto não é falha', async () => {
+    const onFail = vi.fn();
+    show(path(byCode('101')), onFail);
+    expect(onFail).not.toHaveBeenCalled();
+    failOnScreen();
+    expect(onFail).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('ícone')).toBeTruthy();
+    cleanup();
+    show('idb:0b8f1c52-6a1e-4c0a-9d3b-3f0f6a3c1d11', onFail);
+    expect(onFail).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(onFail).toHaveBeenCalledTimes(2));
+    cleanup();
+    show(null, onFail);
+    await pass(50);
+    expect(onFail).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('photoOpens (conferência antes de a foto entrar na vitrine)', () => {
+  it('arquivo que sumiu do aparelho não abre; cancelada durante a leitura do arquivo, nem chega a pedir a imagem', async () => {
+    const timers = vi.getTimerCount();
+    expect(await photoOpens('idb:0b8f1c52-6a1e-4c0a-9d3b-3f0f6a3c1d11', null)).toBe(false);
+    expect(await photoOpens(path(byCode('101')), CLOUD)).toBe(true);
+    expect(asked).toHaveLength(1);
+    const stop = new AbortController();
+    stop.abort();
+    expect(await photoOpens(path(byCode('101')), CLOUD, stop.signal)).toBe(false);
+    expect(asked).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(timers);
   });
 });

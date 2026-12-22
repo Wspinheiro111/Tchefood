@@ -1,4 +1,4 @@
-// Teste em navegador REAL (Chromium via Playwright) da vitrine do totem e do painel de TV (PR #95, GPT rodada 1).
+// Teste em navegador REAL (Chromium via Playwright) da vitrine do totem e do painel de TV (PR #95, GPT rodadas 1 e 2).
 // Uso: npx vite --port 5199 & node scripts/e2e-vitrine.mjs [url]   (servidor de desenvolvimento: o teste monta a loja pelo store)
 // O jsdom não carrega imagem nem calcula altura: aqui as fotos falham de verdade e as senhas são medidas na tela.
 import { createRequire } from 'node:module';
@@ -20,6 +20,7 @@ async function abrir(pin, codes, rede, photoOf = '') {
   await page.route(`${CLOUD}/**`, (route) => {
     const u = route.request().url();
     if (!u.includes('/object/public/')) return route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*' }, body: '[]' });
+    if (rede.lenta) return; // nunca responde: só o navegador encerra
     if (rede.fora) return route.abort('internetdisconnected');
     if (rede.quebradas?.some((id) => u.includes(id))) return route.fulfill({ status: 404, body: '{}' });
     return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'cache-control': 'max-age=31536000' }, body: PIXEL });
@@ -89,6 +90,41 @@ async () => {
   const vistos = new Map();
   for (let i = 0; i < 60; i++) { const v = await vitrine(page); if (v) vistos.set(v.prato, (vistos.get(v.prato) ?? true) && v.foto); await page.waitForTimeout(500); }
   check('TV, uma das três fotos dá 404: só os outros dois pratos passam, sempre com a foto', !vistos.has(nomes['102'].name) && vistos.has(nomes['101'].name) && vistos.has(nomes['103'].name) && [...vistos.values()].every(Boolean), [...vistos.keys()].join(', '));
+  await fechar();
+},
+// O Chromium não busca de novo a imagem que já está na tela: o erro é avisado no próprio <img>, com o Storage já em 404.
+...[['TV', '8888'], ['totem', '4444']].map(([tela, pin]) => async () => {
+  const rede = {};
+  const { page, nomes, fechar } = await abrir(pin, ['101'], rede);
+  if (tela === 'TV') await painel(page);
+  const antes = await esperaFoto(page);
+  rede.quebradas = [nomes['101'].id];
+  const { icone } = await page.evaluate(() => new Promise((resolve) => {
+    document.querySelector('img[src*="product-photos"]').dispatchEvent(new Event('error'));
+    let icone = 0; const fim = performance.now() + 3000;
+    const passo = () => { if (document.querySelector('.bg-neutral-950.overflow-hidden') && !document.querySelector('.bg-neutral-950 img[src*="product-photos"]')) icone++; if (performance.now() < fim) requestAnimationFrame(passo); else resolve({ icone }); };
+    requestAnimationFrame(passo);
+  }));
+  check(`${tela}, a foto única falhou já na tela: volta a tela de antes, sem quadro só com o ícone`, antes && !(await vitrine(page)) && icone === 0, `${icone} quadros com o ícone em 3 s`);
+  rede.quebradas = [];
+  await page.waitForTimeout(29_000);
+  check(`${tela}, a foto voltou a abrir: a vitrine retorna sozinha`, await esperaFoto(page));
+  await fechar();
+}),
+async () => {
+  const rede = { lenta: true };
+  const { page, fechar } = await abrir('8888', ['101'], rede);
+  const foto = (r) => r.url().includes('product-photos');
+  let pedidos = 0; let encerrados = 0;
+  page.on('request', (r) => { if (foto(r)) pedidos++; });
+  page.on('requestfailed', (r) => { if (foto(r)) encerrados++; });
+  await painel(page);
+  await page.waitForTimeout(600);
+  const abertos = pedidos - encerrados;
+  for (let i = 0; i < 4; i++) { await page.setViewportSize({ width: i % 2 ? 1920 : 700, height: 1080 }); await page.waitForTimeout(300); }
+  await page.setViewportSize({ width: 700, height: 1080 });
+  await page.waitForTimeout(500);
+  check('TV, vitrine escondida no meio da conferência: o navegador encerra o pedido da foto', abertos === 1 && pedidos > 1 && encerrados === pedidos, `${encerrados} de ${pedidos} encerrados`);
   await fechar();
 },
 ];

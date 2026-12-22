@@ -58,7 +58,7 @@ export function OrderBoardScreen() {
   );
 
   const board = JSON.stringify([view, fullscreen, ready.map((e) => [e.key, e.number, e.courierLabel]), preparing.map((e) => [e.key, e.number])]);
-  const showcase = useShowcase(SHOWCASE_MS, boardHasRoomForShowcase(ready.length, preparing.length, view) && crowded?.board !== board);
+  const { product: showcase, onPhotoFail } = useShowcase(SHOWCASE_MS, boardHasRoomForShowcase(ready.length, preparing.length, view) && crowded?.board !== board);
 
   // Mede as senhas antes de a tela ser pintada, a cada render (há um por segundo): letra ampliada, "Mesa 12" em duas
   // linhas ou a faixa de sem internet mudam a altura sem mudar a janela. Não coube: a vitrine só volta a ser tentada
@@ -183,7 +183,7 @@ export function OrderBoardScreen() {
 
       {showcase ? (
         <div className="grid flex-1 grid-cols-2">
-          <ProductShowcase product={showcase} />
+          <ProductShowcase product={showcase} onPhotoFail={onPhotoFail} />
           <div className="flex flex-col [&>section]:flex-auto">
             {readyPanel}
             {preparingPanel}
