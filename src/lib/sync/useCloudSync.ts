@@ -656,6 +656,41 @@ export async function ensureOrderSynced(orderId: UUID, fetchFn: FetchLike = brow
   }
 }
 
+/**
+ * Grava na nuvem fora da fila (foto do produto) com a mesma garantia dela: nunca ao mesmo tempo que uma rodada. Uma
+ * leitura dos cadastros pedida antes da gravação e aplicada depois traria de volta o que ela acabou de trocar.
+ */
+export async function betweenRounds<T>(job: () => Promise<T>): Promise<T> {
+  while (current) await current.catch(() => undefined);
+  running = true;
+  const done = job();
+  const round = done.then(() => undefined, () => undefined);
+  current = round;
+  try {
+    return await done;
+  } finally {
+    running = false;
+    if (current === round) current = null;
+  }
+}
+
+/**
+ * Antes de gravar a foto de um produto novo: a criação dele ainda está na fila, e a nuvem não teria onde pôr a foto.
+ * Sobe a fila (só ela) até o produto sair. Devolve null quando pode seguir, ou o motivo de não poder.
+ */
+export async function ensureProductInCloud(productId: UUID, fetchFn: FetchLike = browserFetch): Promise<string | null> {
+  const isCreation = (e: SyncEvent) => e.table === 'products' && e.op === 'INSERT' && e.row_id === productId;
+  for (let round = 0; ; round += 1) {
+    const st = useTcheStore.getState();
+    if ((st.syncRejected ?? []).some((r) => isCreation(r.event))) return 'A nuvem recusou o cadastro deste produto. Resolva em Retaguarda › Nuvem.';
+    if (!st.outbox.some(isCreation)) return null;
+    if (round >= ENSURE_ROUNDS) return 'O cadastro do produto ainda não subiu para a nuvem.';
+    // A rodada em andamento pode ter começado antes do cadastro: espera ela e confere de novo.
+    if (current) await current.catch(() => undefined);
+    else await startRound(fetchFn, 'never');
+  }
+}
+
 /** Sem nenhum pedido à nuvem há este tempo (fila vazia, leitura recente), o laço faz a verificação leve. */
 export const PROBE_EVERY_MS = 15_000;
 const PROBE_TIMEOUT_MS = 10_000;

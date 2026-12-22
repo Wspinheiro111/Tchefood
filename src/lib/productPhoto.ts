@@ -1,15 +1,17 @@
 /**
- * Foto do produto (Product.photo_url).
+ * Foto do produto (Product.photo_path).
  *
  *  - A foto escolhida é reduzida no aparelho (JPEG, maior lado 1000 px) antes de guardar: o celular manda
  *    fotos de vários MB e o PDV abre dezenas de uma vez. Regravar também tira os dados da câmera (local, data).
  *  - Fica no IndexedDB do aparelho, fora do estado do Zustand (regravado inteiro a cada mudança), e o cadastro
  *    guarda só "idb:<id>". Loja sem nuvem funciona assim para sempre.
  *  - Loja na nuvem: o arquivo sobe para o bucket público product-photos (db/schema_foto_produto.sql) e o
- *    cadastro passa a ter o link https, que os outros aparelhos recebem. O idb:… nunca vai para o banco.
+ *    cadastro passa a ter o caminho dele, que os outros aparelhos recebem. Nunca um link: o endereço é montado
+ *    aqui com a nuvem em que a loja entrou, então nenhum cadastro leva a tela a abrir foto de outro site.
  */
 import { uuid } from './ids';
-import type { UUID } from '../types';
+import type { FetchLike, SyncConfig } from './sync/supabaseSync';
+import type { Product, UUID } from '../types';
 
 export const PHOTO_BUCKET = 'product-photos';
 /** Formatos que a pessoa pode escolher. O que é guardado é sempre JPEG (todo navegador grava e abre). */
@@ -25,18 +27,32 @@ const PHOTO_QUALITIES = [0.82, 0.7, 0.55] as const;
 
 const UUID_RE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const LOCAL_RE = new RegExp(`^idb:${UUID_RE}$`);
+const PATH_RE = new RegExp(`^${UUID_RE}/${UUID_RE}/${UUID_RE}\\.jpg$`);
 
 /** Foto que só existe neste aparelho (loja sem nuvem, ou envio pendente). */
 export const isLocalPhoto = (ref: unknown): ref is string => typeof ref === 'string' && ref.startsWith('idb:');
 
-/** Mesma regra do banco (products_photo_url_check): arquivo do bucket, na pasta da loja e do produto. */
-export function isCloudPhotoUrl(url: string, tenantId: UUID, productId: UUID): boolean {
-  return url.length <= 500 && new RegExp(`^https://[^/\\s]+/storage/v1/object/public/${PHOTO_BUCKET}/${tenantId}/${productId}/[0-9a-f-]{36}\\.jpg$`).test(url);
-}
+/** Mesma regra do banco (products_photo_path_check): arquivo do bucket, na pasta da loja e do próprio produto. */
+export const isCloudPhotoPath = (ref: unknown, product: { id: UUID; tenant_id: UUID }): ref is string =>
+  typeof ref === 'string' && PATH_RE.test(ref) && ref.startsWith(`${product.tenant_id}/${product.id}/`);
 
-/** Referência que o cadastro pode guardar: sem foto, foto deste aparelho ou link do bucket. */
-export function isValidPhotoRef(ref: string | null, tenantId: UUID, productId: UUID): boolean {
-  return ref === null || LOCAL_RE.test(ref) || isCloudPhotoUrl(ref, tenantId, productId);
+/** O que uma troca no cadastro pode pôr: foto deste aparelho ou nenhuma. Caminho da nuvem só entra pela nuvem. */
+export const isNewPhotoRef = (ref: string | null): boolean => ref === null || LOCAL_RE.test(ref);
+
+/** Caminho que esta foto tem (ou vai ter) no bucket. */
+export const cloudPathOf = (product: { id: UUID; tenant_id: UUID }, ref: string | null): string | null =>
+  isLocalPhoto(ref) ? `${product.tenant_id}/${product.id}/${ref.slice(4)}.jpg` : ref;
+
+/** Outro aparelho mudou a foto depois que esta foi escolhida: a pessoa decide qual fica. */
+export const hasPhotoConflict = (p: Product): boolean => p.photo_pending?.cloud !== undefined;
+
+/** A foto do cadastro deste aparelho diante da que a nuvem tem agora (leitura dos cadastros ou resposta do envio). */
+export function reconcilePhoto(local: Product | undefined, cloudPath: string | null): { photo_path: string | null; photo_pending: Product['photo_pending'] } {
+  const pending = local?.photo_pending;
+  const photo = local?.photo_path ?? null;
+  // Nada pendente aqui, ou a troca daqui já chegou lá (até com a resposta perdida): vale a da nuvem.
+  if (!local || !pending || cloudPath === cloudPathOf(local, photo)) return { photo_path: cloudPath, photo_pending: null };
+  return { photo_path: photo, photo_pending: cloudPath === pending.base ? { base: pending.base } : { base: pending.base, cloud: cloudPath } };
 }
 
 // ---------------------------------------------------------------------------
@@ -153,11 +169,18 @@ export async function readPhoto(ref: string): Promise<Blob | null> {
   }
 }
 
-/** Link que o <img> abre, se já é conhecido: https passa direto; idb:… só depois de lido (resolvePhotoUrl). */
-export const knownPhotoUrl = (ref: string | null | undefined): string | null => (!ref ? null : isLocalPhoto(ref) ? objectUrls.get(ref) ?? null : ref);
+/**
+ * Link que o <img> abre, se já é conhecido. `cloudUrl` é o endereço da nuvem em que a loja entrou (null = sem
+ * nuvem). Foto do aparelho só depois de lida (resolvePhotoUrl). Qualquer outra coisa não vira link.
+ */
+export function knownPhotoUrl(ref: string | null | undefined, cloudUrl: string | null): string | null {
+  if (!ref) return null;
+  if (isLocalPhoto(ref)) return objectUrls.get(ref) ?? null;
+  return cloudUrl && PATH_RE.test(ref) ? `${cloudUrl.replace(/\/+$/, '')}/storage/v1/object/public/${PHOTO_BUCKET}/${ref}` : null;
+}
 
 export async function resolvePhotoUrl(ref: string): Promise<string | null> {
-  const known = knownPhotoUrl(ref);
+  const known = knownPhotoUrl(ref, null);
   if (known) return known;
   const photo = await readPhoto(ref);
   if (!photo) return null;
@@ -166,7 +189,7 @@ export async function resolvePhotoUrl(ref: string): Promise<string | null> {
   return objectUrls.get(ref)!;
 }
 
-/** Apaga o arquivo do aparelho (foto trocada, removida ou já enviada). Link https não tem arquivo aqui. */
+/** Apaga o arquivo do aparelho (foto trocada, removida ou já enviada). Foto da nuvem não tem arquivo aqui. */
 export async function deletePhoto(ref: string | null | undefined): Promise<void> {
   if (!isLocalPhoto(ref)) return;
   const url = objectUrls.get(ref);
@@ -182,36 +205,51 @@ export async function deletePhoto(ref: string | null | undefined): Promise<void>
 // ---------------------------------------------------------------------------
 // Envio para a nuvem
 // ---------------------------------------------------------------------------
-export interface PhotoUploadTarget {
-  url: string;
-  anonKey: string;
-  accessToken: string;
+export type PhotoFetch = FetchLike<Blob | string>;
+
+const root = (cfg: SyncConfig) => cfg.url.replace(/\/+$/, '');
+const auth = (cfg: SyncConfig) => ({ apikey: cfg.anonKey, Authorization: `Bearer ${cfg.accessToken}` });
+
+async function refused(what: string, res: { status: number }, body: string): Promise<never> {
+  throw new Error(`${what} (HTTP ${res.status})${body ? `: ${body.slice(0, 200)}` : ''}`);
 }
 
-export type PhotoFetch = (url: string, init: { method: string; headers: Record<string, string>; body: Blob }) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
-
 /**
- * Sobe a foto e devolve o link público. O nome do arquivo é o id da foto no aparelho: repetir o envio depois de
- * uma resposta perdida encontra o mesmo arquivo já lá, e isso vale como enviado.
+ * Sobe o arquivo da foto. O nome dele é o id da foto no aparelho: repetir o envio depois de uma resposta perdida
+ * encontra o mesmo arquivo já lá, e isso vale como enviado.
  */
-export async function uploadPhoto(target: PhotoUploadTarget, product: { id: UUID; tenant_id: UUID }, ref: string, photo: Blob, fetchFn: PhotoFetch): Promise<string> {
-  const base = target.url.replace(/\/+$/, '');
-  const path = `${product.tenant_id}/${product.id}/${ref.slice(4)}.jpg`;
-  const res = await fetchFn(`${base}/storage/v1/object/${PHOTO_BUCKET}/${path}`, {
+export async function uploadPhoto(cfg: SyncConfig, path: string, photo: Blob, fetchFn: PhotoFetch): Promise<void> {
+  const res = await fetchFn(`${root(cfg)}/storage/v1/object/${PHOTO_BUCKET}/${path}`, {
     method: 'POST',
-    headers: {
-      apikey: target.anonKey,
-      Authorization: `Bearer ${target.accessToken}`,
-      'Content-Type': 'image/jpeg',
-      // Cada foto tem nome próprio e nunca muda: pode ficar um ano no cache (e abrir sem internet).
-      'cache-control': 'max-age=31536000',
-    },
+    // Cada foto tem nome próprio e nunca muda: pode ficar um ano no cache (e abrir sem internet).
+    headers: { ...auth(cfg), 'Content-Type': 'image/jpeg', 'cache-control': 'max-age=31536000' },
     body: photo,
   });
-  if (!res.ok) {
-    const msg = (await res.text().catch(() => '')).slice(0, 200);
-    const already = res.status === 409 || /"(Duplicate|409)"|already exists/i.test(msg);
-    if (!already) throw new Error(`Nuvem recusou a foto (HTTP ${res.status})${msg ? `: ${msg}` : ''}`);
-  }
-  return `${base}/storage/v1/object/public/${PHOTO_BUCKET}/${path}`;
+  const body = await res.text().catch(() => '');
+  const already = res.status === 409 || /"(Duplicate|409)"|already exists/i.test(body);
+  if (!res.ok && !already) await refused('Nuvem recusou a foto', res, body);
+}
+
+/** A foto que a nuvem tem agora neste produto. undefined: o produto não está lá. */
+async function rowsPhoto(res: Awaited<ReturnType<PhotoFetch>>): Promise<string | null | undefined> {
+  const body = await res.text();
+  if (!res.ok) await refused('Nuvem recusou a foto do produto', res, body);
+  const rows = JSON.parse(body) as Array<{ photo_path: string | null }>;
+  return rows[0] && rows[0].photo_path;
+}
+
+/**
+ * Troca a foto do produto na nuvem só se ela ainda é `base`, a que este aparelho tinha visto. Quem confere é o banco,
+ * no próprio UPDATE: a troca que outro aparelho fez nesse meio-tempo nunca é apagada. Devolve a foto que ficou lá.
+ */
+export async function swapCloudPhoto(cfg: SyncConfig, productId: UUID, base: string | null, next: string | null, fetchFn: PhotoFetch): Promise<string | null | undefined> {
+  const row = `${root(cfg)}/rest/v1/products?id=eq.${encodeURIComponent(productId)}`;
+  const select = '&select=photo_path';
+  const headers = { ...auth(cfg), 'Content-Type': 'application/json' };
+  const swapped = await rowsPhoto(await fetchFn(`${row}&photo_path=${base === null ? 'is.null' : `eq.${encodeURIComponent(base)}`}${select}`, {
+    method: 'PATCH',
+    headers: { ...headers, Prefer: 'return=representation' },
+    body: JSON.stringify({ photo_path: next }),
+  }));
+  return swapped !== undefined ? swapped : rowsPhoto(await fetchFn(`${row}${select}`, { method: 'GET', headers }));
 }

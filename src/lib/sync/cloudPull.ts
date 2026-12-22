@@ -38,7 +38,7 @@ import type {
   SyncEvent,
   Tenant,
 } from '../../types';
-import { isLocalPhoto } from '../productPhoto';
+import { isCloudPhotoPath, reconcilePhoto } from '../productPhoto';
 import type { FetchLike, SyncConfig } from './supabaseSync';
 
 /** Loja sem os segredos (o servidor é a fonte do token Focus e do CSC). */
@@ -82,7 +82,7 @@ const TABLES = {
     order: 'id',
     columns: [
       'id', 'tenant_id', 'category_id', 'code', 'name', 'description', 'price', 'sector', 'available', 'requires_meat_doneness', 'allows_half_and_half',
-      'ncm', 'cfop', 'csosn_cst', 'unit', 'cost_price', 'stock_quantity', 'barcode', 'active', 'created_at', 'sold_by_weight', 'tare_weight_grams', 'is_combo', 'photo_url',
+      'ncm', 'cfop', 'csosn_cst', 'unit', 'cost_price', 'stock_quantity', 'barcode', 'active', 'created_at', 'sold_by_weight', 'tare_weight_grams', 'is_combo', 'photo_path',
     ],
   },
   modifierGroups: { table: 'modifier_groups', order: 'id', columns: ['id', 'tenant_id', 'name', 'min_selection', 'max_selection', 'required'] },
@@ -373,9 +373,10 @@ export function adaptTable(cloud: DiningTable, local: DiningTable | undefined): 
     : { ...cloud, status: 'FREE', current_order_id: null };
 }
 
-/** Foto escolhida aqui e ainda não enviada (idb:…) continua até subir: a nuvem ainda não a conhece. */
+/** Troca de foto daqui que a nuvem ainda não confirmou continua, e vira conflito se outro aparelho mexeu na foto. */
 export function adaptProduct(cloud: Product, local: Product | undefined): Product {
-  return isLocalPhoto(local?.photo_url) ? { ...cloud, photo_url: local!.photo_url } : cloud;
+  const path = isCloudPhotoPath(cloud.photo_path, cloud) ? cloud.photo_path : null;
+  return { ...cloud, ...reconcilePhoto(local, path) };
 }
 
 export const MERGE = {

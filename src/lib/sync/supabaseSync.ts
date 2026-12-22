@@ -28,7 +28,6 @@
  */
 import type { SyncEvent } from '../../types';
 import { describeReservedExceeds, describeTotalBelowPaid } from '../payments/pointReservation';
-import { isLocalPhoto } from '../productPhoto';
 
 export interface SyncConfig {
   url: string;
@@ -134,28 +133,16 @@ const NEVER_UPLOAD: Partial<Record<SyncEvent['table'], ReadonlyArray<string>>> =
   cash_sessions: ['expected_cash', 'difference', 'closing_authorized_by_manager_id'],
   // Só do aparelho: itens quitados por este pagamento e motivo da retirada local.
   payments: ['paid_item_ids', 'withdrawn_reason'],
+  // A foto do produto não passa pela fila: só sendProductPhoto a grava, e só por cima da foto que este aparelho
+  // tinha visto. Trocar preço ou esgotar nunca mexe nela (src/lib/productPhotoSync.ts).
+  products: ['photo_path', 'photo_pending'],
 };
 
 export function sanitizePayload(event: SyncEvent): Record<string, unknown> {
   const blocked = NEVER_UPLOAD[event.table] ?? [];
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(event.payload)) if (!blocked.includes(k)) out[k] = v;
-  // Foto que ainda só existe neste aparelho (idb:…): os outros não abririam, e o banco recusa.
-  if (event.table === 'products' && isLocalPhoto(out.photo_url)) delete out.photo_url;
   return out;
-}
-
-/** Corpo do PATCH de um UPDATE: a linha inteira, ou só o que a pessoa mudou (Point e foto do produto). */
-function patchFields(event: SyncEvent): Record<string, unknown> {
-  const row = sanitizePayload(event);
-  // Point: só os campos que a pessoa mudou (renomear não regrava `online` de outro aparelho). A linha inteira fica
-  // no reenvio por upsert, para a Point cujo INSERT foi recusado.
-  if (event.table === 'pos_terminals' && event.terminal_edit_fields) return pickFields(row, event.terminal_edit_fields);
-  if (event.table === 'products') {
-    if (event.product_edit_fields) return pickFields(row, event.product_edit_fields);
-    delete row.photo_url;
-  }
-  return row;
 }
 
 function pickFields(row: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {
@@ -376,7 +363,9 @@ export function buildSyncRequest(event: SyncEvent, cfg: SyncConfig): SyncRequest
       url: `${root}?id=eq.${encodeURIComponent(event.row_id)}`,
       method: 'PATCH',
       headers: { ...headers, Prefer: 'return=representation' },
-      body: JSON.stringify(patchFields(event)),
+      // Point: só os campos que a pessoa mudou (renomear não regrava `online` de outro aparelho). A linha inteira fica
+      // no reenvio por upsert, para a Point cujo INSERT foi recusado.
+      body: event.table === 'pos_terminals' && event.terminal_edit_fields ? JSON.stringify(pickFields(sanitizePayload(event), event.terminal_edit_fields)) : upsert.body,
       fallback: upsert,
     };
   }
@@ -394,7 +383,8 @@ function patchedNothing(req: SyncRequest, body: string): boolean {
   }
 }
 
-export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{
+/** `B`: corpo aceito. Texto em tudo, menos no envio de arquivo (foto do produto). */
+export type FetchLike<B = string> = (url: string, init: { method: string; headers: Record<string, string>; body?: B; signal?: AbortSignal }) => Promise<{
   ok: boolean;
   status: number;
   text: () => Promise<string>;
@@ -756,7 +746,7 @@ export function needsRefresh(expiresAt: number, nowMs = Date.now()): boolean {
  * o entregador, a troca de loja e o PIN do gerente travados até reiniciar o app.
  */
 export const REQUEST_TIMEOUT_MS = 30_000;
-export function withRequestTimeout(fetchFn: FetchLike, ms: number = REQUEST_TIMEOUT_MS): FetchLike {
+export function withRequestTimeout<B = string>(fetchFn: FetchLike<B>, ms: number = REQUEST_TIMEOUT_MS): FetchLike<B> {
   return (url, init) => {
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     let timer: ReturnType<typeof setTimeout> | undefined;

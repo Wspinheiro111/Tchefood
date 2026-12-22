@@ -128,11 +128,21 @@ export interface Product {
   is_combo: boolean;
   // Foto (db/schema_foto_produto.sql)
   /**
-   * Foto do produto: link do bucket product-photos, ou "idb:<id>" enquanto ela só existe neste aparelho
-   * (loja sem nuvem, ou envio pendente). O idb:… nunca sobe (src/lib/productPhoto.ts). Sem foto, ou em dado
-   * gravado antes deste campo: a tela mostra o ícone da categoria.
+   * Foto do produto: o caminho do arquivo no bucket product-photos (`<loja>/<produto>/<foto>.jpg`), ou "idb:<id>"
+   * enquanto ela só existe neste aparelho. Nunca um link: o endereço vem da nuvem em que a loja entrou
+   * (src/lib/productPhoto.ts). Sem foto, ou em dado gravado antes deste campo: a tela mostra o ícone da categoria.
    */
-  photo_url?: string | null;
+  photo_path?: string | null;
+  /** Só do aparelho, nunca sobe: a foto foi trocada ou removida aqui e a nuvem ainda não confirmou. */
+  photo_pending?: PhotoPending | null;
+}
+
+/** Troca de foto deste aparelho à espera da nuvem (src/lib/productPhotoSync.ts). */
+export interface PhotoPending {
+  /** A foto que a nuvem tinha quando a pessoa trocou: a troca só vale por cima dela. */
+  base: string | null;
+  /** Conflito: outro aparelho mudou a foto depois. É a foto que a nuvem tem agora (null = removida). */
+  cloud?: string | null;
 }
 
 export interface ModifierGroup {
@@ -992,12 +1002,6 @@ export interface SyncEvent {
    * tela só renomeou. Sem a lista (fila de versão anterior), sobe a linha inteira como antes. Não vai para o banco.
    */
   terminal_edit_fields?: PointEditField[];
-  /**
-   * Só na atualização do produto que muda a foto: as colunas que o PATCH leva. Sem a lista, ele leva tudo menos
-   * photo_url: um aparelho que ainda não baixou a foto nova não a apaga ao trocar o preço ou esgotar o produto.
-   * Não vai para o banco.
-   */
-  product_edit_fields?: Array<keyof Product>;
   /**
    * Mudança da mesa gravada por uma versão anterior (sem table_edit_fields) que perdeu a ocupação
    * numa recuperação: não dá para saber o que a pessoa mudou, então ela não sobe sozinha. Vai para
