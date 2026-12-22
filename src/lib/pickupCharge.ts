@@ -1,4 +1,4 @@
-import { awaitPersisted, useTcheStore } from '../store/useTcheStore';
+import { awaitPersisted, isDemoStore, useTcheStore } from '../store/useTcheStore';
 import type { PaymentMethod } from '../types';
 import { round2, toCents } from './money';
 import { uuid } from './ids';
@@ -65,7 +65,10 @@ export async function chargePickupOrder(params: {
     }
   }
 
-  const driver = createDriver({ terminal: null, chassis: params.chassis, mode: 'SMARTPOS_EMBEDDED' });
+  const driver = createDriver({ terminal: null, chassis: params.chassis, mode: 'SMARTPOS_EMBEDDED', demoStore: isDemoStore(s) });
+  // Sem maquininha de verdade: nada é reservado, travado nem registrado como recusa.
+  const unavailable = driver.chargeUnavailable?.();
+  if (unavailable) return { status: 'ERROR', reason: unavailable };
   const req: ChargeRequest = {
     request_id: uuid(),
     idempotency_key,

@@ -405,7 +405,7 @@ describe('MercadoPagoPointDriver', () => {
 
 describe('Mercado Pago no resto do app', () => {
   it('createDriver usa o driver da Point para maquininha MERCADO_PAGO', () => {
-    expect(createDriver({ terminal: TERMINAL, chassis: 'STONE', mode: 'TEF_POS_WIRELESS' })).toBeInstanceOf(MercadoPagoPointDriver);
+    expect(createDriver({ terminal: TERMINAL, chassis: 'STONE', mode: 'TEF_POS_WIRELESS', demoStore: false })).toBeInstanceOf(MercadoPagoPointDriver);
   });
 
   it('trava de revisão guarda Mercado Pago pelo nome; o resto como antes', () => {

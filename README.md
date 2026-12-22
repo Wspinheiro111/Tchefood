@@ -184,13 +184,13 @@ TCHEFOOD_PG=/caminho/do/socket:5432:postgres npx vitest run db/tests
 Sem `TCHEFOOD_PG`, o teste é pulado.
 
 ## O que ainda é simulado
-- Stone Connect / PlugPag: sem credenciais, as cobranças caem no simulador visual (`MockTerminalDriver`). Com `window.StoneBridge`/`window.PlugPagBridge` presentes, os drivers usam o hardware. O cliente Stone Connect 2.0 está pronto em `server/`, mas falta o servidor (rotas de cobrança e webhook) e a credencial de parceiro.
+- Stone Connect / PlugPag: sem maquininha de verdade, a cobrança cai no simulador visual (`MockTerminalDriver`) só na loja de demonstração; loja real avisa que não há maquininha ligada e não cobra. Com `window.StoneBridge`/`window.PlugPagBridge` presentes, os drivers usam o hardware. O cliente Stone Connect 2.0 está pronto em `server/`, mas falta o servidor (rotas de cobrança e webhook) e a credencial de parceiro.
 - NFC-e: na loja ligada à nuvem as telas emitem pela `supabase/functions/emit-nfce` (homologação); falta o token Focus, o certificado A1 e o CSC cadastrados na Focus. A demonstração continua simulando a nota no aparelho.
-- Balança: a leitura pela Web Serial segue o protocolo Toledo/Filizola, mas não foi testada numa balança física; sem cabo, use o simulador ou o peso digitado.
+- Balança: a leitura pela Web Serial segue o protocolo Toledo/Filizola, mas não foi testada numa balança física; sem cabo, use o peso digitado (o simulador só aparece na loja de demonstração).
 - Barril: a leitura real é digitada (balança de barril ou medidor de vazão); não há integração com medidor físico.
 - Fichas: o QR Code sai no simulador de bobina; na impressora real o comando de QR do ESC/POS ainda precisa ser ligado ao layout da ficha.
 - Cashback no WhatsApp: a mensagem abre pronta pelo link wa.me; o envio automático depende de um provedor da API oficial.
 - Alerta de WhatsApp: registrado (`whatsapp_alert_sent = true`) e pré-visualizado; o disparo real depende de um provedor.
 - Delivery: o iFood da tela Delivery é simulado no navegador. Falta o servidor que roda o polling com as credenciais reais e grava em `delivery_orders`, e os pedidos de delivery ainda não descem para o KDS nem geram NFC-e.
-- Totem: a senha é numerada no próprio aparelho enquanto o Supabase não está ligado; com dois totens offline ao mesmo tempo a senha pode repetir até sincronizar (no banco ela é gerada por `pickup_counters`). A maquininha do totem usa o mesmo simulador da SmartPOS; falta testar com Stone/PagBank físicos ao lado do totem e o modo quiosque do Android/Windows.
+- Totem: a senha é numerada no próprio aparelho enquanto o Supabase não está ligado; com dois totens offline ao mesmo tempo a senha pode repetir até sincronizar (no banco ela é gerada por `pickup_counters`). A maquininha do totem usa o mesmo simulador da SmartPOS (só na demonstração); falta testar com Stone/PagBank físicos ao lado do totem e o modo quiosque do Android/Windows.
 - Supabase: a fila `outbox` sobe para o Supabase depois que o aparelho entra na aba Nuvem; sem conta conectada, os eventos ficam no IndexedDB. Da nuvem para o aparelho descem só os cadastros (ver Nuvem, acima); contas abertas em outro aparelho ainda não aparecem.
