@@ -4,6 +4,7 @@ import { COUNTER_EVENT_LABEL, isDemoStore, useTcheStore, type CounterLine } from
 import type { EventTicket, Order, PaymentMethod, Product, SelectedModifier } from '../types';
 import { effectivePrice } from '../lib/catalog';
 import { computeItemTotal, formatBRL, round2, toCents } from '../lib/money';
+import { MONEY_NOT_UNDERSTOOD, parseOptionalMoney } from '../lib/moneyInput';
 import { uuid } from '../lib/ids';
 import { createDriver, deviceChassis, useTerminalBus, type Chassis, type ChargeRequest } from '../lib/payments/drivers';
 import { getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
@@ -234,7 +235,8 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
     // Maquininha aprovou e a reserva foi liberada (ou não confirmada): nem dinheiro até resolver a trava.
     if (holdBlocksCash(orderId)) return toast.error(HOLD_BLOCKS_ALL);
     if (method === 'CASH') {
-      const given = round2(Number(cashGiven.replace(',', '.')) || 0);
+      const given = parseOptionalMoney(cashGiven);
+      if (Number.isNaN(given)) return toast.error(MONEY_NOT_UNDERSTOOD);
       if (given > 0 && toCents(given) < toCents(amount)) return toast.error('Valor recebido menor que o total.');
       setBusy(true);
       let cashClaim: ClaimHandle | null = null;

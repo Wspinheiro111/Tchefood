@@ -14,7 +14,7 @@ import { needsRefresh, refreshDevice } from '../../lib/sync/supabaseSync';
 import { uuid } from '../../lib/ids';
 import { ModelViewer, type ModelInfo } from '../../components/ar/ModelViewer';
 import { Badge, Btn, Sheet, toast } from '../../components/ui';
-import { Field, FormError, Panel, Select, TextInput, Toggle, parseMoneyInput } from './fields';
+import { Field, FormError, Panel, Select, TextInput, Toggle, parseDecimalInput } from './fields';
 
 const DAYS = 30;
 
@@ -163,7 +163,7 @@ function ArModelEditor({ product, model, onClose }: { product: Product; model: P
   // O preview usa o arquivo recém-escolhido (blob:) antes de ir para o aparelho/nuvem.
   const previewRef = glbPreview ?? (glbUrl || null);
   const rawMax = info ? Math.max(info.rawCm.x, info.rawCm.z) : 0;
-  const real = parseMoneyInput(realMax);
+  const real = parseDecimalInput(realMax);
   const factor = info && real > 0 ? scaleFactorFor(rawMax, real) : model?.scale_factor ?? 1;
   const dims = info ? { real_width_cm: info.rawCm.x * factor, real_depth_cm: info.rawCm.z * factor, real_height_cm: info.rawCm.y * factor } : model;
 

@@ -6,6 +6,7 @@ import { useDeliveryOrders, useDeliveryPolling } from '../lib/deliveryDemo';
 import { DELIVERY_CHANNEL_CATALOG } from '../../server/delivery/marketplace';
 import { getReviewHold } from '../lib/payments/reviewHolds';
 import { formatBRL } from '../lib/money';
+import { MONEY_NOT_UNDERSTOOD, parseMoneyInput } from '../lib/moneyInput';
 import { brasiliaWeekday, shiftStartBrasilia } from '../lib/reports';
 import {
   cancellations,
@@ -489,8 +490,9 @@ function GoalSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   }, [open, goals]);
   const save = () => {
     for (let i = 0; i < 7; i++) {
-      const raw = (draft[i] ?? '').trim().replace(/\./g, '').replace(',', '.');
-      const err = setDailyGoal(i, raw === '' ? null : Number(raw));
+      const raw = (draft[i] ?? '').trim();
+      const value = raw === '' ? null : parseMoneyInput(raw);
+      const err = Number.isNaN(value) ? MONEY_NOT_UNDERSTOOD : setDailyGoal(i, value);
       if (err) return toast.error(`${WEEKDAY_LABEL[i]}: ${err}`);
     }
     toast.success('Metas salvas neste aparelho.');

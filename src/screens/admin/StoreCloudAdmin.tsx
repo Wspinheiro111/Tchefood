@@ -15,7 +15,7 @@ import { useOnline } from '../../lib/useOnline';
 import { Btn, Sheet, toast } from '../../components/ui';
 import { ManagerAuthSheet } from '../../components/ManagerAuthSheet';
 import { isRecoverableRejectedPayment, isRecoveredRejectedPayment, recoveryInFlight, resendRejected, withdrawRejectedPayment, type RecoveryResult } from '../../lib/payments/claimRecovery';
-import { Field, FormError, Panel, Select, TextInput, parseMoneyInput } from './fields';
+import { Field, FormError, Panel, Select, TextInput, parseDecimalInput } from './fields';
 
 // ---------------------------------------------------------------------------
 // LOJA
@@ -55,7 +55,7 @@ function tenantToForm(t: { name: string; legal_name: string; cnpj: string; state
 }
 
 function formToDraft(f: TenantFormState): TenantDraft | string {
-  const fee = parseMoneyInput(f.fee);
+  const fee = parseDecimalInput(f.fee);
   if (Number.isNaN(fee)) return 'Taxa de serviço inválida. Ex.: 10 ou 12,5.';
   return {
     name: f.name,
