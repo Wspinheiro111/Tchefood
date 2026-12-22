@@ -156,7 +156,18 @@ describe('Voltar do Android', () => {
 });
 
 describe('o lado Android chama o mesmo nome', () => {
+  const activity = readFileSync('android/app/src/main/java/food/tche/smartpos/MainActivity.java', 'utf8');
+
   it('MainActivity usa window.tchefoodVoltar', () => {
-    expect(readFileSync('android/app/src/main/java/food/tche/smartpos/MainActivity.java', 'utf8')).toContain('window.tchefoodVoltar()===true');
+    expect(activity).toContain('window.tchefoodVoltar()===true');
+  });
+
+  // A regra dos dois toques é testada em BackPressTest.java; aqui, que a tela avisa a regra quando algo acontece no meio.
+  it('tocar na tela, digitar ou voltar de outro app recomeça a conta para sair', () => {
+    const body = (name: string) => activity.match(new RegExp(`(?:public|protected) \\w+ ${name}\\([^)]*\\) \\{([\\s\\S]*?)\\n    \\}`))![1]!;
+    // ACTION_DOWN quebraria o Voltar por gesto: o app recebe o começo do arrasto e depois ACTION_CANCEL.
+    expect(body('dispatchTouchEvent')).toMatch(/ACTION_UP\) back\.interrupted\(\);/);
+    expect(body('dispatchKeyEvent')).toMatch(/!= KeyEvent\.KEYCODE_BACK\) back\.interrupted\(\);/);
+    expect(body('onResume')).toContain('back.interrupted();');
   });
 });

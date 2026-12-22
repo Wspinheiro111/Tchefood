@@ -130,8 +130,9 @@ As variantes têm pacotes diferentes e podem ficar instaladas juntas. No iPhone/
 - **Botão Voltar.** O sistema não muda o endereço da página, então a WebView nunca tem "página anterior". A casca pergunta
   à página (`window.tchefoodVoltar()`, `src/lib/androidBack.ts`) e quem abriu por último responde: janela fecha, tela de
   cobrança volta como o botão Voltar dela, qualquer outra tela vai ao mapa (cozinha: KDS). Com cobrança em andamento e no
-  totem o toque é ignorado. Na tela inicial, dois toques em 2,5 s mandam o app para segundo plano sem fechar (não perde o
-  login). Janela nova que não usa o `Sheet` de `src/components/ui.tsx` precisa chamar `useAndroidBack`.
+  totem o toque é ignorado. Na tela inicial, dois toques seguidos em 2,5 s mandam o app para segundo plano sem fechar (não
+  perde o login); tocar na tela, digitar ou voltar uma tela entre os dois recomeça a conta (`BackPress.java`, testado em
+  `BackPressTest.java`). Janela nova que não usa o `Sheet` de `src/components/ui.tsx` precisa chamar `useAndroidBack`.
 - **Página que cai** (falta de memória, erro do Chrome do aparelho): no Android 8 ou mais novo o app refaz a página e avisa
   para conferir a última cobrança. Três quedas em 1 minuto param o laço e mostram o botão "Abrir de novo". No Android 7 o
   sistema ainda fecha o app, como antes (o Android só avisa o app a partir do 8).

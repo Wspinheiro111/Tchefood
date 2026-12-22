@@ -13,6 +13,8 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.JsPromptResult;
@@ -57,10 +59,6 @@ public class MainActivity extends Activity {
     /** Pergunta à página se ela tratou o botão Voltar (src/lib/androidBack.ts). Página que não carregou responde não. */
     private static final String BACK_SCRIPT =
             "(function(){try{return window.tchefoodVoltar()===true}catch(e){return false}})()";
-    /** Tempo para o segundo toque em Voltar sair do app. */
-    private static final long EXIT_WINDOW_MS = 2_500;
-    /** Página que não responde ao Voltar nesse tempo está travada: o Voltar passa a valer para sair. */
-    private static final long BACK_ANSWER_MS = 3_000;
     /** Queda da página: passando de 2 em 1 minuto, para de recarregar sozinho e mostra o botão. */
     private static final int MAX_RENDER_CRASHES = 2;
     private static final long RENDER_CRASH_WINDOW_MS = 60_000;
@@ -72,8 +70,7 @@ public class MainActivity extends Activity {
     private boolean reloadOnStart;
     private final List<Long> renderCrashes = new ArrayList<>();
     private ValueCallback<Uri[]> fileCallback;
-    private long backAskedAt;
-    private long exitAskedAt;
+    private final BackPress back = new BackPress();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -144,7 +141,7 @@ public class MainActivity extends Activity {
         boolean current = gone == webView;
         if (current) {
             webView = null;
-            backAskedAt = 0;
+            back.pageGone();
             answerFileChooser(null);
         }
         if (gone.getParent() instanceof ViewGroup) ((ViewGroup) gone.getParent()).removeView(gone);
@@ -200,6 +197,13 @@ public class MainActivity extends Activity {
         super.onStart();
         started = true;
         if (reloadOnStart) reloadPage();
+    }
+
+    /** Voltou de outro app ou janela: um Voltar de antes, mesmo respondido enquanto o app estava atrás, não conta mais. */
+    @Override
+    protected void onResume() {
+        super.onResume();
+        back.interrupted();
     }
 
     @Override
@@ -318,37 +322,45 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         final WebView asked = webView;
-        long now = SystemClock.elapsedRealtime();
-        if (asked == null) {
-            leaveOnSecondPress(now);
+        BackPress.Action action = back.pressed(SystemClock.elapsedRealtime(), asked != null);
+        if (action != BackPress.Action.ASK_PAGE) {
+            leaveOrWarn(action);
             return;
         }
-        if (backAskedAt != 0) {
-            // A página ainda não respondeu ao toque anterior: toques repetidos não se acumulam.
-            if (now - backAskedAt >= BACK_ANSWER_MS) leaveOnSecondPress(now);
-            return;
-        }
-        backAskedAt = now;
-        asked.evaluateJavascript(BACK_SCRIPT, handled -> {
+        asked.evaluateJavascript(BACK_SCRIPT, answer -> {
             if (asked != webView) return;
-            backAskedAt = 0;
-            if ("true".equals(handled)) return;
-            if (asked.canGoBack()) {
+            boolean handled = "true".equals(answer);
+            if (!handled && asked.canGoBack()) {
                 asked.goBack();
-            } else {
-                leaveOnSecondPress(SystemClock.elapsedRealtime());
+                handled = true;
             }
+            leaveOrWarn(back.answered(SystemClock.elapsedRealtime(), handled));
         });
     }
 
-    private void leaveOnSecondPress(long now) {
-        if (exitAskedAt != 0 && now - exitAskedAt <= EXIT_WINDOW_MS) {
-            exitAskedAt = 0;
+    private void leaveOrWarn(BackPress.Action action) {
+        if (action == BackPress.Action.LEAVE) {
             moveTaskToBack(true);
-            return;
+        } else if (action == BackPress.Action.WARN && started) { // resposta atrasada não avisa por cima de outro app
+            Toast.makeText(this, "Toque em Voltar de novo para sair", Toast.LENGTH_SHORT).show();
         }
-        exitAskedAt = now;
-        Toast.makeText(this, "Toque em Voltar de novo para sair", Toast.LENGTH_SHORT).show();
+    }
+
+    /**
+     * Tocar na tela entre um Voltar e outro recomeça a conta para sair. ACTION_UP, e não ACTION_DOWN: no Voltar por gesto
+     * o app recebe o começo do arrasto e depois ACTION_CANCEL, e dois gestos seguidos nunca sairiam.
+     */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_UP) back.interrupted();
+        return super.dispatchTouchEvent(event);
+    }
+
+    /** Teclado e leitor de código de barras também navegam no sistema. */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() != KeyEvent.KEYCODE_BACK) back.interrupted();
+        return super.dispatchKeyEvent(event);
     }
 
     @Override
