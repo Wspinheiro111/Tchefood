@@ -28,8 +28,8 @@ export default function Hero() {
             que roda no celular do garçom.
           </h1>
           <p className="mt-6 max-w-xl text-lg leading-relaxed text-slate-700">
-            PDV, comanda eletrônica, tela da cozinha (KDS), totem de autoatendimento, delivery próprio, controle de
-            caixa, cashback e NFC-e num sistema só, com cobrança integrada à maquininha Point Smart do Mercado Pago.
+            PDV, comanda eletrônica, tela da cozinha (KDS), totem de autoatendimento, cardápio digital QR Code, delivery
+            próprio, controle de caixa, cashback e NFC-e num sistema só, com cobrança integrada à maquininha.
           </p>
           <div className="mt-8 flex flex-col gap-3 sm:flex-row">
             <a

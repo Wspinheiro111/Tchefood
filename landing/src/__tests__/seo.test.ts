@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { createElement } from 'react';
 import App from '../App';
-import { EM_BREVE, NA_IMPLANTACAO, normalizarSiteUrl, PLANOS, SITE_URL } from '../lib/config';
+import { NA_IMPLANTACAO, normalizarSiteUrl, PLANOS, SITE_URL } from '../lib/config';
 import { PERGUNTAS } from '../lib/faq';
 import { GRUPOS_FUNCOES, todasAsFuncoes } from '../lib/funcionalidades';
 import { jsonLd, jsonLdSeguroParaHtml, jsonParaScript, robotsTxt, SEO, sitemapXml } from '../lib/seo';
@@ -55,14 +57,10 @@ describe('SEO da landing', () => {
     expect(preco).toContain('R$ 99');
     expect(preco).toContain('R$ 199');
     expect(preco).toContain('R$ 299');
-    expect(preco).toContain('a partir do plano Churrascaria & Salão Pro');
   });
 
-  it('featureList do JSON-LD não anuncia o que ainda é "Em breve"', () => {
-    const lista = doTipo('SoftwareApplication').featureList as string[];
-    const emBreve = todasAsFuncoes().filter((f) => f.status === 'em-breve').map((f) => f.titulo);
-    expect(emBreve.length).toBeGreaterThan(0);
-    for (const t of emBreve) expect(lista).not.toContain(t);
+  it('featureList do JSON-LD é a lista de funções da página', () => {
+    expect(doTipo('SoftwareApplication').featureList).toEqual(todasAsFuncoes().map((f) => f.titulo));
   });
 
   it('o JSON-LD dentro do HTML não consegue fechar a tag <script>', () => {
@@ -125,29 +123,65 @@ describe('Endereço do site (VITE_SITE_URL)', () => {
   });
 });
 
-describe('Conteúdo honesto', () => {
+describe('Planos (decisão do Will, 22/12/2026)', () => {
+  const recursos = (id: string) => PLANOS.find((p) => p.id === id)!.recursos;
+
+  it.each([
+    ['NFC-e modelo 65 (SEFAZ-RS)', 'salao-pro'],
+    ['TEF integrado à maquininha Point Smart do Mercado Pago', 'salao-pro'],
+    ['Cardápio 3D e realidade aumentada', 'salao-pro'],
+    ['Tela da cozinha (KDS) por praça', 'rede-eventos'],
+    // Só a tela da cozinha marca o pedido como pronto: sem ela o painel nunca chama a senha.
+    ['Painel de senhas na TV', 'rede-eventos'],
+  ])('"%s" começa no plano %s e não aparece em outro', (recurso, plano) => {
+    expect(PLANOS.filter((p) => p.recursos.includes(recurso)).map((p) => p.id)).toEqual([plano]);
+  });
+
+  it('o plano de R$ 99 não anuncia NFC-e, TEF, 3D nem KDS', () => {
+    expect(recursos('bistro').join(' ')).not.toMatch(/NFC-e|TEF|3D|KDS|cozinha/i);
+    expect(PLANOS.find((p) => p.id === 'bistro')!.limites).toContain('Sem NFC-e e sem TEF integrado');
+  });
+
+  it('cada plano inclui o anterior e nenhum recurso se repete', () => {
+    expect(recursos('salao-pro')[0]).toBe('Tudo do Bistrô & Lancheria');
+    expect(recursos('rede-eventos')[0]).toBe('Tudo do Churrascaria & Salão Pro');
+    const todos = PLANOS.flatMap((p) => p.recursos);
+    expect(new Set(todos).size).toBe(todos.length);
+  });
+
+  it('as dúvidas dizem em que plano começa cada função', () => {
+    const resposta = (t: string) => PERGUNTAS.find((q) => q.p.includes(t))!.r;
+    expect(resposta('emite NFC-e')).toMatch(/^Sim, a partir do plano Churrascaria & Salão Pro/);
+    expect(resposta('cardápio digital QR Code')).toMatch(/A partir do plano Churrascaria & Salão Pro há também o cardápio 3D/);
+    expect(resposta('Quanto custa')).toMatch(
+      /A NFC-e e o TEF integrado à maquininha começam no plano Churrascaria & Salão Pro, e a tela da cozinha \(KDS\) está no plano Rede & Eventos\./,
+    );
+  });
+});
+
+describe('Conteúdo da página', () => {
+  const pagina = renderToString(createElement(App)).replace(/<!-- -->/g, '').replace(/<[^>]+>/g, ' ');
+  const tudo = `${pagina}\n${JSON.stringify(jsonLd())}\n${JSON.stringify(SEO)}`;
   const status = (t: string) => {
     const achadas = todasAsFuncoes().filter((f) => f.titulo.startsWith(t));
     expect(achadas, t).toHaveLength(1);
     return achadas[0].status;
   };
 
-  // Cada linha foi conferida no sistema em 22/12/2026. Só mude aqui quando a função existir numa loja de verdade.
-  it.each([
-    ['NFC-e', 'implantacao'],
-    ['Maquininha integrada (TEF): Point Smart do Mercado Pago', 'implantacao'],
-    ['Comanda em impressora térmica', 'implantacao'],
-    ['Buffet a quilo com balança', 'implantacao'],
-    ['Stone, PagBank e Pix na maquininha', 'em-breve'],
-    ['Cardápio QR Code na mesa', 'em-breve'],
-    ['Cardápio 3D e realidade aumentada', 'em-breve'],
-    ['Ficha rápida para balcão e eventos', 'em-breve'],
-    ['Controle de barril de chopp', 'em-breve'],
-    ['Pedidos do iFood', 'em-breve'],
-    ['Alerta de cancelamento', 'em-breve'],
-    ['Várias unidades', 'em-breve'],
-  ] as const)('%s aparece como %s', (titulo, esperado) => {
-    expect(status(titulo)).toBe(esperado);
+  it('não usa "Em breve" em lugar nenhum (decisão do Will, 22/12/2026)', () => {
+    expect(tudo).not.toMatch(/em breve|em desenvolvimento|est(á|ão) chegando/i);
+  });
+
+  it('nenhum texto da página, do Google ou da prévia do link promete o que não vai existir', () => {
+    const proibidas = [
+      /funciona (sem internet|offline)/i, // loja na nuvem não recebe pagamento sem internet
+      /continua(m)? vendendo|as vendas continuam/i,
+      /sem perder nada/i,
+      /(maquininha|computador) e (d)?a maquininha Smart/i, // Stone e PagBank proíbem o app na maquininha
+      /DANFE na bobina|qualquer impressora/i, // só a comanda da cozinha sai no papel, pelo aplicativo Android
+      /mais escolhido/i, // ninguém usa ainda: não existe "mais escolhido"
+    ];
+    for (const p of proibidas) expect(tudo).not.toMatch(p);
   });
 
   it.each([
@@ -156,60 +190,45 @@ describe('Conteúdo honesto', () => {
     ['TEF integrado à maquininha Point Smart do Mercado Pago', 'Maquininha integrada'],
     ['Rachadinha na maquininha, na mesa', 'Maquininha integrada'],
     ['Cardápio QR Code na mesa', 'Cardápio QR Code'],
+    ['Cardápio 3D e realidade aumentada', 'Cardápio 3D'],
+    ['Pedidos do iFood e de outros aplicativos no mesmo sistema', 'Pedidos do iFood'],
     ['Ficha rápida para balcão e eventos', 'Ficha rápida'],
     ['Controle de barril de chopp', 'Controle de barril'],
     ['Painel consolidado de todas as unidades', 'Várias unidades'],
     ['Alerta de cancelamento no WhatsApp', 'Alerta de cancelamento'],
+    ['Tela da cozinha (KDS) por praça', 'KDS'],
+    ['Totem de autoatendimento', 'Totem'],
+    ['Painel de senhas na TV', 'Painel de senhas'],
   ])('no plano, "%s" tem o mesmo selo da lista de funções', (recurso, funcao) => {
     expect(PLANOS.some((p) => p.recursos.includes(recurso))).toBe(true);
-    const selo = EM_BREVE.has(recurso) ? 'em-breve' : NA_IMPLANTACAO.has(recurso) ? 'implantacao' : 'pronto';
-    expect(selo).toBe(status(funcao));
+    expect(NA_IMPLANTACAO.has(recurso) ? 'implantacao' : 'pronto').toBe(status(funcao));
   });
 
-  it('nenhum texto da página, do Google ou da prévia do link promete o que o sistema não faz', () => {
-    const pagina = renderToString(createElement(App)).replace(/<!-- -->/g, '').replace(/<[^>]+>/g, ' ');
-    const tudo = `${pagina}\n${JSON.stringify(jsonLd())}\n${JSON.stringify(SEO)}`;
-    const proibidas = [
-      /funciona (sem internet|offline)/i, // loja na nuvem não recebe pagamento sem internet
-      /continua(m)? vendendo|as vendas continuam/i,
-      /sem perder nada/i,
-      /(maquininha|computador) e (d)?a maquininha Smart/i, // Stone e PagBank proíbem o app na maquininha
-      /maquininhas? Smart (da )?Stone|TEF integrado à maquininha Stone/i,
-      /DANFE na bobina|qualquer impressora/i, // só a comanda da cozinha sai no papel, pelo aplicativo Android
-      /mais escolhido/i, // ninguém usa ainda: não existe "mais escolhido"
-    ];
-    for (const p of proibidas) expect(tudo).not.toMatch(p);
-  });
-
-  it('a busca do Google não anuncia o cardápio QR Code enquanto ele está em breve', () => {
-    expect(status('Cardápio QR Code')).toBe('em-breve');
-    expect(`${SEO.descricao} ${SEO.palavrasChave.join(' ')}`).not.toMatch(/QR Code/i);
-  });
-
-  it('o comparativo marca "Em breve" no que ainda não existe', () => {
-    const html = renderToString(createElement(App));
-    // Tabela (computador) e cartões (celular).
-    expect(html.match(/Incluso em todos os planos<span[^>]*>Em breve</g)).toHaveLength(2);
-    expect(html.match(/alerta de desperdício<span[^>]*>Em breve</g)).toHaveLength(2);
-  });
-
-  it('as dúvidas dizem o que depende de internet e o que a maquininha cobra hoje', () => {
+  it('as dúvidas dizem o que depende de internet e da maquininha', () => {
     const resposta = (t: string) => PERGUNTAS.find((q) => q.p.includes(t))!.r;
     expect(resposta('internet cair')).toMatch(/Para receber pagamento .* é preciso internet/);
-    expect(resposta('minha maquininha')).toMatch(/Point Smart do Mercado Pago, no crédito à vista e no débito/);
-    expect(resposta('minha maquininha')).toMatch(/Stone, PagBank e Pix na maquininha estão em desenvolvimento/);
     expect(resposta('minha maquininha')).toMatch(/registra só pagamento em dinheiro/);
-    expect(resposta('cardápio digital QR Code')).toMatch(/^Está em desenvolvimento/);
   });
 
   it('selos dos planos apontam para recursos que existem nos planos', () => {
     const recursos = new Set(PLANOS.flatMap((p) => p.recursos));
-    for (const r of [...EM_BREVE, ...NA_IMPLANTACAO]) expect(recursos.has(r)).toBe(true);
+    for (const r of NA_IMPLANTACAO) expect(recursos.has(r), r).toBe(true);
   });
 
   it('âncoras das áreas são únicas', () => {
     const ids = GRUPOS_FUNCOES.map((g) => g.id);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+describe('Antes de publicar', () => {
+  it('cada função da lista ANTES-DE-PUBLICAR.md existe na página com o mesmo nome', () => {
+    const md = readFileSync(path.resolve(__dirname, '../../ANTES-DE-PUBLICAR.md'), 'utf8');
+    const linhas = md.split('\n').filter((l) => /^\| (?!Função na página|---)/.test(l));
+    const nomes = linhas.map((l) => l.split('|')[1].trim());
+    expect(nomes.length).toBeGreaterThan(0);
+    const titulos = todasAsFuncoes().map((f) => f.titulo);
+    for (const n of nomes) expect(titulos).toContain(n);
   });
 });
 

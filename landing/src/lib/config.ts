@@ -82,13 +82,18 @@ export const PLANOS: Plano[] = [
     publico: 'Lancherias, cafés, bistrôs e operações de balcão',
     precoMensal: 99,
     destaque: false,
-    limites: ['1 unidade', 'Garçons ilimitados', 'Sem TEF integrado'],
+    limites: ['1 unidade', 'Garçons ilimitados', 'Sem NFC-e e sem TEF integrado'],
     recursos: [
       'Comanda no celular do garçom',
-      'NFC-e modelo 65 (SEFAZ-RS)',
-      'Comanda em impressora térmica 58/80 mm',
-      'Relatórios de vendas e caixa',
+      'PDV de caixa com teclado e código de barras',
       'Cardápio QR Code na mesa',
+      'Comanda em impressora térmica 58/80 mm',
+      'Delivery próprio com taxa por bairro',
+      'Pedido com senha, para comer aqui ou levar',
+      'Happy hour, combos e esgotado em um toque',
+      'Controle de caixa com fechamento às cegas',
+      'Equipe com PIN e permissões por perfil',
+      'Relatórios de vendas e caixa',
     ],
   },
   {
@@ -100,9 +105,11 @@ export const PLANOS: Plano[] = [
     limites: ['1 unidade', 'Maquininhas ilimitadas', 'Garçons ilimitados'],
     recursos: [
       'Tudo do Bistrô & Lancheria',
+      'NFC-e modelo 65 (SEFAZ-RS)',
       'TEF integrado à maquininha Point Smart do Mercado Pago',
       'Rachadinha na maquininha, na mesa',
-      'Mapa de mesas e tela de cozinha (KDS)',
+      'Mapa de mesas por ambiente',
+      'Cardápio 3D e realidade aumentada',
       'Cancelamento só com PIN de gerente',
       'Alerta de cancelamento no WhatsApp',
       'Taxa de serviço configurável, com rateio por garçom',
@@ -118,34 +125,35 @@ export const PLANOS: Plano[] = [
     limites: ['Várias unidades', 'Maquininhas ilimitadas', 'Garçons ilimitados'],
     recursos: [
       'Tudo do Churrascaria & Salão Pro',
-      'Cashback e fidelidade no WhatsApp',
-      'Suporte prioritário na implantação',
+      'Tela da cozinha (KDS) por praça',
       'Painel consolidado de todas as unidades',
+      'Totem de autoatendimento',
+      'Painel de senhas na TV',
+      'Pedidos do iFood e de outros aplicativos no mesmo sistema',
+      'Compras pelo XML da nota e controle de estoque',
+      'Taxas da maquininha e agenda de recebíveis',
+      'Cashback e fidelidade no WhatsApp',
+      'Campanha para cliente sumido',
       'Ficha rápida para balcão e eventos',
       'Controle de barril de chopp',
+      'Suporte prioritário na implantação',
     ],
   },
 ];
 
-/** Recursos anunciados que ainda estão em desenvolvimento (aparecem com selo "Em breve"). */
-export const EM_BREVE = new Set<string>([
-  'Cardápio QR Code na mesa',
-  'Painel consolidado de todas as unidades',
-  'Ficha rápida para balcão e eventos',
-  'Controle de barril de chopp',
-  'Alerta de cancelamento no WhatsApp',
-]);
-
 /**
- * Recursos prontos no sistema que dependem de credencial, contrato ou instalação na própria loja
- * (certificado A1 e CSC na Focus NFe, conta da maquininha, impressora). Aparecem com o selo
- * "Ativado na implantação".
+ * Recursos que dependem de credencial, contrato ou instalação na própria loja (certificado A1 e
+ * CSC na Focus NFe, conta da maquininha, conta no iFood, modelos 3D dos pratos, impressora).
+ * Aparecem com o selo "Ativado na implantação".
  */
 export const NA_IMPLANTACAO = new Set<string>([
   'NFC-e modelo 65 (SEFAZ-RS)',
   'Comanda em impressora térmica 58/80 mm',
   'TEF integrado à maquininha Point Smart do Mercado Pago',
   'Rachadinha na maquininha, na mesa',
+  'Cardápio 3D e realidade aumentada',
+  'Pedidos do iFood e de outros aplicativos no mesmo sistema',
+  'Ficha rápida para balcão e eventos',
 ]);
 
 export function linkWhatsApp(mensagem: string): string {

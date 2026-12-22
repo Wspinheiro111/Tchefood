@@ -4,7 +4,6 @@ interface Linha {
   criterio: string;
   tche: string;
   tradicional: string;
-  emBreve?: boolean;
 }
 
 const LINHAS: Linha[] = [
@@ -30,7 +29,7 @@ const LINHAS: Linha[] = [
   },
   {
     criterio: 'NFC-e',
-    tche: 'NFC-e modelo 65 com os dados do pagamento vinculados, ativada na implantação',
+    tche: 'NFC-e modelo 65 com os dados do pagamento vinculados, a partir do plano Churrascaria & Salão Pro',
     tradicional: 'Muitas vezes emitida à parte, no caixa',
   },
   {
@@ -42,13 +41,11 @@ const LINHAS: Linha[] = [
     criterio: 'Cardápio QR Code',
     tche: 'Incluso em todos os planos',
     tradicional: 'Frequentemente vendido como módulo extra',
-    emBreve: true,
   },
   {
     criterio: 'Barril de chopp',
     tche: 'Controle de volume por torneira e alerta de desperdício',
     tradicional: 'Raramente disponível',
-    emBreve: true,
   },
 ];
 
@@ -83,10 +80,7 @@ export default function Comparativo() {
                   <td className="bg-brasa/5 px-5 py-4 text-slate-900">
                     <span className="flex items-start gap-2">
                       <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
-                      <span>
-                        {l.tche}
-                        {l.emBreve && <SeloEmBreve />}
-                      </span>
+                      <span>{l.tche}</span>
                     </span>
                   </td>
                   <td className="px-5 py-4 text-slate-600">
@@ -110,7 +104,6 @@ export default function Comparativo() {
                 <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden />
                 <span>
                   <strong className="text-slate-900">Tchê Food:</strong> {l.tche}
-                  {l.emBreve && <SeloEmBreve />}
                 </span>
               </p>
               <p className="mt-2 flex items-start gap-2 text-sm text-slate-600">
@@ -124,13 +117,5 @@ export default function Comparativo() {
         </div>
       </div>
     </section>
-  );
-}
-
-export function SeloEmBreve() {
-  return (
-    <span className="ml-2 inline-block rounded-full border border-ouro/40 bg-ouro/10 px-2 py-0.5 align-middle text-[10px] font-semibold uppercase tracking-wider text-amber-700">
-      Em breve
-    </span>
   );
 }

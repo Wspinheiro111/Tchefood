@@ -1,5 +1,5 @@
 import { Check, MessageCircle, Star } from 'lucide-react';
-import { EM_BREVE, linkWhatsApp, NA_IMPLANTACAO, PLANOS } from '../lib/config';
+import { linkWhatsApp, NA_IMPLANTACAO, PLANOS } from '../lib/config';
 import { formatarBRL } from '../lib/calculadora';
 import { SeloStatus } from './Funcionalidades';
 
@@ -11,7 +11,8 @@ export default function Planos() {
           <p className="eyebrow">Planos</p>
           <h2 className="mt-3 text-3xl font-bold sm:text-4xl">Planos e preços do sistema. Garçons ilimitados em todos.</h2>
           <p className="mt-4 text-slate-600">
-            Sem cobrança por tela ou por garçom. TEF integrado à maquininha a partir do plano Churrascaria &amp; Salão Pro.
+            Sem cobrança por tela ou por garçom. NFC-e e TEF integrado à maquininha a partir do plano Churrascaria &amp; Salão
+            Pro.
           </p>
         </div>
 
@@ -55,7 +56,6 @@ export default function Planos() {
                     <Check className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden />
                     <span>
                       {r}{' '}
-                      {EM_BREVE.has(r) && <SeloStatus status="em-breve" />}
                       {NA_IMPLANTACAO.has(r) && <SeloStatus status="implantacao" />}
                     </span>
                   </li>

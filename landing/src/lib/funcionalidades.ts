@@ -1,15 +1,16 @@
 /**
  * Lista completa do que o Tchê Food faz, agrupada por área.
  *
- * Regra desta lista: só é "pronto" o que já roda hoje numa loja de verdade, ligada à nuvem.
- * O que aparece só na loja de demonstração não conta. O que já está programado mas depende de
- * credencial, contrato ou instalação na própria loja (certificado A1 e CSC da NFC-e, maquininha,
- * impressora, balança) é "implantacao". O que ainda falta construir, ou depende de parceria ou
- * de provedor que ainda não temos, é "em-breve". Antes de mudar um status, confira no README do
- * sistema (seção "O que ainda é simulado"). O teste "Conteúdo honesto" guarda os casos já corrigidos.
+ * A página descreve o produto do LANÇAMENTO e não usa "Em breve" (decisão do Will, 22/12/2026):
+ * ela só vai ao ar com tudo pronto. O que ainda falta construir ou liberar está em
+ * landing/ANTES-DE-PUBLICAR.md; confira aquela lista antes de publicar o site.
+ *
+ * "implantacao" é o que depende de credencial, contrato ou instalação na própria loja
+ * (certificado A1 e CSC da NFC-e, maquininha, iFood, modelos 3D, impressora, balança).
+ * O resto é "pronto".
  */
 
-export type StatusFuncao = 'pronto' | 'implantacao' | 'em-breve';
+export type StatusFuncao = 'pronto' | 'implantacao';
 
 export interface Funcao {
   titulo: string;
@@ -27,7 +28,6 @@ export interface GrupoFuncoes {
 export const ROTULO_STATUS: Record<StatusFuncao, string> = {
   pronto: 'Pronto',
   implantacao: 'Ativado na implantação',
-  'em-breve': 'Em breve',
 };
 
 export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
@@ -68,7 +68,7 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
   {
     id: 'cardapio',
     titulo: 'Cardápio digital',
-    resumo: 'Preço por horário, combos e esgotado em um toque. O cardápio no celular do cliente está chegando.',
+    resumo: 'Cardápio no celular do cliente, com 3D e realidade aumentada, preço por horário e combos.',
     funcoes: [
       {
         titulo: 'Happy hour e preço por horário',
@@ -82,14 +82,14 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
       },
       {
         titulo: 'Cardápio QR Code na mesa',
-        texto: 'O cliente vai ler o QR da mesa, ver o cardápio com fotos, fazer o pedido pelo celular e pedir a conta.',
-        status: 'em-breve',
+        texto: 'O cliente lê o QR da mesa, vê o cardápio com fotos, faz o pedido pelo celular e pede a conta.',
+        status: 'pronto',
       },
       {
         titulo: 'Cardápio 3D e realidade aumentada',
         texto:
-          'Junto com o cardápio na mesa: o cliente aponta a câmera e vê o prato no tamanho real, com os ingredientes identificados.',
-        status: 'em-breve',
+          'O cliente aponta a câmera e vê o prato em cima da mesa, no tamanho real, com os ingredientes identificados. A partir do plano Churrascaria & Salão Pro.',
+        status: 'implantacao',
       },
     ],
   },
@@ -112,7 +112,8 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
       },
       {
         titulo: 'Painel de senhas na TV',
-        texto: 'Colunas Preparando e Pronto, com o número piscando, sinal sonoro e a TV falando a senha.',
+        texto:
+          'Colunas Preparando e Pronto, com o número piscando, sinal sonoro e a TV falando a senha. Acompanha a tela da cozinha, no plano Rede & Eventos.',
         status: 'pronto',
       },
       {
@@ -124,12 +125,12 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
         titulo: 'Ficha rápida para balcão e eventos',
         texto:
           'Venda sem abrir mesa, com uma ficha impressa por unidade e QR Code antifraude. Cada ficha só vale uma vez na retirada.',
-        status: 'em-breve',
+        status: 'implantacao',
       },
       {
         titulo: 'Controle de barril de chopp',
         texto: 'Cada chopp vendido baixa o nível do barril. Alerta quando o volume real não bate com o faturado.',
-        status: 'em-breve',
+        status: 'pronto',
       },
     ],
   },
@@ -140,7 +141,8 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
     funcoes: [
       {
         titulo: 'KDS: tela da cozinha multipraça',
-        texto: 'Pedidos separados por praça, com o tempo de preparo em verde, amarelo e vermelho piscante.',
+        texto:
+          'Pedidos separados por praça, com o tempo de preparo em verde, amarelo e vermelho piscante. No plano Rede & Eventos.',
         status: 'pronto',
       },
       {
@@ -154,7 +156,7 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
   {
     id: 'delivery',
     titulo: 'Delivery',
-    resumo: 'Entrega própria completa hoje. Os aplicativos de delivery estão chegando.',
+    resumo: 'Entrega própria completa e os pedidos dos aplicativos na mesma tela.',
     funcoes: [
       {
         titulo: 'Delivery próprio',
@@ -165,12 +167,12 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
       {
         titulo: 'Pedidos do iFood no mesmo sistema',
         texto: 'Aceitar, preparar, marcar pronto e despachar os pedidos do iFood sem sair do Tchê Food.',
-        status: 'em-breve',
+        status: 'implantacao',
       },
       {
         titulo: '99Food, Keeta, Aiqfome, Anota AI e outros',
-        texto: 'Os outros aplicativos entram na mesma caixa de entrada conforme as parcerias forem liberadas.',
-        status: 'em-breve',
+        texto: 'Os pedidos dos outros aplicativos chegam na mesma caixa de entrada, com a conta da sua loja em cada um.',
+        status: 'implantacao',
       },
     ],
   },
@@ -188,7 +190,7 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
       {
         titulo: 'NFC-e modelo 65 (SEFAZ-RS)',
         texto:
-          'Emissão pela Focus NFe com os dados do pagamento vinculados e DANFE com QR Code na tela. Ativada com o certificado A1 e o CSC da sua loja.',
+          'Emissão pela Focus NFe com os dados do pagamento vinculados e DANFE com QR Code na tela. Ativada com o certificado A1 e o CSC da sua loja, a partir do plano Churrascaria & Salão Pro.',
         status: 'implantacao',
       },
       {
@@ -200,7 +202,7 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
       {
         titulo: 'Stone, PagBank e Pix na maquininha',
         texto: 'A mesma cobrança com o valor certo nas maquininhas Stone e PagBank, e o Pix direto na maquininha.',
-        status: 'em-breve',
+        status: 'implantacao',
       },
     ],
   },
@@ -246,7 +248,7 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
       {
         titulo: 'Alerta de cancelamento no WhatsApp do dono',
         texto: 'Aviso automático no seu celular a cada cancelamento ou estorno, mesmo longe do restaurante.',
-        status: 'em-breve',
+        status: 'pronto',
       },
     ],
   },
@@ -292,7 +294,7 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
       {
         titulo: 'Várias unidades num painel só',
         texto: 'Visão consolidada das vendas de todas as lojas da rede.',
-        status: 'em-breve',
+        status: 'pronto',
       },
     ],
   },

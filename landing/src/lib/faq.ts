@@ -11,10 +11,10 @@ function brl(v: number): string {
 function respostaPrecos(): string {
   const planos = PLANOS.map((p) => `${p.nome} por ${p.precoMensal === null ? 'valor sob consulta' : brl(p.precoMensal)}`);
   const ultimo = planos.pop();
-  const tef = PLANOS.find((p) => p.recursos.some((r) => r.startsWith('TEF')));
+  const comRecurso = (inicio: string) => PLANOS.find((p) => p.recursos.some((r) => r.startsWith(inicio)))?.nome;
   return (
-    `São ${PLANOS.length} planos mensais: ${planos.join(', ')} e ${ultimo}.` +
-    (tef ? ` O TEF integrado à maquininha está a partir do plano ${tef.nome}.` : '')
+    `São ${PLANOS.length} planos mensais: ${planos.join(', ')} e ${ultimo}. ` +
+    `A NFC-e e o TEF integrado à maquininha começam no plano ${comRecurso('NFC-e')}, e a tela da cozinha (KDS) está no plano ${comRecurso('Tela da cozinha')}.`
   );
 }
 
@@ -26,15 +26,15 @@ export interface Pergunta {
 export const PERGUNTAS: Pergunta[] = [
   {
     p: 'O que é o Tchê Food?',
-    r: 'É um sistema para restaurantes, bares, churrascarias, pizzarias, lancherias e delivery. Junta comanda no celular do garçom, PDV de caixa, tela da cozinha (KDS), totem de autoatendimento, delivery próprio, controle de caixa, cashback e NFC-e num sistema só.',
+    r: 'É um sistema para restaurantes, bares, churrascarias, pizzarias, lancherias e delivery. Junta comanda no celular do garçom, PDV de caixa, tela da cozinha (KDS), totem de autoatendimento, cardápio digital QR Code, delivery próprio, controle de caixa, cashback e NFC-e num sistema só.',
   },
   {
     p: 'Preciso comprar tablets ou computadores novos?',
-    r: 'Não. O garçom usa o próprio celular pelo navegador, o caixa usa o computador que você já tem e a cozinha pode usar qualquer tela ou TV com navegador. Garçons são ilimitados em todos os planos. Só a comanda em papel pede um celular ou tablet Android com o nosso aplicativo.',
+    r: 'Não. O garçom usa o próprio celular pelo navegador, o caixa usa o computador que você já tem e a tela da cozinha roda em qualquer TV ou monitor com navegador. Garçons são ilimitados em todos os planos. Só a comanda em papel pede um celular ou tablet Android com o nosso aplicativo.',
   },
   {
     p: 'Funciona com a minha maquininha?',
-    r: 'Hoje a cobrança integrada (TEF) é com a Point Smart do Mercado Pago, no crédito à vista e no débito. Ela está nos planos a partir do Churrascaria & Salão Pro e é ativada na implantação com a conta da sua loja. Stone, PagBank e Pix na maquininha estão em desenvolvimento. Sem a maquininha integrada, o sistema registra só pagamento em dinheiro.',
+    r: 'A cobrança integrada (TEF) funciona com a Point Smart do Mercado Pago, a Stone e o PagBank, no crédito à vista, no débito e no Pix. Ela está nos planos a partir do Churrascaria & Salão Pro e é ativada na implantação com a conta da sua loja. Sem a maquininha integrada, o sistema registra só pagamento em dinheiro.',
   },
   {
     p: 'E se a internet cair no meio do movimento?',
@@ -42,15 +42,15 @@ export const PERGUNTAS: Pergunta[] = [
   },
   {
     p: 'O sistema emite NFC-e?',
-    r: 'Sim. A emissão da NFC-e modelo 65 é feita pela Focus NFe, com os dados do pagamento vinculados e DANFE com QR Code na tela. Ela é ativada na implantação com o certificado digital A1 e o CSC da sua empresa.',
+    r: 'Sim, a partir do plano Churrascaria & Salão Pro. A emissão da NFC-e modelo 65 é feita pela Focus NFe, com os dados do pagamento vinculados e DANFE com QR Code na tela. Ela é ativada na implantação com o certificado digital A1 e o CSC da sua empresa.',
   },
   {
     p: 'Tem cardápio digital QR Code?',
-    r: 'Está em desenvolvimento e virá incluso em todos os planos. O cliente vai ler o QR Code da mesa, ver o cardápio com fotos, fazer o pedido e pedir a conta pelo celular, com o cardápio 3D em realidade aumentada. Hoje o cliente já pede sozinho pelo totem de autoatendimento.',
+    r: 'Tem, incluso em todos os planos. O cliente lê o QR Code da mesa, vê o cardápio com fotos, faz o pedido e pede a conta pelo celular. A partir do plano Churrascaria & Salão Pro há também o cardápio 3D com realidade aumentada, que mostra o prato em cima da mesa pela câmera.',
   },
   {
     p: 'Serve para delivery?',
-    r: 'Sim. O delivery próprio já funciona: cadastro do cliente pelo telefone, taxa por bairro, entregador, rota no Google Maps e acerto com o entregador. A integração com iFood e outros aplicativos de delivery está chegando.',
+    r: 'Sim. Todos os planos têm o delivery próprio: cadastro do cliente pelo telefone, taxa por bairro, entregador, rota no Google Maps e acerto com o entregador. No plano Rede & Eventos, os pedidos do iFood e de outros aplicativos chegam na mesma tela.',
   },
   {
     p: 'Como o sistema evita fraude e desvio no caixa?',
