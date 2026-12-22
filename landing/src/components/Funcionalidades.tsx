@@ -31,9 +31,9 @@ export default function Funcionalidades() {
             Tudo o que o sistema para restaurantes Tchê Food faz
           </h2>
           <p className="mt-4 text-slate-600">
-            PDV, comanda eletrônica, KDS, totem, cardápio digital, delivery, controle de caixa, estoque, cashback e NFC-e.
-            Cada função mostra se já está pronta, se é ativada na implantação com os dados da sua loja (certificado da
-            NFC-e, contrato da maquininha) ou se está chegando.
+            PDV, comanda eletrônica, KDS, totem, delivery, controle de caixa, estoque, cashback e NFC-e. Cada função
+            mostra se já está pronta, se é ativada na implantação com os dados da sua loja (certificado da NFC-e, conta
+            da maquininha, impressora) ou se está chegando.
           </p>
           <ul className="mt-5 flex flex-wrap gap-2" aria-label="Legenda">
             {(Object.keys(ROTULO_STATUS) as StatusFuncao[]).map((s) => (

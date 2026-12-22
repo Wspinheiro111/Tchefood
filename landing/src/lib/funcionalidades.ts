@@ -1,11 +1,12 @@
 /**
  * Lista completa do que o Tchê Food faz, agrupada por área.
  *
- * Regra desta lista: só é "pronto" o que já roda no sistema hoje. O que já está programado
- * mas depende de credencial ou contrato da própria loja (certificado A1 e CSC da NFC-e,
- * contrato da maquininha, balança física) é "implantacao". O que depende de parceria ou de
- * provedor que ainda não temos é "em-breve". Antes de mudar um status, confira no README
- * do sistema (seção "O que ainda é simulado").
+ * Regra desta lista: só é "pronto" o que já roda hoje numa loja de verdade, ligada à nuvem.
+ * O que aparece só na loja de demonstração não conta. O que já está programado mas depende de
+ * credencial, contrato ou instalação na própria loja (certificado A1 e CSC da NFC-e, maquininha,
+ * impressora, balança) é "implantacao". O que ainda falta construir, ou depende de parceria ou
+ * de provedor que ainda não temos, é "em-breve". Antes de mudar um status, confira no README do
+ * sistema (seção "O que ainda é simulado"). O teste "Conteúdo honesto" guarda os casos já corrigidos.
  */
 
 export type StatusFuncao = 'pronto' | 'implantacao' | 'em-breve';
@@ -59,7 +60,7 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
       },
       {
         titulo: 'Extrato de conferência',
-        texto: 'Conta parcial impressa na mesa antes do pagamento, para o cliente conferir.',
+        texto: 'Conta parcial na tela, item por item, para o cliente conferir antes do pagamento.',
         status: 'pronto',
       },
     ],
@@ -67,19 +68,8 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
   {
     id: 'cardapio',
     titulo: 'Cardápio digital',
-    resumo: 'Cardápio QR Code na mesa e cardápio 3D com realidade aumentada, sem o cliente instalar nada.',
+    resumo: 'Preço por horário, combos e esgotado em um toque. O cardápio no celular do cliente está chegando.',
     funcoes: [
-      {
-        titulo: 'Cardápio QR Code na mesa',
-        texto: 'O cliente lê o QR da mesa, vê o cardápio com fotos, faz o pedido pelo celular e pede a conta.',
-        status: 'pronto',
-      },
-      {
-        titulo: 'Cardápio 3D e realidade aumentada',
-        texto:
-          'O cliente aponta a câmera e vê o prato em cima da mesa, no tamanho real, com os ingredientes separados e identificados.',
-        status: 'pronto',
-      },
       {
         titulo: 'Happy hour e preço por horário',
         texto: 'Preço diferente por dia da semana e horário, aplicado sozinho, inclusive em janelas que viram a meia-noite.',
@@ -89,6 +79,17 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
         titulo: 'Combos e esgotado em um toque',
         texto: 'Combos com escolhas e acréscimos. Produto esgotado sai da venda em um toque, inclusive pela cozinha.',
         status: 'pronto',
+      },
+      {
+        titulo: 'Cardápio QR Code na mesa',
+        texto: 'O cliente vai ler o QR da mesa, ver o cardápio com fotos, fazer o pedido pelo celular e pedir a conta.',
+        status: 'em-breve',
+      },
+      {
+        titulo: 'Cardápio 3D e realidade aumentada',
+        texto:
+          'Junto com o cardápio na mesa: o cliente aponta a câmera e vê o prato no tamanho real, com os ingredientes identificados.',
+        status: 'em-breve',
       },
     ],
   },
@@ -115,27 +116,27 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
         status: 'pronto',
       },
       {
+        titulo: 'Buffet a quilo com balança',
+        texto: 'Leitura de balança no protocolo Toledo/Filizola, tara por recipiente e preço do quilo vindo do cadastro.',
+        status: 'implantacao',
+      },
+      {
         titulo: 'Ficha rápida para balcão e eventos',
         texto:
-          'Vende sem abrir mesa e imprime uma ficha por unidade com QR Code antifraude. Cada ficha só é aceita uma vez na retirada.',
-        status: 'pronto',
+          'Venda sem abrir mesa, com uma ficha impressa por unidade e QR Code antifraude. Cada ficha só vale uma vez na retirada.',
+        status: 'em-breve',
       },
       {
         titulo: 'Controle de barril de chopp',
         texto: 'Cada chopp vendido baixa o nível do barril. Alerta quando o volume real não bate com o faturado.',
-        status: 'pronto',
-      },
-      {
-        titulo: 'Buffet a quilo com balança',
-        texto: 'Leitura de balança no protocolo Toledo/Filizola, tara por recipiente e preço do quilo vindo do cadastro.',
-        status: 'implantacao',
+        status: 'em-breve',
       },
     ],
   },
   {
     id: 'cozinha',
     titulo: 'Cozinha e impressão',
-    resumo: 'Tela de cozinha (KDS) por praça e impressão automática em qualquer impressora térmica.',
+    resumo: 'Tela de cozinha (KDS) por praça e comanda em impressora térmica.',
     funcoes: [
       {
         titulo: 'KDS: tela da cozinha multipraça',
@@ -143,16 +144,17 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
         status: 'pronto',
       },
       {
-        titulo: 'Impressão térmica ESC/POS 58 e 80 mm',
-        texto: 'Cada praça com sua impressora e roteamento automático: a bebida sai no bar, o prato sai na cozinha.',
-        status: 'pronto',
+        titulo: 'Comanda em impressora térmica 58 e 80 mm',
+        texto:
+          'Cada praça com sua impressora de rede ou Bluetooth: a bebida sai no bar, o prato sai na cozinha. Imprime pelo aplicativo Android, no celular ou tablet que lançou o pedido.',
+        status: 'implantacao',
       },
     ],
   },
   {
     id: 'delivery',
     titulo: 'Delivery',
-    resumo: 'Entrega própria completa hoje e caixa de entrada única para os aplicativos de delivery.',
+    resumo: 'Entrega própria completa hoje. Os aplicativos de delivery estão chegando.',
     funcoes: [
       {
         titulo: 'Delivery próprio',
@@ -178,15 +180,15 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
     resumo: 'Maquininha integrada, NFC-e e entrada de nota de compra pelo XML.',
     funcoes: [
       {
-        titulo: 'Maquininha integrada (TEF): Stone, PagBank e Mercado Pago',
+        titulo: 'Maquininha integrada (TEF): Point Smart do Mercado Pago',
         texto:
-          'Cobrança enviada do sistema para a maquininha Smart, com o valor certo. Só aprova com o comprovante completo (NSU e autorização), nunca inventado.',
+          'O sistema manda o valor certo para a maquininha, no crédito à vista e no débito. Só baixa a conta com o comprovante completo (NSU e autorização), nunca inventado.',
         status: 'implantacao',
       },
       {
         titulo: 'NFC-e modelo 65 (SEFAZ-RS)',
         texto:
-          'Emissão pela Focus NFe com os dados do pagamento vinculados e DANFE na bobina. Ativada com o certificado A1 e o CSC da sua loja.',
+          'Emissão pela Focus NFe com os dados do pagamento vinculados e DANFE com QR Code na tela. Ativada com o certificado A1 e o CSC da sua loja.',
         status: 'implantacao',
       },
       {
@@ -194,6 +196,11 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
         texto:
           'Lê o XML da nota do fornecedor, dá entrada no estoque, converte a embalagem e recalcula o custo médio de cada produto.',
         status: 'pronto',
+      },
+      {
+        titulo: 'Stone, PagBank e Pix na maquininha',
+        texto: 'A mesma cobrança com o valor certo nas maquininhas Stone e PagBank, e o Pix direto na maquininha.',
+        status: 'em-breve',
       },
     ],
   },
@@ -211,7 +218,7 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
       {
         titulo: 'Painel do dono',
         texto:
-          'Quanto vendeu hoje contra a semana passada, projeção e meta do dia, canais de venda, o que vende e o que encalha, cancelamentos e clientes que voltam.',
+          'Quanto vendeu hoje contra a semana passada, projeção e meta do dia, canais de venda, o que vende e o que encalha, cancelamentos e clientes que voltam. O histórico completo fica no aparelho usado na loja todos os dias.',
         status: 'pronto',
       },
       {
@@ -269,16 +276,17 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
   {
     id: 'tecnologia',
     titulo: 'Tecnologia',
-    resumo: 'Funciona sem internet, sem servidor no restaurante e em qualquer aparelho.',
+    resumo: 'Na nuvem, sem servidor no restaurante, no celular, no tablet e no computador.',
     funcoes: [
       {
-        titulo: 'Funciona sem internet',
-        texto: 'Se a internet cair, as vendas continuam e ficam guardadas no aparelho. Quando volta, tudo sobe sozinho para a nuvem.',
+        titulo: 'Na nuvem, sem servidor no caixa',
+        texto: 'Roda no navegador do celular, do tablet e do computador. Nada de servidor Windows para travar.',
         status: 'pronto',
       },
       {
-        titulo: 'Na nuvem, sem servidor no caixa',
-        texto: 'Roda no navegador do celular, do tablet, do computador e da maquininha Smart. Nada de servidor Windows para travar.',
+        titulo: 'Pedido guardado se a internet cair',
+        texto:
+          'Os pedidos lançados ficam guardados no aparelho e sobem sozinhos para a nuvem quando a conexão volta. Receber pagamento e mostrar o pedido nos outros aparelhos dependem da internet.',
         status: 'pronto',
       },
       {

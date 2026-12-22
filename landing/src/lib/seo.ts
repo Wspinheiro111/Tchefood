@@ -10,7 +10,7 @@ import { todasAsFuncoes } from './funcionalidades';
 export const SEO = {
   titulo: 'Tchê Food: Sistema para Restaurantes, Bares e Delivery',
   descricao:
-    'Sistema para restaurantes, bares e delivery: PDV, comanda no celular, KDS, totem de autoatendimento, cardápio digital QR Code, NFC-e e cashback. Funciona offline.',
+    'Sistema para restaurantes, bares e delivery: PDV, comanda no celular do garçom, tela da cozinha (KDS), totem de autoatendimento, controle de caixa, cashback e NFC-e.',
   palavrasChave: [
     'sistema para restaurantes',
     'sistema para bares',
@@ -22,7 +22,6 @@ export const SEO = {
     'tela de cozinha',
     'totem de autoatendimento',
     'cardápio digital',
-    'cardápio QR Code',
     'NFC-e',
     'sistema para churrascaria',
     'sistema para pizzaria',

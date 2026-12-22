@@ -27,7 +27,7 @@ export default function Planos() {
             >
               {p.destaque && (
                 <span className="absolute -top-3 left-6 inline-flex items-center gap-1 rounded-full bg-brasa px-3 py-1 text-xs font-semibold text-white">
-                  <Star className="h-3 w-3" aria-hidden /> Mais escolhido
+                  <Star className="h-3 w-3" aria-hidden /> Recomendado
                 </span>
               )}
               <h3 className="text-xl font-bold">{p.nome}</h3>

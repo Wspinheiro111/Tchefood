@@ -10,7 +10,7 @@ interface Linha {
 const LINHAS: Linha[] = [
   {
     criterio: 'Equipamento',
-    tche: 'Usa o celular, o computador e a maquininha Smart que você já tem',
+    tche: 'Usa o celular e o computador que você já tem',
     tradicional: 'Costuma exigir tablets, computadores e terminais dedicados',
   },
   {
@@ -30,7 +30,7 @@ const LINHAS: Linha[] = [
   },
   {
     criterio: 'NFC-e',
-    tche: 'NFC-e modelo 65 com os dados do pagamento vinculados',
+    tche: 'NFC-e modelo 65 com os dados do pagamento vinculados, ativada na implantação',
     tradicional: 'Muitas vezes emitida à parte, no caixa',
   },
   {
@@ -42,16 +42,13 @@ const LINHAS: Linha[] = [
     criterio: 'Cardápio QR Code',
     tche: 'Incluso em todos os planos',
     tradicional: 'Frequentemente vendido como módulo extra',
+    emBreve: true,
   },
   {
     criterio: 'Barril de chopp',
     tche: 'Controle de volume por torneira e alerta de desperdício',
     tradicional: 'Raramente disponível',
-  },
-  {
-    criterio: 'Internet',
-    tche: 'Continua vendendo sem internet e sincroniza quando volta',
-    tradicional: 'Muitos param quando a conexão cai',
+    emBreve: true,
   },
 ];
 

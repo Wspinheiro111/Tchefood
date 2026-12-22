@@ -17,7 +17,9 @@ npm run build    # gera dist/ pré-renderizado + sitemap.xml + robots.txt
 
 - `src/lib/config.ts`: WhatsApp, planos e preços, selos dos planos (`EM_BREVE`, `NA_IMPLANTACAO`) e o domínio (`SITE_URL`).
 - `src/lib/funcionalidades.ts`: a lista completa de funções, com o status de cada uma (`pronto`, `implantacao`, `em-breve`).
-  Só marque `pronto` o que já roda sem credencial da loja (ver "O que ainda é simulado" no README do sistema).
+  Só marque `pronto` o que já roda hoje numa loja de verdade ligada à nuvem, sem credencial nem instalação da loja (ver
+  "O que ainda é simulado" no README do sistema). O teste "Conteúdo honesto" trava as promessas já corrigidas: ao
+  entregar a função no sistema, mude o status aqui e no teste.
 - `src/lib/faq.ts`: perguntas frequentes (viram a seção Dúvidas e o FAQPage do Google ao mesmo tempo).
 - `src/lib/seo.ts`: título, descrição, palavras-chave, JSON-LD, sitemap e robots.
 

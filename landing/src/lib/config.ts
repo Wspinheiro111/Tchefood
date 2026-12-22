@@ -86,9 +86,9 @@ export const PLANOS: Plano[] = [
     recursos: [
       'Comanda no celular do garçom',
       'NFC-e modelo 65 (SEFAZ-RS)',
-      'Cardápio QR Code na mesa',
-      'Impressão em bobina 58/80 mm',
+      'Comanda em impressora térmica 58/80 mm',
       'Relatórios de vendas e caixa',
+      'Cardápio QR Code na mesa',
     ],
   },
   {
@@ -100,7 +100,7 @@ export const PLANOS: Plano[] = [
     limites: ['1 unidade', 'Maquininhas ilimitadas', 'Garçons ilimitados'],
     recursos: [
       'Tudo do Bistrô & Lancheria',
-      'TEF integrado à maquininha Stone ou PagBank',
+      'TEF integrado à maquininha Point Smart do Mercado Pago',
       'Rachadinha na maquininha, na mesa',
       'Mapa de mesas e tela de cozinha (KDS)',
       'Cancelamento só com PIN de gerente',
@@ -118,29 +118,34 @@ export const PLANOS: Plano[] = [
     limites: ['Várias unidades', 'Maquininhas ilimitadas', 'Garçons ilimitados'],
     recursos: [
       'Tudo do Churrascaria & Salão Pro',
+      'Cashback e fidelidade no WhatsApp',
+      'Suporte prioritário na implantação',
       'Painel consolidado de todas as unidades',
       'Ficha rápida para balcão e eventos',
       'Controle de barril de chopp',
-      'Cashback e fidelidade no WhatsApp',
-      'Suporte prioritário na implantação',
     ],
   },
 ];
 
 /** Recursos anunciados que ainda estão em desenvolvimento (aparecem com selo "Em breve"). */
 export const EM_BREVE = new Set<string>([
+  'Cardápio QR Code na mesa',
   'Painel consolidado de todas as unidades',
+  'Ficha rápida para balcão e eventos',
+  'Controle de barril de chopp',
   'Alerta de cancelamento no WhatsApp',
 ]);
 
 /**
- * Recursos prontos no sistema que dependem de credencial ou contrato da própria loja
- * (certificado A1 e CSC na Focus NFe, contrato da maquininha). Aparecem com o selo
+ * Recursos prontos no sistema que dependem de credencial, contrato ou instalação na própria loja
+ * (certificado A1 e CSC na Focus NFe, conta da maquininha, impressora). Aparecem com o selo
  * "Ativado na implantação".
  */
 export const NA_IMPLANTACAO = new Set<string>([
   'NFC-e modelo 65 (SEFAZ-RS)',
-  'TEF integrado à maquininha Stone ou PagBank',
+  'Comanda em impressora térmica 58/80 mm',
+  'TEF integrado à maquininha Point Smart do Mercado Pago',
+  'Rachadinha na maquininha, na mesa',
 ]);
 
 export function linkWhatsApp(mensagem: string): string {

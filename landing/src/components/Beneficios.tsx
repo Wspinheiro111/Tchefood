@@ -1,4 +1,4 @@
-import { Bike, Flame, MonitorSmartphone, QrCode, ShieldCheck, Smartphone, SplitSquareHorizontal, WifiOff } from 'lucide-react';
+import { Bike, Clock, Flame, MonitorSmartphone, ShieldCheck, Smartphone, SplitSquareHorizontal, WifiOff } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 interface Beneficio {
@@ -29,9 +29,9 @@ const BENEFICIOS: Beneficio[] = [
     texto: 'Pedidos por praça, com tempo de preparo e alerta visual quando um prato passa do prazo.',
   },
   {
-    icone: QrCode,
-    titulo: 'Cardápio QR Code e 3D',
-    texto: 'O cliente pede pelo celular na mesa e pode ver o prato em realidade aumentada, sem instalar app.',
+    icone: Clock,
+    titulo: 'Happy hour e combos no automático',
+    texto: 'O preço muda sozinho por dia e horário. Produto esgotado sai da venda em um toque, até pela cozinha.',
   },
   {
     icone: Bike,
@@ -45,8 +45,8 @@ const BENEFICIOS: Beneficio[] = [
   },
   {
     icone: WifiOff,
-    titulo: 'Internet caiu? Continua vendendo',
-    texto: 'As vendas ficam guardadas no aparelho e sincronizam sozinhas quando a conexão volta.',
+    titulo: 'Internet caiu? O pedido não se perde',
+    texto: 'Os pedidos ficam guardados no aparelho e sobem sozinhos quando a conexão volta. Receber pagamento pede internet.',
   },
 ];
 

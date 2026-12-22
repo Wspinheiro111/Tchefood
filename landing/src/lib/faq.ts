@@ -26,27 +26,27 @@ export interface Pergunta {
 export const PERGUNTAS: Pergunta[] = [
   {
     p: 'O que é o Tchê Food?',
-    r: 'É um sistema para restaurantes, bares, churrascarias, pizzarias, lancherias e delivery. Junta comanda no celular do garçom, PDV de caixa, tela da cozinha (KDS), totem de autoatendimento, cardápio digital QR Code, delivery próprio, controle de caixa, cashback e NFC-e num sistema só.',
+    r: 'É um sistema para restaurantes, bares, churrascarias, pizzarias, lancherias e delivery. Junta comanda no celular do garçom, PDV de caixa, tela da cozinha (KDS), totem de autoatendimento, delivery próprio, controle de caixa, cashback e NFC-e num sistema só.',
   },
   {
     p: 'Preciso comprar tablets ou computadores novos?',
-    r: 'Não. O garçom usa o próprio celular pelo navegador, o caixa usa o computador que você já tem e a cozinha pode usar qualquer tela ou TV com navegador. Garçons são ilimitados em todos os planos.',
+    r: 'Não. O garçom usa o próprio celular pelo navegador, o caixa usa o computador que você já tem e a cozinha pode usar qualquer tela ou TV com navegador. Garçons são ilimitados em todos os planos. Só a comanda em papel pede um celular ou tablet Android com o nosso aplicativo.',
   },
   {
     p: 'Funciona com a minha maquininha?',
-    r: 'O Tchê Food tem integração com as maquininhas Smart da Stone, do PagBank e do Mercado Pago. A integração (TEF) está nos planos a partir do Churrascaria & Salão Pro e é ativada na implantação com o contrato da sua loja. Na demonstração confirmamos o modelo que você tem.',
+    r: 'Hoje a cobrança integrada (TEF) é com a Point Smart do Mercado Pago, no crédito à vista e no débito. Ela está nos planos a partir do Churrascaria & Salão Pro e é ativada na implantação com a conta da sua loja. Stone, PagBank e Pix na maquininha estão em desenvolvimento. Sem a maquininha integrada, o sistema registra só pagamento em dinheiro.',
   },
   {
     p: 'E se a internet cair no meio do movimento?',
-    r: 'As vendas continuam. Os pedidos ficam guardados no aparelho e sobem sozinhos para a nuvem quando a conexão volta, sem perder nada.',
+    r: 'Os pedidos lançados não se perdem: ficam guardados no aparelho e sobem sozinhos para a nuvem quando a conexão volta. No navegador, deixe a página aberta até lá. Para receber pagamento e para o pedido aparecer nos outros aparelhos é preciso internet: cada cobrança é conferida na nuvem antes, para a mesma conta não ser paga duas vezes. Por isso vale ter o 4G de um celular como reserva.',
   },
   {
     p: 'O sistema emite NFC-e?',
-    r: 'Sim. A emissão da NFC-e modelo 65 é feita pela Focus NFe, com os dados do pagamento vinculados e DANFE na bobina. Ela é ativada na implantação com o certificado digital A1 e o CSC da sua empresa.',
+    r: 'Sim. A emissão da NFC-e modelo 65 é feita pela Focus NFe, com os dados do pagamento vinculados e DANFE com QR Code na tela. Ela é ativada na implantação com o certificado digital A1 e o CSC da sua empresa.',
   },
   {
     p: 'Tem cardápio digital QR Code?',
-    r: 'Tem, incluso em todos os planos. O cliente lê o QR Code da mesa, vê o cardápio com fotos, faz o pedido e pede a conta pelo celular. Também há o cardápio 3D com realidade aumentada, que mostra o prato em cima da mesa pela câmera.',
+    r: 'Está em desenvolvimento e virá incluso em todos os planos. O cliente vai ler o QR Code da mesa, ver o cardápio com fotos, fazer o pedido e pedir a conta pelo celular, com o cardápio 3D em realidade aumentada. Hoje o cliente já pede sozinho pelo totem de autoatendimento.',
   },
   {
     p: 'Serve para delivery?',
