@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { createElement } from 'react';
 import App from '../App';
-import { EM_BREVE, NA_IMPLANTACAO, normalizarSiteUrl, PLANOS, SITE_URL } from '../lib/config';
+import { NA_IMPLANTACAO, normalizarSiteUrl, PLANOS, rotuloPlano, SITE_URL } from '../lib/config';
 import { PERGUNTAS } from '../lib/faq';
 import { GRUPOS_FUNCOES, todasAsFuncoes } from '../lib/funcionalidades';
+import { lista, maquininhasEFormas, NOME_TEF, TEF } from '../lib/pagamentos';
 import { jsonLd, jsonLdSeguroParaHtml, jsonParaScript, robotsTxt, SEO, sitemapXml } from '../lib/seo';
 import { mensagemContato } from '../components/Contato';
 
@@ -55,14 +56,10 @@ describe('SEO da landing', () => {
     expect(preco).toContain('R$ 99');
     expect(preco).toContain('R$ 199');
     expect(preco).toContain('R$ 299');
-    expect(preco).toContain('a partir do plano Churrascaria & Salão Pro');
   });
 
-  it('featureList do JSON-LD não anuncia o que ainda é "Em breve"', () => {
-    const lista = doTipo('SoftwareApplication').featureList as string[];
-    const emBreve = todasAsFuncoes().filter((f) => f.status === 'em-breve').map((f) => f.titulo);
-    expect(emBreve.length).toBeGreaterThan(0);
-    for (const t of emBreve) expect(lista).not.toContain(t);
+  it('featureList do JSON-LD é a lista de funções da página', () => {
+    expect(doTipo('SoftwareApplication').featureList).toEqual(todasAsFuncoes().map((f) => f.titulo));
   });
 
   it('o JSON-LD dentro do HTML não consegue fechar a tag <script>', () => {
@@ -125,24 +122,193 @@ describe('Endereço do site (VITE_SITE_URL)', () => {
   });
 });
 
-describe('Conteúdo honesto', () => {
-  it('integrações que dependem de credencial ou parceria não aparecem como prontas', () => {
-    const status = (t: string) => todasAsFuncoes().find((f) => f.titulo.startsWith(t))?.status;
-    expect(status('NFC-e')).toBe('implantacao');
-    expect(status('Maquininha integrada')).toBe('implantacao');
-    expect(status('Pedidos do iFood')).toBe('em-breve');
-    expect(status('Alerta de cancelamento')).toBe('em-breve');
-    expect(status('Várias unidades')).toBe('em-breve');
+describe('Planos (decisão do Will, 22/12/2026)', () => {
+  const recursos = (id: string) => PLANOS.find((p) => p.id === id)!.recursos;
+
+  it.each([
+    ['NFC-e modelo 65 (SEFAZ-RS)', 'salao-pro'],
+    [NOME_TEF, 'salao-pro'],
+    ['Buffet a quilo com balança', 'salao-pro'],
+    ['Cardápio 3D e realidade aumentada', 'salao-pro'],
+    ['Tela da cozinha (KDS) por praça', 'rede-eventos'],
+    // Só a tela da cozinha marca o pedido como pronto: sem ela o painel nunca chama a senha.
+    ['Painel de senhas na TV', 'rede-eventos'],
+    ['Comanda por cartão numerado', 'rede-eventos'],
+  ])('"%s" começa no plano %s e não aparece em outro', (recurso, plano) => {
+    expect(PLANOS.filter((p) => p.recursos.includes(recurso)).map((p) => p.id)).toEqual([plano]);
+  });
+
+  it('o plano de R$ 99 não anuncia NFC-e, TEF, 3D nem KDS', () => {
+    expect(recursos('bistro').join(' ')).not.toMatch(/NFC-e|TEF|3D|KDS|cozinha/i);
+    expect(PLANOS.find((p) => p.id === 'bistro')!.limites).toContain('Sem NFC-e e sem TEF integrado');
+  });
+
+  it('cada plano inclui o anterior e nenhum recurso se repete', () => {
+    expect(recursos('salao-pro')[0]).toBe('Tudo do Bistrô & Lancheria');
+    expect(recursos('rede-eventos')[0]).toBe('Tudo do Churrascaria & Salão Pro');
+    const todos = PLANOS.flatMap((p) => p.recursos);
+    expect(new Set(todos).size).toBe(todos.length);
+  });
+
+  it('as dúvidas dizem em que plano começa cada função', () => {
+    const resposta = (t: string) => PERGUNTAS.find((q) => q.p.includes(t))!.r;
+    expect(resposta('emite NFC-e')).toMatch(/^Sim, a partir do plano Churrascaria & Salão Pro/);
+    expect(resposta('cardápio digital QR Code')).toMatch(/A partir do plano Churrascaria & Salão Pro há também o cardápio 3D/);
+    expect(resposta('Quanto custa')).toMatch(
+      /A NFC-e e o TEF integrado à maquininha começam no plano Churrascaria & Salão Pro, e a tela da cozinha \(KDS\) está no plano Rede & Eventos\./,
+    );
+  });
+});
+
+describe('Conteúdo da página', () => {
+  const pagina = renderToString(createElement(App)).replace(/<!-- -->/g, '').replace(/<[^>]+>/g, ' ');
+  const tudo = `${pagina}\n${JSON.stringify(jsonLd())}\n${JSON.stringify(SEO)}`;
+
+  it('não usa "Em breve" em lugar nenhum (decisão do Will, 22/12/2026)', () => {
+    expect(tudo).not.toMatch(/em breve|em desenvolvimento|est(á|ão) chegando/i);
+  });
+
+  it('nenhum texto da página, do Google ou da prévia do link promete o que não vai existir', () => {
+    const proibidas = [
+      /funciona (sem internet|offline)/i, // loja na nuvem não recebe pagamento sem internet
+      /continua(m)? vendendo|as vendas continuam/i,
+      /sem perder nada/i,
+      /(maquininha|computador) e (d)?a maquininha Smart/i, // Stone e PagBank proíbem o app na maquininha
+      /DANFE na bobina|qualquer impressora/i, // só a comanda da cozinha sai no papel, pelo aplicativo Android
+      /mais escolhido/i, // ninguém usa ainda: não existe "mais escolhido"
+    ];
+    for (const p of proibidas) expect(tudo).not.toMatch(p);
+  });
+
+  it('as dúvidas dizem o que depende de internet e da maquininha', () => {
+    const resposta = (t: string) => PERGUNTAS.find((q) => q.p.includes(t))!.r;
+    expect(resposta('internet cair')).toMatch(/Para receber pagamento .* é preciso internet/);
+    expect(resposta('minha maquininha')).toMatch(/registra só pagamento em dinheiro/);
   });
 
   it('selos dos planos apontam para recursos que existem nos planos', () => {
     const recursos = new Set(PLANOS.flatMap((p) => p.recursos));
-    for (const r of [...EM_BREVE, ...NA_IMPLANTACAO]) expect(recursos.has(r)).toBe(true);
+    for (const r of NA_IMPLANTACAO) expect(recursos.has(r), r).toBe(true);
   });
 
   it('âncoras das áreas são únicas', () => {
     const ids = GRUPOS_FUNCOES.map((g) => g.id);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+/** Cada linha dos cards dos planos e a função (ou funções) da lista que ela anuncia. */
+const FUNCOES_DO_RECURSO: Record<string, string[]> = {
+  'Comanda no celular do garçom': ['Comanda no celular do garçom'],
+  'PDV de caixa com teclado e código de barras': ['PDV / Caixa com teclado e código de barras'],
+  'Cardápio QR Code na mesa': ['Cardápio QR Code na mesa'],
+  'Comanda em impressora térmica 58/80 mm': ['Comanda em impressora térmica 58 e 80 mm'],
+  'Delivery próprio com taxa por bairro': ['Delivery próprio'],
+  'Pedido com senha, para comer aqui ou levar': ['PDV / Caixa com teclado e código de barras'],
+  'Happy hour, combos e esgotado em um toque': ['Happy hour e preço por horário', 'Combos e esgotado em um toque'],
+  'Controle de caixa com fechamento às cegas': ['Controle de caixa com fechamento às cegas'],
+  'Equipe com PIN e permissões por perfil': ['Equipe e permissões por perfil'],
+  'Relatórios de vendas e caixa': ['Relatórios de vendas e caixa'],
+  'NFC-e modelo 65 (SEFAZ-RS)': ['NFC-e modelo 65 (SEFAZ-RS)'],
+  [NOME_TEF]: [NOME_TEF],
+  'Rachadinha na maquininha, na mesa': ['Rachadinha: divisão de conta', NOME_TEF],
+  'Mapa de mesas por ambiente': ['Mapa de mesas por ambiente'],
+  'Cardápio 3D e realidade aumentada': ['Cardápio 3D e realidade aumentada'],
+  'Buffet a quilo com balança': ['Buffet a quilo com balança'],
+  'Cancelamento só com PIN de gerente': ['Antifraude com PIN de gerente'],
+  'Alerta de cancelamento no WhatsApp': ['Alerta de cancelamento no WhatsApp do dono'],
+  'Taxa de serviço configurável, com rateio por garçom': ['Taxa de serviço com rateio por garçom'],
+  'Painel do proprietário em tempo real': ['Painel do dono'],
+  'Tela da cozinha (KDS) por praça': ['KDS: tela da cozinha multipraça'],
+  'Painel consolidado de todas as unidades': ['Várias unidades num painel só'],
+  'Totem de autoatendimento': ['Totem de autoatendimento'],
+  'Painel de senhas na TV': ['Painel de senhas na TV'],
+  'Comanda por cartão numerado': ['Comanda por cartão numerado'],
+  'Pedidos do iFood e de outros aplicativos no mesmo sistema': [
+    'Pedidos do iFood no mesmo sistema',
+    '99Food, Keeta, Aiqfome, Anota AI e outros',
+  ],
+  'Compras pelo XML da nota e controle de estoque': ['Compras pelo XML da NF-e e estoque'],
+  'Taxas da maquininha e agenda de recebíveis': ['Taxas da maquininha e agenda de recebíveis'],
+  'Cashback e fidelidade no WhatsApp': ['Cashback e fidelidade'],
+  'Campanha para cliente sumido': ['Cliente sumido'],
+  'Ficha rápida para balcão e eventos': ['Ficha rápida para balcão e eventos'],
+  'Controle de barril de chopp': ['Controle de barril de chopp'],
+};
+/** Linhas dos cards que não são função do sistema. */
+const SEM_FUNCAO = ['Tudo do Bistrô & Lancheria', 'Tudo do Churrascaria & Salão Pro', 'Suporte prioritário na implantação'];
+
+describe('Toda função anunciada tem plano, e o card do plano diz o mesmo que a lista', () => {
+  const doCard = PLANOS.flatMap((p) => p.recursos.map((r) => [r, p.id] as const)).filter(([r]) => !SEM_FUNCAO.includes(r));
+
+  it.each(doCard)('no card: "%s" (%s) tem o mesmo plano e o mesmo selo da lista', (recurso, plano) => {
+    const nomes = FUNCOES_DO_RECURSO[recurso];
+    expect(nomes, 'recurso sem função ligada').toBeDefined();
+    const funcoes = nomes.map((n) => todasAsFuncoes().find((f) => f.titulo === n));
+    for (const f of funcoes) expect(f?.plano).toBe(plano);
+    const naImplantacao = funcoes.some((f) => f?.status === 'implantacao');
+    expect(NA_IMPLANTACAO.has(recurso)).toBe(naImplantacao);
+  });
+
+  it.each(todasAsFuncoes().map((f) => [f.titulo, f] as const))('"%s" mostra o plano ao lado', (titulo, f) => {
+    expect(PLANOS.map((p) => p.id)).toContain(f.plano);
+    const cartao = html.split('<li').find((li) => li.includes(`>${titulo.replace(/&/g, '&amp;')}</h4>`));
+    expect(cartao).toContain(rotuloPlano(f.plano).replace(/&/g, '&amp;'));
+  });
+
+  it('o texto da função não fala de plano por conta própria', () => {
+    for (const f of todasAsFuncoes()) expect(f.texto).not.toMatch(/plano/i);
+  });
+
+  it('o rótulo diz todos, a partir de, ou só o último plano', () => {
+    expect(PLANOS.map((p) => rotuloPlano(p.id))).toEqual([
+      'Em todos os planos',
+      'A partir do plano Churrascaria & Salão Pro',
+      'No plano Rede & Eventos',
+    ]);
+  });
+
+  const html = renderToString(createElement(App)).replace(/<!-- -->/g, '');
+});
+
+describe('Maquininhas e formas de pagamento', () => {
+  const faq = PERGUNTAS.find((q) => q.p.includes('minha maquininha'))!.r;
+  const funcao = todasAsFuncoes().find((f) => f.titulo === NOME_TEF)!;
+  const card = PLANOS.find((p) => p.id === TEF.plano)!.recursos;
+
+  it.each(TEF.maquininhas.map((m) => [m.nome, m] as const))('%s: no card do plano, e com as mesmas formas na lista e nas Dúvidas', (nome, m) => {
+    expect(m.modalidades.length).toBeGreaterThan(0);
+    expect(card.filter((r) => r.includes(nome))).toEqual([NOME_TEF]);
+    expect(funcao.plano).toBe(TEF.plano);
+    const formas = lista(m.modalidades.map((f) => `no ${f}`));
+    for (const texto of [funcao.texto, faq]) {
+      expect(texto).toContain(maquininhasEFormas());
+      const trecho = maquininhasEFormas().split('; ').find((t) => t.includes(m.naFrase));
+      expect(trecho?.endsWith(`, ${formas}`)).toBe(true);
+    }
+    expect(faq).toContain('a partir do plano Churrascaria & Salão Pro');
+  });
+
+  it('nenhum outro texto fala de uma maquininha por conta própria', () => {
+    const marcas = /point smart|mercado pago|stone|pagbank|\bpix\b/i;
+    const outros = [
+      ...PERGUNTAS.filter((q) => q.r !== faq).flatMap((q) => [q.p, q.r]),
+      ...todasAsFuncoes().filter((f) => f !== funcao).flatMap((f) => [f.titulo, f.texto]),
+      ...PLANOS.flatMap((p) => [...p.limites, ...p.recursos]).filter((r) => r !== NOME_TEF),
+      SEO.titulo,
+      SEO.descricao,
+    ];
+    for (const t of outros) expect(t).not.toMatch(marcas);
+  });
+
+  it('maquininhas com formas diferentes saem em trechos separados', () => {
+    expect(
+      maquininhasEFormas([
+        { nome: 'A', naFrase: 'a A', modalidades: ['débito', 'Pix'] },
+        { nome: 'B', naFrase: 'o B', modalidades: ['débito'] },
+        { nome: 'C', naFrase: 'a C', modalidades: ['débito', 'Pix'] },
+      ]),
+    ).toBe('a A e a C, no débito e no Pix; o B, no débito');
   });
 });
 

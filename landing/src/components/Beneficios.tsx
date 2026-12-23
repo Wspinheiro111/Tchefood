@@ -45,8 +45,8 @@ const BENEFICIOS: Beneficio[] = [
   },
   {
     icone: WifiOff,
-    titulo: 'Internet caiu? Continua vendendo',
-    texto: 'As vendas ficam guardadas no aparelho e sincronizam sozinhas quando a conexão volta.',
+    titulo: 'Internet caiu? O pedido não se perde',
+    texto: 'Os pedidos ficam guardados no aparelho e sobem sozinhos quando a conexão volta. Receber pagamento pede internet.',
   },
 ];
 

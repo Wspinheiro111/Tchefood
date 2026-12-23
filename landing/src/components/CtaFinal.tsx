@@ -12,11 +12,11 @@ export default function CtaFinal() {
           />
           <h2 className="relative text-3xl font-bold sm:text-4xl">Pronto para organizar o seu restaurante?</h2>
           <p className="relative mx-auto mt-4 max-w-xl text-slate-700">
-            Comanda no celular, PDV, cozinha, totem, delivery e painel do dono. Fale com a gente e veja tudo funcionando.
+            Comanda no celular, PDV, cozinha, totem, delivery e painel do dono. Fale com a gente e veja o sistema funcionando.
           </p>
           <a
             className="btn-primario relative mt-8 text-base"
-            href={linkWhatsApp('Olá! Quero ver o Tchê Food funcionando na minha maquininha.')}
+            href={linkWhatsApp('Olá! Quero ver o Tchê Food funcionando para o meu restaurante.')}
             target="_blank"
             rel="noopener noreferrer"
           >

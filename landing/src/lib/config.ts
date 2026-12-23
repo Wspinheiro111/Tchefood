@@ -1,7 +1,8 @@
 /**
  * Configuração comercial da landing page.
- * Tudo que o Will precisa trocar antes de publicar fica AQUI.
+ * Tudo que o Will precisa trocar antes de publicar fica AQUI (as maquininhas ficam em pagamentos.ts).
  */
+import { NOME_TEF } from './pagamentos';
 
 /** Número do WhatsApp comercial no formato internacional, só dígitos (ex.: 5551999998888). */
 export const WHATSAPP_NUMERO = '5555996538255'; // (55) 99653-8255 — W9 Sistemas
@@ -64,8 +65,10 @@ export function normalizarSiteUrl(bruto: string): string {
 // configuração e derruba o build, em vez de publicar com o domínio padrão sem ninguém perceber.
 export const SITE_URL = normalizarSiteUrl(import.meta.env?.VITE_SITE_URL ?? 'https://tchefood.com.br');
 
+export type PlanoId = 'bistro' | 'salao-pro' | 'rede-eventos';
+
 export interface Plano {
-  id: 'bistro' | 'salao-pro' | 'rede-eventos';
+  id: PlanoId;
   nome: string;
   publico: string;
   /** Mensalidade em reais. `null` = ainda não definido, a página mostra "Sob consulta". */
@@ -82,12 +85,17 @@ export const PLANOS: Plano[] = [
     publico: 'Lancherias, cafés, bistrôs e operações de balcão',
     precoMensal: 99,
     destaque: false,
-    limites: ['1 unidade', 'Garçons ilimitados', 'Sem TEF integrado'],
+    limites: ['1 unidade', 'Garçons ilimitados', 'Sem NFC-e e sem TEF integrado'],
     recursos: [
       'Comanda no celular do garçom',
-      'NFC-e modelo 65 (SEFAZ-RS)',
+      'PDV de caixa com teclado e código de barras',
       'Cardápio QR Code na mesa',
-      'Impressão em bobina 58/80 mm',
+      'Comanda em impressora térmica 58/80 mm',
+      'Delivery próprio com taxa por bairro',
+      'Pedido com senha, para comer aqui ou levar',
+      'Happy hour, combos e esgotado em um toque',
+      'Controle de caixa com fechamento às cegas',
+      'Equipe com PIN e permissões por perfil',
       'Relatórios de vendas e caixa',
     ],
   },
@@ -100,9 +108,12 @@ export const PLANOS: Plano[] = [
     limites: ['1 unidade', 'Maquininhas ilimitadas', 'Garçons ilimitados'],
     recursos: [
       'Tudo do Bistrô & Lancheria',
-      'TEF integrado à maquininha Stone ou PagBank',
+      'NFC-e modelo 65 (SEFAZ-RS)',
+      NOME_TEF,
       'Rachadinha na maquininha, na mesa',
-      'Mapa de mesas e tela de cozinha (KDS)',
+      'Mapa de mesas por ambiente',
+      'Cardápio 3D e realidade aumentada',
+      'Buffet a quilo com balança',
       'Cancelamento só com PIN de gerente',
       'Alerta de cancelamento no WhatsApp',
       'Taxa de serviço configurável, com rateio por garçom',
@@ -118,29 +129,44 @@ export const PLANOS: Plano[] = [
     limites: ['Várias unidades', 'Maquininhas ilimitadas', 'Garçons ilimitados'],
     recursos: [
       'Tudo do Churrascaria & Salão Pro',
+      'Tela da cozinha (KDS) por praça',
       'Painel consolidado de todas as unidades',
+      'Totem de autoatendimento',
+      'Painel de senhas na TV',
+      'Comanda por cartão numerado',
+      'Pedidos do iFood e de outros aplicativos no mesmo sistema',
+      'Compras pelo XML da nota e controle de estoque',
+      'Taxas da maquininha e agenda de recebíveis',
+      'Cashback e fidelidade no WhatsApp',
+      'Campanha para cliente sumido',
       'Ficha rápida para balcão e eventos',
       'Controle de barril de chopp',
-      'Cashback e fidelidade no WhatsApp',
       'Suporte prioritário na implantação',
     ],
   },
 ];
 
-/** Recursos anunciados que ainda estão em desenvolvimento (aparecem com selo "Em breve"). */
-export const EM_BREVE = new Set<string>([
-  'Painel consolidado de todas as unidades',
-  'Alerta de cancelamento no WhatsApp',
-]);
+/** Em que planos a função está, do jeito que a página mostra ao lado de cada uma. Cada plano inclui o anterior. */
+export function rotuloPlano(id: PlanoId): string {
+  const i = PLANOS.findIndex((p) => p.id === id);
+  if (i === 0) return 'Em todos os planos';
+  return `${i === PLANOS.length - 1 ? 'No plano' : 'A partir do plano'} ${PLANOS[i].nome}`;
+}
 
 /**
- * Recursos prontos no sistema que dependem de credencial ou contrato da própria loja
- * (certificado A1 e CSC na Focus NFe, contrato da maquininha). Aparecem com o selo
- * "Ativado na implantação".
+ * Recursos que dependem de credencial, contrato ou instalação na própria loja (certificado A1 e
+ * CSC na Focus NFe, conta da maquininha, conta no iFood, modelos 3D dos pratos, impressora, balança).
+ * Aparecem com o selo "Ativado na implantação".
  */
 export const NA_IMPLANTACAO = new Set<string>([
   'NFC-e modelo 65 (SEFAZ-RS)',
-  'TEF integrado à maquininha Stone ou PagBank',
+  'Comanda em impressora térmica 58/80 mm',
+  NOME_TEF,
+  'Rachadinha na maquininha, na mesa',
+  'Cardápio 3D e realidade aumentada',
+  'Buffet a quilo com balança',
+  'Pedidos do iFood e de outros aplicativos no mesmo sistema',
+  'Ficha rápida para balcão e eventos',
 ]);
 
 export function linkWhatsApp(mensagem: string): string {

@@ -10,7 +10,7 @@ import { todasAsFuncoes } from './funcionalidades';
 export const SEO = {
   titulo: 'Tchê Food: Sistema para Restaurantes, Bares e Delivery',
   descricao:
-    'Sistema para restaurantes, bares e delivery: PDV, comanda no celular, KDS, totem de autoatendimento, cardápio digital QR Code, NFC-e e cashback. Funciona offline.',
+    'Sistema para restaurantes, bares e delivery: PDV, comanda no celular do garçom, tela da cozinha (KDS), totem de autoatendimento, cardápio QR Code, cashback e NFC-e.',
   palavrasChave: [
     'sistema para restaurantes',
     'sistema para bares',
@@ -46,9 +46,7 @@ export function jsonLd(): Record<string, unknown> {
   const app = `${SITE_URL}/#software`;
   const planosComPreco = PLANOS.filter((p) => p.precoMensal !== null);
   const precos = planosComPreco.map((p) => p.precoMensal as number);
-  const recursos = todasAsFuncoes()
-    .filter((f) => f.status !== 'em-breve')
-    .map((f) => f.titulo);
+  const recursos = todasAsFuncoes().map((f) => f.titulo);
 
   return {
     '@context': 'https://schema.org',
