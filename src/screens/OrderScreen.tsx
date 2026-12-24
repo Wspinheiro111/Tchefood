@@ -11,6 +11,7 @@ import { Badge, Btn, toast } from '../components/ui';
 import { StatementPanel } from './StatementPanel';
 import { printDispatchedItems } from '../components/PrintSimulator';
 import { ScaleSheet } from '../components/ScaleSheet';
+import { useModule } from '../lib/plans/usePlan';
 
 export const SECTOR_LABEL: Record<ProductionSector, string> = {
   GRILL: 'Parrilla',
@@ -31,6 +32,7 @@ export function OrderScreen({ orderId, onBack, onCheckout }: { orderId: string; 
   const order = useTcheStore((s) => s.orders.find((o) => o.id === orderId));
   const table = useTcheStore((s) => s.tables.find((t) => t.id === order?.table_id));
   const [tab, setTab] = useState<'menu' | 'statement'>('menu');
+  const byArea = useModule('mapa_ambientes');
   // Conta que a leitura da nuvem deixou de lado (valor que esta versão do app não conhece):
   // a mesa aparece ocupada, mas a conta não está neste aparelho (auditoria interna, rodada 8 do PR #54).
   const skipped = useTcheStore((s) => (s.cloudSkippedOrderIds ?? []).includes(orderId));
@@ -62,7 +64,7 @@ export function OrderScreen({ orderId, onBack, onCheckout }: { orderId: string; 
           <div className="min-w-0 flex-1">
             <div className="truncate text-xl font-black">{table.label}</div>
             <div className="text-xs text-slate-500">
-              {table.area} · {order.customer_count} pessoa(s) · {closed ? 'Encerrada' : table.status === 'WAITING_BILL' ? 'Pediu a conta' : table.status === 'PAYING' ? 'Em pagamento' : 'Aberta'}
+              {byArea && `${table.area} · `}{order.customer_count} pessoa(s) · {closed ? 'Encerrada' : table.status === 'WAITING_BILL' ? 'Pediu a conta' : table.status === 'PAYING' ? 'Em pagamento' : 'Aberta'}
             </div>
           </div>
           <div className="text-right">
@@ -84,11 +86,19 @@ export function OrderScreen({ orderId, onBack, onCheckout }: { orderId: string; 
 
 function MenuPanel({ orderId }: { orderId: string }) {
   const categories = useTcheStore((s) => s.categories);
-  const products = useTcheStore((s) => s.products);
+  const allProducts = useTcheStore((s) => s.products);
+  // Venda por quilo é da balança: fora do plano, o produto por kg não entra na lista.
+  const hasScale = useModule('balanca');
+  const products = useMemo(() => (hasScale ? allProducts : allProducts.filter((p) => !p.sold_by_weight)), [allProducts, hasScale]);
   const links = useTcheStore((s) => s.productModifierGroups);
   const addToTray = useTcheStore((s) => s.addToTray);
   const priceOf = useSalePrice();
-  const [cat, setCat] = useState<string>(categories.find((c) => c.active)?.id ?? '');
+  // Categoria só de produto por kg também sai (senão abriria uma lista vazia).
+  const shown = categories
+    .filter((c) => c.active && (hasScale || products.some((p) => p.category_id === c.id) || !allProducts.some((p) => p.category_id === c.id)))
+    .sort((a, b) => a.sort_order - b.sort_order);
+  const [pickedCat, setCat] = useState<string>(categories.find((c) => c.active)?.id ?? '');
+  const cat = shown.some((c) => c.id === pickedCat) ? pickedCat : shown[0]?.id ?? '';
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<Product | null>(null);
   const [scaleOpen, setScaleOpen] = useState(false);
@@ -149,7 +159,7 @@ function MenuPanel({ orderId }: { orderId: string }) {
       )}
       {!query && (
         <div className="scroll-thin -mx-3 mb-3 flex gap-2 overflow-x-auto px-3 pb-1">
-          {categories.filter((c) => c.active).sort((a, b) => a.sort_order - b.sort_order).map((c) => (
+          {shown.map((c) => (
             <button
               key={c.id}
               onClick={() => setCat(c.id)}

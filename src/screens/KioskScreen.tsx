@@ -35,6 +35,7 @@ import { CategoryIcon } from './OrderScreen';
 import { useSalePrice } from '../lib/useSalePrice';
 import { useAndroidBack } from '../lib/androidBack';
 import { useShowcase } from '../lib/showcase';
+import { useModule } from '../lib/plans/usePlan';
 
 /**
  * Totem de autoatendimento (tela do cliente). O cliente monta o pedido, paga na maquininha
@@ -69,6 +70,8 @@ const PAY_OPTIONS: Array<{ key: PayMethod; label: string; hint: string; icon: ty
 export function KioskScreen() {
   const priceOf = useSalePrice();
   const tenant = useTcheStore((s) => s.tenant);
+  // Saiu do plano no meio de um pedido: o cliente termina; o próximo já não começa.
+  const hasTotem = useModule('totem');
   const cart = usePickupCart();
   const { cats, sellable } = usePickupMenu();
   const [step, setStep] = useState<Step>({ name: 'welcome' });
@@ -207,7 +210,9 @@ export function KioskScreen() {
       )}
 
       <div className="relative min-h-0 flex-1">
-        {step.name === 'welcome' && <Welcome name={tenant.name} onStart={() => setStep({ name: 'fulfillment' })} onLogo={tapLogo} />}
+        {step.name === 'welcome' && (hasTotem
+          ? <Welcome name={tenant.name} onStart={() => setStep({ name: 'fulfillment' })} onLogo={tapLogo} />
+          : <OutOfPlan onExit={() => setExitOpen(true)} />)}
 
         {step.name === 'fulfillment' && (
           <div className="flex h-full flex-col items-center justify-center gap-8 p-6">
@@ -424,6 +429,19 @@ export function KioskScreen() {
         onSubmit={(managerPin, reason) => useTcheStore.getState().exitKioskMode({ managerPin, reason })}
         onSuccess={() => setExitOpen(false)}
       />
+    </div>
+  );
+}
+
+/** Totem fora do plano da loja: aviso no lugar da tela de início, com a saída para a equipe (PIN do gerente). */
+function OutOfPlan({ onExit }: { onExit: () => void }) {
+  return (
+    <div className="grid h-full place-items-center p-8 text-center">
+      <div className="max-w-xl">
+        <h1 className="mb-3 text-4xl font-black">Faça seu pedido no caixa</h1>
+        <p className="mb-8 text-xl text-neutral-600">O autoatendimento não faz parte do plano atual desta loja.</p>
+        <button onClick={onExit} className="min-h-[64px] rounded border border-neutral-400 px-8 text-lg font-bold">Equipe: sair do modo totem</button>
+      </div>
     </div>
   );
 }

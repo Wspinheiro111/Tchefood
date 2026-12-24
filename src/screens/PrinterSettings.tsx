@@ -4,6 +4,7 @@ import { useTcheStore } from '../store/useTcheStore';
 import type { PaperWidth, PrinterBrand, PrinterConfig, PrinterConnection, PrinterSector } from '../services/printer/escposBuilder';
 import { printTestPage, usePrintPreview } from '../services/printer/printerService';
 import { uuid } from '../lib/ids';
+import { useModule } from '../lib/plans/usePlan';
 import { Badge, Btn, Sheet, toast } from '../components/ui';
 
 export const BRAND_PRESETS: Record<PrinterBrand, { label: string; models: string[]; width: PaperWidth; connection: PrinterConnection; cut: boolean }> = {
@@ -21,6 +22,7 @@ export const BRAND_PRESETS: Record<PrinterBrand, { label: string; models: string
 };
 
 const SECTOR_LABEL: Record<PrinterSector, string> = { GRILL: 'Parrilla', KITCHEN: 'Cozinha', BAR: 'Bar / Copa', DESSERT: 'Sobremesas', CASHIER: 'Caixa / Conferência / NFC-e' };
+const sectorName = (s: PrinterSector, hasNfce: boolean) => (s === 'CASHIER' && !hasNfce ? 'Caixa / Conferência' : SECTOR_LABEL[s]);
 const CONN_LABEL: Record<PrinterConnection, string> = { NETWORK_TCP: 'Rede TCP/IP (porta 9100)', BLUETOOTH: 'Bluetooth (MAC)', SMARTPOS_INTERNAL: 'Bobina interna da maquininha (58mm)' };
 const CONN_ICON = { NETWORK_TCP: Network, BLUETOOTH: Bluetooth, SMARTPOS_INTERNAL: Smartphone } as const;
 
@@ -30,6 +32,7 @@ function blank(): PrinterConfig {
 
 /** Cadastro e roteamento de impressoras térmicas por praça. */
 export function PrinterSettings() {
+  const hasNfce = useModule('nfce');
   const printers = useTcheStore((s) => s.printers);
   const remove = useTcheStore((s) => s.removePrinter);
   const [editing, setEditing] = useState<PrinterConfig | null>(null);
@@ -59,7 +62,7 @@ export function PrinterSettings() {
                 <Badge className={p.paperWidth === '80MM' ? 'bg-ouro text-slate-950' : 'bg-slate-300'}>{p.paperWidth === '80MM' ? '80mm · 48 col' : '58mm · 32 col'}</Badge>
               </div>
               <div className="mb-3 space-y-1 text-sm">
-                <div>{SECTOR_LABEL[p.sector]}</div>
+                <div>{sectorName(p.sector, hasNfce)}</div>
                 <div className="flex items-center gap-1 text-slate-700"><Icon className="h-4 w-4" /> {p.connection === 'NETWORK_TCP' ? `${p.ipAddress}:${p.port ?? 9100}` : p.connection === 'BLUETOOTH' ? p.macAddress : 'Bobina interna'}</div>
                 <div className="text-xs text-slate-500">{p.beepOnPrint ? 'Sirene ligada' : 'Sem sirene'} · {p.cutPaper ? 'Guilhotina automática' : 'Serrilha manual'}</div>
               </div>
@@ -78,6 +81,7 @@ export function PrinterSettings() {
 }
 
 function PrinterForm({ value, onClose }: { value: PrinterConfig; onClose: () => void }) {
+  const hasNfce = useModule('nfce');
   const upsert = useTcheStore((s) => s.upsertPrinter);
   const [p, setP] = useState<PrinterConfig>(value);
   const set = <K extends keyof PrinterConfig>(k: K, v: PrinterConfig[K]) => setP((cur) => ({ ...cur, [k]: v }));
@@ -133,7 +137,7 @@ function PrinterForm({ value, onClose }: { value: PrinterConfig; onClose: () => 
         )}
         <label className="block text-sm font-semibold">Praça vinculada
           <select className={field} value={p.sector} onChange={(e) => set('sector', e.target.value as PrinterSector)}>
-            {(Object.keys(SECTOR_LABEL) as PrinterSector[]).map((s) => <option key={s} value={s}>{SECTOR_LABEL[s]}</option>)}
+            {(Object.keys(SECTOR_LABEL) as PrinterSector[]).map((s) => <option key={s} value={s}>{sectorName(s, hasNfce)}</option>)}
           </select>
         </label>
         <div className="grid grid-cols-3 gap-2">

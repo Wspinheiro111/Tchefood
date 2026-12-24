@@ -11,6 +11,7 @@ import { Badge, Btn, Sheet, Stepper, toast } from '../components/ui';
 import { SECTOR_LABEL } from './OrderScreen';
 import { NfceViewer } from './NfceViewer';
 import { BrandLogo } from '../components/Brand';
+import { useModule } from '../lib/plans/usePlan';
 
 export const ITEM_STATUS_STYLE: Record<ItemStatus, { label: string; cls: string }> = {
   PENDING: { label: 'Na fila', cls: 'bg-neutral-500 text-white' },
@@ -36,6 +37,11 @@ export function StatementPanel({ orderId, onCheckout }: { orderId: string; onChe
   const [discountOpen, setDiscountOpen] = useState(false);
   const [nfceOpen, setNfceOpen] = useState(false);
   const closed = order.status === 'CLOSED';
+  // Sem a tela da cozinha no plano, quem marca "Pronto" é o salão, aqui na comanda.
+  const hasKds = useModule('kds');
+  const hasNfce = useModule('nfce') || Boolean(order.nfce_key);
+  const markReady = (itemId: string) => { const r = s.setItemsStage([itemId], 'READY'); if (!r.ok) toast.error(r.error); };
+  const canMarkReady = (it: OrderItem) => !hasKds && (it.status === 'PENDING' || it.status === 'PREPARING');
 
   const productOf = (id: string) => s.products.find((p) => p.id === id);
   const staffName = (id: string) => s.staff.find((u) => u.id === id)?.name ?? '?';
@@ -63,9 +69,15 @@ export function StatementPanel({ orderId, onCheckout }: { orderId: string; onChe
       </div>
       {closed && (
         <div className="mb-3 rounded-xl border border-stone bg-stone/10 p-3">
-          <div className="font-bold text-verde">Conta encerrada · NFC-e {order.nfce_status}</div>
-          <div className="mb-2 break-all font-mono text-xs text-slate-700">{order.nfce_key}</div>
-          <Btn variant="success" onClick={() => setNfceOpen(true)}><Receipt className="h-5 w-5" /> Ver NFC-e / DANFE</Btn>
+          {hasNfce ? (
+            <>
+              <div className="font-bold text-verde">Conta encerrada · NFC-e {order.nfce_status}</div>
+              <div className="mb-2 break-all font-mono text-xs text-slate-700">{order.nfce_key}</div>
+              <Btn variant="success" onClick={() => setNfceOpen(true)}><Receipt className="h-5 w-5" /> Ver NFC-e / DANFE</Btn>
+            </>
+          ) : (
+            <div className="font-bold text-verde">Conta encerrada</div>
+          )}
         </div>
       )}
 
@@ -109,6 +121,11 @@ export function StatementPanel({ orderId, onCheckout }: { orderId: string; onChe
                             <Badge className={cst.cls}>{cst.label}</Badge>
                             <Badge className="bg-slate-200 text-slate-800">{SECTOR_LABEL[c.sector]}</Badge>
                             {c.meat_doneness && <Badge className="bg-rose-800 text-white">{c.meat_doneness}</Badge>}
+                            {!closed && canMarkReady(c) && (
+                              <button onClick={() => markReady(c.id)} className="inline-flex min-h-touch items-center gap-1 rounded-lg border border-stone px-2 text-xs font-bold text-verde">
+                                <CheckCheck className="h-3 w-3" /> Pronto
+                              </button>
+                            )}
                             {!closed && c.status === 'READY' && (
                               <button onClick={() => { const r = s.markItemDelivered(c.id); if (!r.ok) toast.error(r.error); }} className="inline-flex min-h-touch items-center gap-1 rounded-lg bg-stone px-2 text-xs font-bold text-white">
                                 <HandPlatter className="h-3 w-3" /> Entregar
@@ -128,6 +145,11 @@ export function StatementPanel({ orderId, onCheckout }: { orderId: string; onChe
                   <div className={`font-bold tabular-nums ${canceled ? 'line-through opacity-50' : ''}`}>{formatBRL(it.total_item_price)}</div>
                   {!closed && !canceled && (
                     <div className="mt-2 flex flex-col items-end gap-1">
+                      {!isCombo && canMarkReady(it) && (
+                        <button onClick={() => markReady(it.id)} className="inline-flex min-h-touch items-center gap-1 rounded-lg border border-stone px-3 text-sm font-bold text-verde">
+                          <CheckCheck className="h-4 w-4" /> Pronto
+                        </button>
+                      )}
                       {it.status === 'READY' && (
                         <button onClick={() => { const r = s.markItemDelivered(it.id); if (!r.ok) toast.error(r.error); }} className="inline-flex min-h-touch items-center gap-1 rounded-lg bg-stone px-3 text-sm font-bold text-white">
                           <HandPlatter className="h-4 w-4" /> Entregar

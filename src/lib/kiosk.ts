@@ -84,6 +84,8 @@ export function pickupReceipt(params: {
   order: Order;
   items: readonly OrderItem[];
   productName: (productId: string) => string;
+  /** A loja tem o painel de senhas na TV? Sem ele, o cliente espera ser chamado. */
+  hasBoard?: boolean;
 }): { headline: string; lines: string[]; footer: string[] } {
   const { tenant, order } = params;
   const paid = order.status === 'CLOSED';
@@ -107,6 +109,6 @@ export function pickupReceipt(params: {
   return {
     headline: formatPickupNumber(order.pickup_number),
     lines,
-    footer: paid ? ['Acompanhe sua senha no painel.', 'Obrigado, tchê!'] : ['O pedido só vai para a cozinha', 'depois do pagamento.'],
+    footer: paid ? [params.hasBoard === false ? 'Aguarde: chamamos pela sua senha.' : 'Acompanhe sua senha no painel.', 'Obrigado, tchê!'] : ['O pedido só vai para a cozinha', 'depois do pagamento.'],
   };
 }

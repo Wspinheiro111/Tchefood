@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Bike, MapPin, Plus } from 'lucide-react';
 import { isManagerRole, selectCurrentUser, useTcheStore } from '../../store/useTcheStore';
+import { useModule } from '../../lib/plans/usePlan';
 import { formatBRL } from '../../lib/money';
 import { parseMoneyInput } from '../../lib/moneyInput';
 import { Btn, toast } from '../../components/ui';
@@ -14,11 +15,12 @@ export function OwnDeliveryAdmin() {
   const couriers = useTcheStore((s) => s.couriers);
   const user = useTcheStore(selectCurrentUser);
   const canEdit = user ? isManagerRole(user.role) : false;
+  const hasNfce = useModule('nfce');
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="rounded-2xl border border-slate-200 bg-surface p-3">
         <h2 className="mb-1 flex items-center gap-2 font-black"><MapPin className="h-5 w-5 text-brasa" /> Bairros e taxa de entrega</h2>
-        <p className="mb-3 text-xs text-slate-500">A taxa entra na conta do cliente como item “Taxa de entrega” (sai na nota).</p>
+        <p className="mb-3 text-xs text-slate-500">A taxa entra na conta do cliente como item “Taxa de entrega”{hasNfce && ' (sai na nota)'}.</p>
         <div className="space-y-2">
           {zones.map((z) => <ZoneRow key={z.id} zone={z} canEdit={canEdit} />)}
           {canEdit && <ZoneRow canEdit />}

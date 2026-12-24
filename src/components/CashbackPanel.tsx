@@ -16,6 +16,7 @@ import {
   normalizeWhatsapp,
   whatsappLink,
 } from '../lib/loyalty';
+import { useModule } from '../lib/plans/usePlan';
 import { Btn, toast } from './ui';
 
 function maskPhone(raw: string): string {
@@ -30,6 +31,7 @@ function maskPhone(raw: string): string {
  * de cashback e mostra a mensagem automática com o link da NFC-e.
  */
 export function CashbackCapture({ orderId }: { orderId: string }) {
+  const hasCashback = useModule('cashback');
   const s = useTcheStore();
   const order = s.orders.find((o) => o.id === orderId);
   const earned = s.cashbackLedger.find((e) => e.order_id === orderId && e.entry_type === 'EARN');
@@ -55,6 +57,7 @@ export function CashbackCapture({ orderId }: { orderId: string }) {
   if (!order || order.status !== 'CLOSED') return null;
   const preview = cashbackEarnAmount(order);
   if (!(preview > 0)) return null;
+  if (!earned && !hasCashback) return null;
 
   if (earned && customer && message) {
     return (
@@ -99,6 +102,7 @@ export function CashbackCapture({ orderId }: { orderId: string }) {
 
 /** Na conta aberta: abate o cashback liberado do cliente (terça a quinta). */
 export function CashbackRedeem({ orderId }: { orderId: string }) {
+  const hasCashback = useModule('cashback');
   const s = useTcheStore();
   const order = s.orders.find((o) => o.id === orderId);
   const [phone, setPhone] = useState('');
@@ -113,6 +117,7 @@ export function CashbackRedeem({ orderId }: { orderId: string }) {
   if (used) {
     return <div className="mb-3 rounded-2xl border border-stone/50 bg-stone/10 p-3 text-sm font-bold text-verde">Cashback de {formatBRL(used.amount)} abatido desta conta.</div>;
   }
+  if (!hasCashback) return null;
   const today = isCashbackDay(now);
   return (
     <details className="mb-3 rounded-2xl border border-slate-200 bg-surface p-3">

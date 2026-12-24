@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Banknote, Bike, CheckCircle2, CreditCard, Keyboard, Minus, MonitorSmartphone, Plus, Printer, QrCode as QrIcon, Search, ShoppingBag, Trash2, UtensilsCrossed, XCircle } from 'lucide-react';
 import { useTcheStore } from '../store/useTcheStore';
-import type { FulfillmentType, Order, Product } from '../types';
+import type { FulfillmentType, Order, OrderItem, Product } from '../types';
+import { useModule } from '../lib/plans/usePlan';
 import { computeItemTotal, formatBRL, round2 } from '../lib/money';
 import { MONEY_NOT_UNDERSTOOD, parseMoneyInput, parseOptionalMoney } from '../lib/moneyInput';
-import { FULFILLMENT_LABEL, formatPickupNumber, kioskStage, kioskTableIds, brasiliaDate, type KioskStage } from '../lib/kiosk';
+import { FULFILLMENT_LABEL, formatPickupNumber, kioskStage, kioskTableIds, producedItems, brasiliaDate, type KioskStage } from '../lib/kiosk';
 import { chargePickupOrder, finishPaidPickup, printPickupKitchen, printPickupReceipt } from '../lib/pickupCharge';
 import { useTerminalBus, type Chassis } from '../lib/payments/drivers';
 import { getReviewHold, subscribeReviewHolds } from '../lib/payments/reviewHolds';
@@ -72,13 +73,16 @@ const EMPTY_ADDR = { phone: '', address: '', reference: '', zoneId: '', payOnDel
  */
 function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: (orderId: string) => void; checkoutId: string | null; onCheckoutDone: () => void }) {
   const locked = checkoutId !== null;
+  const hasDelivery = useModule('entrega_propria');
   const priceOf = useSalePrice();
   const cart = usePickupCart();
   const { cats, sellable } = usePickupMenu();
   const [catId, setCatId] = useState('');
   const [selected, setSelected] = useState<Product | null>(null);
   const [selectedQty, setSelectedQty] = useState(1);
-  const [fulfillment, setFulfillment] = useState<FulfillmentType>('TAKEOUT');
+  const [mode, setFulfillment] = useState<FulfillmentType>('TAKEOUT');
+  const modes: FulfillmentType[] = hasDelivery ? ['TAKEOUT', 'DINE_IN', 'DELIVERY'] : ['TAKEOUT', 'DINE_IN'];
+  const fulfillment = modes.includes(mode) ? mode : 'TAKEOUT';
   const [name, setName] = useState('');
   const [addr, setAddr] = useState(EMPTY_ADDR);
   const zones = useTcheStore((s) => s.deliveryZones);
@@ -186,8 +190,9 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
   };
 
   // Atalhos de teclado do PDV (fora quando a ficha de opções está aberta).
-  const keys = useRef({ goPay, cart, setFulfillment, favorites, tap });
-  keys.current = { goPay, cart, setFulfillment, favorites, tap };
+  const nextMode = () => setFulfillment(modes[(modes.indexOf(fulfillment) + 1) % modes.length]!);
+  const keys = useRef({ goPay, cart, nextMode, favorites, tap });
+  keys.current = { goPay, cart, nextMode, favorites, tap };
   useEffect(() => {
     // Em cobrança os atalhos são da cobrança (F2/F3/F4/F6/F7/Esc): os do lançamento ficam desligados.
     if (selected || locked) return;
@@ -204,7 +209,7 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
       else if (e.key === 'F8') {
         const last = k.cart.lines.at(-1);
         if (last) k.cart.setQty(last.key, last.quantity - 1);
-      } else if (e.key === 'F9') k.setFulfillment((f) => (f === 'TAKEOUT' ? 'DINE_IN' : f === 'DINE_IN' ? 'DELIVERY' : 'TAKEOUT'));
+      } else if (e.key === 'F9') k.nextMode();
       else return;
       e.preventDefault();
     };
@@ -235,7 +240,7 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
   return (
     <div className="mx-auto grid max-w-6xl gap-3 px-3 pb-10 pt-3 lg:grid-cols-[minmax(0,1fr)_360px]">
       <div ref={menuRef} aria-hidden={locked || undefined} className={`min-w-0 ${locked ? 'pointer-events-none opacity-50' : ''}`}>
-        <ShortcutBar items={PDV_SHORTCUTS.builder} />
+        <ShortcutBar items={hasDelivery ? PDV_SHORTCUTS.builder : PDV_SHORTCUTS.builder.map(([k, l]) => [k, k === 'F9' ? 'Levar / Comer aqui' : l] as const)} />
         <div className="relative mb-3">
           <label className="flex items-center gap-2 rounded-xl border-2 border-slate-300 bg-base px-3 focus-within:border-ouro">
             <Search className="h-5 w-5 text-slate-400" />
@@ -354,8 +359,8 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
           </span>
         </header>
         <div className="p-3">
-        <div className="mb-3 grid grid-cols-3 border border-slate-300">
-          {(['TAKEOUT', 'DINE_IN', 'DELIVERY'] as FulfillmentType[]).map((f) => (
+        <div className={`mb-3 grid border border-slate-300 ${modes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+          {modes.map((f) => (
             <button key={f} onClick={() => setFulfillment(f)} className={`flex min-h-touch items-center justify-center gap-1.5 border-slate-300 text-sm font-bold [&:not(:first-child)]:border-l ${fulfillment === f ? 'bg-brasa text-white' : 'bg-base text-slate-700'}`}>
               {f === 'TAKEOUT' ? <ShoppingBag className="h-4 w-4" /> : f === 'DINE_IN' ? <UtensilsCrossed className="h-4 w-4" /> : <Bike className="h-4 w-4" />} {FULFILLMENT_LABEL[f]}
               {esperaPorModo[f] > 0 && (
@@ -424,24 +429,42 @@ function OrderBuilder({ onCheckout, checkoutId, onCheckoutDone }: { onCheckout: 
   );
 }
 
+/** Próximo passo da senha paga; null quando não há o que marcar. Entrega anda no quadro dela (Delivery). */
+function nextStage(o: Order, items: readonly OrderItem[]): 'READY' | 'DELIVERED' | null {
+  if (o.fulfillment_type === 'DELIVERY') return null;
+  const stage = kioskStage(o, items);
+  if (stage === 'PREPARING') return 'READY';
+  return stage === 'READY' && producedItems(items, o.id).length > 0 ? 'DELIVERED' : null;
+}
+
 /** Senhas de hoje: as que esperam pagamento no caixa e o andamento das pagas. */
 function PickupQueue({ onCharge }: { onCharge: (orderId: string) => void }) {
   const tables = useTcheStore((s) => s.tables);
   const orders = useTcheStore((s) => s.orders);
   const items = useTcheStore((s) => s.orderItems);
   const ownDeliveries = useTcheStore((s) => s.ownDeliveries);
+  // Sem a tela da cozinha no plano, o caixa marca aqui o que ficou pronto e o que foi entregue.
+  const hasKds = useModule('kds');
   const { waiting, others } = useMemo(() => {
     const ids = kioskTableIds(tables);
     const day = brasiliaDate(new Date());
     const pickup = orders
       .filter((o) => ids.has(o.table_id) && o.pickup_number !== null)
       .sort((a, b) => (a.opened_at < b.opened_at ? 1 : -1));
+    const paid = pickup.filter((o) => o.status !== 'PAYING' && brasiliaDate(o.opened_at) === day);
+    // As 12 últimas; sem KDS, também as mais antigas que ainda esperam um toque (nenhuma some antes de entregue).
+    const open = hasKds ? [] : paid.slice(12).filter((o) => nextStage(o, items) !== null);
     return {
       // Senha não paga continua na fila mesmo depois da meia-noite (ver waitingPickupOrders).
       waiting: waitingPickupOrders(tables, orders, ownDeliveries),
-      others: pickup.filter((o) => o.status !== 'PAYING' && brasiliaDate(o.opened_at) === day).slice(0, 12),
+      others: [...paid.slice(0, 12), ...open],
     };
-  }, [tables, orders, ownDeliveries]);
+  }, [tables, orders, ownDeliveries, hasKds, items]);
+  const mark = (o: Order, stage: 'READY' | 'DELIVERED') => {
+    const r = useTcheStore.getState().setItemsStage(producedItems(items, o.id).map((i) => i.id), stage);
+    if (!r.ok) return toast.error(r.error);
+    toast.success(`Senha ${formatPickupNumber(o.pickup_number)} ${stage === 'READY' ? 'pronta' : 'entregue'}.`);
+  };
   if (waiting.length === 0 && others.length === 0) return null;
   return (
     <div className="mt-4 space-y-3">
@@ -466,12 +489,18 @@ function PickupQueue({ onCharge }: { onCharge: (orderId: string) => void }) {
           <div className="mb-2 text-sm font-black">Senhas de hoje</div>
           {others.map((o) => {
             const stage = kioskStage(o, items);
+            const next = hasKds ? null : nextStage(o, items);
             return (
               <div key={o.id} className="mb-1 flex items-center gap-3 rounded-xl bg-base px-3 py-2 text-sm">
                 <span className="text-xl font-black tabular-nums">{formatPickupNumber(o.pickup_number)}</span>
                 <span className="flex-1 truncate text-slate-700">{o.pickup_name ?? 'Sem nome'} · {formatBRL(o.total_amount)}</span>
                 <OriginTag order={o} />
                 <Badge className={STAGE_BADGE[stage].className}>{STAGE_BADGE[stage].label}</Badge>
+                {next && (
+                  <Btn variant="secondary" aria-label={`Senha ${formatPickupNumber(o.pickup_number)}: ${next === 'READY' ? 'pronta' : 'entregue'}`} onClick={() => mark(o, next)}>
+                    {next === 'READY' ? 'Pronto' : 'Entregue'}
+                  </Btn>
+                )}
               </div>
             );
           })}
@@ -497,7 +526,12 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
   const allItems = useTcheStore((s) => s.orderItems);
   const products = useTcheStore((s) => s.products);
   const items = useMemo(() => allItems.filter((i) => i.order_id === orderId && i.status !== 'CANCELED'), [allItems, orderId]);
-  const [method, setMethod] = useState<Method>('CREDIT');
+  // Sem maquininha integrada no plano, o caixa recebe em dinheiro.
+  const hasTef = useModule('tef');
+  const hasKds = useModule('kds');
+  const [pickedMethod, setMethod] = useState<Method>('CREDIT');
+  const method: Method = hasTef ? pickedMethod : 'CASH';
+  const methods = METHODS.filter((m) => hasTef || m.key === 'CASH');
   const [chassis, setChassis] = useState<Chassis>(() => useTerminalBus.getState().chassis);
   const [cashGiven, setCashGiven] = useState('');
   const [busy, setBusy] = useState(false);
@@ -512,14 +546,14 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
   useCheckoutBack(busy, onDone);
 
   // Atalhos da cobrança (desligados com o PIN do gerente ou o comprovante abertos).
-  const keys = useRef({ charge: () => {}, onDone, blocked: false });
+  const keys = useRef({ charge: () => {}, onDone, blocked: false, methods });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = keys.current;
       if (k.blocked) return;
       const pick: Record<string, Method> = { F3: 'CREDIT', F4: 'DEBIT', F6: 'PIX', F7: 'CASH' };
       if (e.key === 'F2') void k.charge();
-      else if (pick[e.key]) {
+      else if (pick[e.key] && k.methods.some((m) => m.key === pick[e.key])) {
         setMethod(pick[e.key]!);
         if (pick[e.key] === 'CASH') setTimeout(() => cashRef.current?.focus(), 0);
       } else if (e.key === 'Escape') k.onDone();
@@ -554,7 +588,7 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
     }
   };
 
-  keys.current = { charge: hold || order.status !== 'PAYING' ? () => {} : charge, onDone, blocked: voidOpen || confirmOpen };
+  keys.current = { charge: hold || order.status !== 'PAYING' ? () => {} : charge, onDone, blocked: voidOpen || confirmOpen, methods };
 
   if (order.status === 'CLOSED') {
     return (
@@ -563,7 +597,7 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
         <div className="text-sm font-bold uppercase text-slate-500">Senha</div>
         <div className="text-7xl font-black tabular-nums">{number}</div>
         <div className="text-xl font-black">Pago · {formatBRL(order.total_amount)}</div>
-        <p className="text-slate-500">Pedido na cozinha (KDS). Entregue o comprovante com a senha ao cliente.</p>
+        <p className="text-slate-500">Pedido {hasKds ? 'na cozinha (KDS)' : 'enviado para a cozinha'}. Entregue o comprovante com a senha ao cliente.</p>
         <div className="grid grid-cols-2 gap-2">
           <Btn variant="secondary" size="lg" onClick={() => { printPickupReceipt(orderId, chassis); printPickupKitchen(orderId); }}><Printer className="h-5 w-5" /> Reimprimir</Btn>
           <Btn size="lg" variant="success" onClick={onDone}>Novo pedido</Btn>
@@ -584,7 +618,7 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
 
   return (
     <div className={embedded ? 'p-3' : 'mx-auto max-w-xl px-3 pb-10 pt-3'}>
-      <ShortcutBar items={PDV_SHORTCUTS.checkout} />
+      <ShortcutBar items={PDV_SHORTCUTS.checkout.filter(([k]) => hasTef || !['F3', 'F4', 'F6'].includes(k))} />
       <div className="mb-3 rounded-2xl border border-slate-200 bg-surface p-3">
         <div className="mb-2 flex items-baseline justify-between">
           <div>
@@ -609,8 +643,8 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
 
       <StuckClaimsPanel claims={claims} excludeKeys={[hold?.idempotency_key]} label={`Senha ${number}`} onReleased={refreshClaims} />
       <StoneRetainedPanel orderId={orderId} label={`Senha ${number}`} onReleased={refreshClaims} />
-      <div className="mb-3 grid grid-cols-4 gap-2">
-        {METHODS.map((m) => (
+      <div className={`mb-3 grid gap-2 ${methods.length > 1 ? 'grid-cols-4' : 'grid-cols-1'}`}>
+        {methods.map((m) => (
           <button key={m.key} onClick={() => setMethod(m.key)} className={`flex min-h-touch-lg flex-col items-center justify-center gap-1 rounded-xl text-sm font-bold ${method === m.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
             <m.icon className="h-5 w-5" /> {m.label}
             <kbd className="hidden text-[9px] font-mono text-slate-500 lg:block">{METHOD_KEY[m.key]}</kbd>
@@ -652,7 +686,7 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
           />
         </div>
       ) : (
-        <Btn block size="lg" variant="success" disabled={busy} onClick={() => void charge()}>{busy ? 'Aguardando a maquininha…' : `Cobrar ${formatBRL(order.remaining_balance)}`}</Btn>
+        <Btn block size="lg" variant="success" disabled={busy} onClick={() => void charge()}>{busy ? (method === 'CASH' ? 'Registrando…' : 'Aguardando a maquininha…') : `Cobrar ${formatBRL(order.remaining_balance)}`}</Btn>
       )}
       <div className="mt-3 grid grid-cols-2 gap-2">
         <Btn variant="secondary" onClick={onDone}>Voltar (fica pendente)</Btn>

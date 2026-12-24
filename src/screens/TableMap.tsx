@@ -5,6 +5,7 @@ import type { DiningTable, TableStatus } from '../types';
 import { formatBRL } from '../lib/money';
 import { elapsedLabel } from '../lib/ids';
 import { useNow } from '../lib/useOnline';
+import { useModule } from '../lib/plans/usePlan';
 import { Btn, Sheet, Stepper, toast } from '../components/ui';
 
 const STATUS_STYLE: Record<TableStatus, { card: string; label: string; dot: string }> = {
@@ -35,9 +36,14 @@ export function TableMap({ onOpenOrder }: { onOpenOrder: (orderId: string) => vo
   const orderItems = useTcheStore((s) => s.orderItems);
   const releaseTable = useTcheStore((s) => s.releaseTable);
   const now = useNow(30_000);
-  const [area, setArea] = useState<string>('ALL');
+  // Sem o mapa por ambiente no plano, as mesas ficam numa lista só, sem o nome da área.
+  const byArea = useModule('mapa_ambientes');
+  const [pickedArea, setArea] = useState<string>('ALL');
+  const area = byArea ? pickedArea : 'ALL';
   const [opening, setOpening] = useState<DiningTable | null>(null);
-  const hasCards = useMemo(() => allTables.some((t) => t.kind === 'CARD' && t.active), [allTables]);
+  // Fora do plano, o cartão que ainda está com conta aberta continua à mão até fechar.
+  const cardsModule = useModule('cartao_numerado');
+  const hasCards = useMemo(() => allTables.some((t) => t.kind === 'CARD' && (cardsModule ? t.active : Boolean(t.current_order_id) && t.status !== 'FREE')), [allTables, cardsModule]);
   const [mode, setModeState] = useState<MapMode>(readMapMode);
   const setMode = (m: MapMode) => {
     setModeState(m);
@@ -89,7 +95,7 @@ export function TableMap({ onOpenOrder }: { onOpenOrder: (orderId: string) => vo
     return (
       <div className="mx-auto max-w-5xl px-3 pb-24 pt-3">
         {modeToggle}
-        <CardPanel onOpenOrder={onOpenOrder} />
+        <CardPanel onOpenOrder={onOpenOrder} canOpenNew={cardsModule} />
       </div>
     );
   }
@@ -97,7 +103,7 @@ export function TableMap({ onOpenOrder }: { onOpenOrder: (orderId: string) => vo
   return (
     <div className="mx-auto max-w-5xl px-3 pb-24 pt-3">
       {modeToggle}
-      <div className="scroll-thin -mx-3 mb-3 flex gap-2 overflow-x-auto px-3">
+      {byArea && <div className="scroll-thin -mx-3 mb-3 flex gap-2 overflow-x-auto px-3">
         {filters.map((f) => (
           <button
             key={f.key}
@@ -107,7 +113,7 @@ export function TableMap({ onOpenOrder }: { onOpenOrder: (orderId: string) => vo
             {f.label}
           </button>
         ))}
-      </div>
+      </div>}
       <div className="mb-3 flex flex-wrap gap-3 text-xs text-slate-500">
         {(Object.keys(STATUS_STYLE) as TableStatus[]).map((s) => (
           <span key={s} className="inline-flex items-center gap-1">
@@ -131,7 +137,7 @@ export function TableMap({ onOpenOrder }: { onOpenOrder: (orderId: string) => vo
               <div className="flex items-start justify-between">
                 <div>
                   <div className="text-2xl font-black leading-none">{t.number}</div>
-                  <div className="text-xs text-slate-500">{t.area === 'Salão Principal' ? 'Salão' : t.area}</div>
+                  <div className="text-xs text-slate-500">{!byArea ? 'Mesa' : t.area === 'Salão Principal' ? 'Salão' : t.area}</div>
                 </div>
                 <span className="inline-flex items-center gap-1 rounded-md bg-black/10 px-1.5 py-0.5 text-[9px] font-bold">
                   <span className={`h-2 w-2 rounded-full ${style.dot}`} />
@@ -173,6 +179,8 @@ export function TableMap({ onOpenOrder }: { onOpenOrder: (orderId: string) => vo
 
 function OpenTableSheet({ table, onClose, onOpened }: { table: DiningTable | null; onClose: () => void; onOpened: (orderId: string) => void }) {
   const openTable = useTcheStore((s) => s.openTable);
+  const byArea = useModule('mapa_ambientes');
+  const hasNfce = useModule('nfce');
   const [count, setCount] = useState(2);
   const [cpf, setCpf] = useState('');
   if (!table) return null;
@@ -192,7 +200,7 @@ function OpenTableSheet({ table, onClose, onOpened }: { table: DiningTable | nul
       title={`Abrir ${table.label}`}
       footer={<Btn block size="lg" onClick={confirm}>Abrir mesa</Btn>}
     >
-      <p className="mb-2 text-sm text-slate-500">{table.area} · {table.capacity} lugares</p>
+      <p className="mb-2 text-sm text-slate-500">{byArea && `${table.area} · `}{table.capacity} lugares</p>
       <label className="mb-2 block font-semibold">Quantas pessoas?</label>
       <div className="mb-3 flex justify-center"><Stepper value={count} onChange={setCount} max={40} /></div>
       <div className="mb-4 flex flex-wrap justify-center gap-2">
@@ -200,14 +208,15 @@ function OpenTableSheet({ table, onClose, onOpened }: { table: DiningTable | nul
           <button key={n} onClick={() => setCount(n)} className={`h-12 w-12 rounded-xl text-lg font-bold ${count === n ? 'bg-ouro text-slate-950' : 'bg-slate-200'}`}>{n}</button>
         ))}
       </div>
-      <label className="mb-1 block font-semibold">CPF na nota (opcional)</label>
-      <input
+      {hasNfce && <label htmlFor="open-table-cpf" className="mb-1 block font-semibold">CPF na nota (opcional)</label>}
+      {hasNfce && <input
+        id="open-table-cpf"
         inputMode="numeric"
         value={cpf}
         onChange={(e) => setCpf(e.target.value.replace(/[^\d.-]/g, '').slice(0, 14))}
         placeholder="000.000.000-00"
         className="min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 text-lg outline-none focus:border-ouro"
-      />
+      />}
     </Sheet>
   );
 }
@@ -216,7 +225,7 @@ function OpenTableSheet({ table, onClose, onOpened }: { table: DiningTable | nul
  * Comanda por cartão numerado: o garçom digita (ou bipa) o número do cartão.
  * Cartão livre abre a conta na hora (1 pessoa); cartão em uso abre a conta que já está nele.
  */
-function CardPanel({ onOpenOrder }: { onOpenOrder: (orderId: string) => void }) {
+function CardPanel({ onOpenOrder, canOpenNew }: { onOpenOrder: (orderId: string) => void; canOpenNew: boolean }) {
   const tables = useTcheStore((s) => s.tables);
   const orders = useTcheStore((s) => s.orders);
   const openCard = useTcheStore((s) => s.openCard);
@@ -242,7 +251,7 @@ function CardPanel({ onOpenOrder }: { onOpenOrder: (orderId: string) => void }) 
 
   return (
     <div>
-      <form
+      {canOpenNew && <form
         className="mb-4 rounded-2xl border border-slate-200 bg-surface p-3"
         onSubmit={(e) => {
           e.preventDefault();
@@ -263,7 +272,7 @@ function CardPanel({ onOpenOrder }: { onOpenOrder: (orderId: string) => void }) 
           <Btn size="lg" type="submit">Abrir</Btn>
         </div>
         <p className="mt-2 text-xs text-slate-500">Cartão livre abre a conta na hora. Cartão em uso abre a conta dele. {freeCount} cartões livres.</p>
-      </form>
+      </form>}
 
       <h2 className="mb-2 text-sm font-bold uppercase tracking-wide text-slate-500">Cartões em uso ({inUse.length})</h2>
       {inUse.length === 0 ? (

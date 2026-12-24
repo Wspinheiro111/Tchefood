@@ -98,11 +98,13 @@ export const ARTICLES_PERFIS: HelpArticle[] = [
         { q: 'Onde vejo o ponto da carne e as observações?', a: 'Aparecem em destaque no item (por exemplo "AO PONTO MENOS", adicionais e "Sem cebola").' },
         { q: 'Posso mexer em chopp?', a: 'Sim: em Chopp você registra desperdício e leitura do barril. Trocar o barril pede o PIN do gerente.' },
         { q: 'Por que não vejo Mesas ou Caixa?', a: 'O menu da cozinha tem KDS, Chopp e Painel TV.' },
+        { q: 'Minha loja não tem a tela KDS. Como fica?', a: 'Você entra direto em "Esgotados", para marcar o que acabou. Os pedidos chegam pela impressora, e quem está no salão ou no caixa toca em "Pronto" e "Entregar" na comanda e na lista de senhas.' },
       ] },
     ],
   },
   {
     id: 'ajuda-entregador',
+    modules: ['entrega_propria'],
     title: 'Dúvidas do entregador',
     summary: 'O entregador não usa o app: como funciona o cadastro e o acerto.',
     category: 'Dúvidas de cada perfil',

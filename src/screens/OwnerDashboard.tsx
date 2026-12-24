@@ -28,6 +28,8 @@ import { ownerCashOutside, type CashRange } from '../lib/cashRegister';
 import { leftover, type LeftoverReport } from '../lib/cardFees';
 import { reviewSummary, type ReviewSummary } from '../lib/reviews';
 import { ownerAlerts, type AlertTarget, type OwnerAlert } from '../lib/ownerAlerts';
+import { useModule, useOpenAppOrders } from '../lib/plans/usePlan';
+import type { KegTap } from '../types';
 import { Btn, Sheet, toast } from '../components/ui';
 import { SettingsGate, useSettingsFailure } from '../components/SettingsGate';
 
@@ -49,8 +51,10 @@ const pctLabel = (v: number) => `${v.toLocaleString('pt-BR', { maximumFractionDi
 
 /** Referência estável para o seletor quando a leitura da nuvem ainda não trouxe caixas. */
 const NO_RANGES: CashRange[] = [];
+const NO_KEGS: KegTap[] = [];
 
-export function OwnerDashboard({ onNavigate }: { onNavigate: (target: DashboardNavTarget) => void }) {
+/** `canOpen`: o destino do botão faz parte do plano da loja? (sem ela, todos) */
+export function OwnerDashboard({ onNavigate, canOpen = () => true }: { onNavigate: (target: DashboardNavTarget) => void; canOpen?: (target: DashboardNavTarget) => boolean }) {
   const [period, setPeriod] = useState<DashboardPeriod>('today');
   const now = useNow();
   const orders = useTcheStore((s) => s.orders);
@@ -62,7 +66,8 @@ export function OwnerDashboard({ onNavigate }: { onNavigate: (target: DashboardN
   const loyaltyCustomers = useTcheStore((s) => s.loyaltyCustomers);
   const cashbackLedger = useTcheStore((s) => s.cashbackLedger);
   const staff = useTcheStore((s) => s.staff);
-  const kegTaps = useTcheStore((s) => s.kegTaps);
+  const hasChopp = useModule('chopp');
+  const kegTaps = useTcheStore((s) => (hasChopp ? s.kegTaps : NO_KEGS));
   const cashSessions = useTcheStore((s) => s.cashSessions);
   const cloudCashRanges = useTcheStore((s) => s.cloudCashRanges ?? NO_RANGES);
   const reviews = useTcheStore((s) => s.reviews);
@@ -73,9 +78,18 @@ export function OwnerDashboard({ onNavigate }: { onNavigate: (target: DashboardN
   const tenant = useTcheStore((s) => s.tenant);
   const deliveryRecords = useDeliveryOrders((s) => s.orders);
   const deliveryErrors = useDeliveryOrders((s) => s.lastErrors);
+  // Função que o plano da loja não tem não aparece no painel.
+  const hasFees = useModule('taxas_recebiveis');
+  const hasReviews = useModule('avaliacao');
+  const hasCashback = useModule('cashback');
+  const hasWinback = useModule('cliente_sumido');
+  const hasFraudPanel = useModule('antifraude');
+  const hasAppModule = useModule('delivery_apps');
+  const openAppOrders = useOpenAppOrders();
+  const hasApps = hasAppModule || openAppOrders;
   // O painel é "ao vivo": busca os pedidos dos apps enquanto está aberto (as telas de
   // Delivery e da TV não ficam montadas na Retaguarda).
-  useDeliveryPolling();
+  useDeliveryPolling(undefined, hasApps);
 
   const marketplace = useMemo<MarketplaceSale[]>(
     () =>
@@ -114,7 +128,7 @@ export function OwnerDashboard({ onNavigate }: { onNavigate: (target: DashboardN
         products,
         kegTaps,
         reviewHoldOrderIds: orders.filter((o) => (o.status === 'OPEN' || o.status === 'PAYING') && getReviewHold(o.id)).map((o) => o.id),
-        marketplaceErrors: Object.entries(deliveryErrors).map(([ch, error]) => ({
+        marketplaceErrors: Object.entries(hasApps ? deliveryErrors : {}).map(([ch, error]) => ({
           label: DELIVERY_CHANNEL_CATALOG[ch as keyof typeof DELIVERY_CHANNEL_CATALOG]?.label ?? ch,
           error: error ?? '',
         })),
@@ -125,7 +139,7 @@ export function OwnerDashboard({ onNavigate }: { onNavigate: (target: DashboardN
         // Só avisa em loja que já usa o caixa; quem nunca abriu um não recebe o aviso todo dia.
         cashOutside: ownerCashOutside(payments, cashSessions, shiftStartBrasilia(now), now, cloudCashRanges),
       }),
-    [now, orders, tables, products, kegTaps, deliveryErrors, marketplace, cloud, rejected, outbox, syncStatus, ix, payments, cashSessions, cloudCashRanges],
+    [now, orders, tables, products, kegTaps, hasApps, deliveryErrors, marketplace, cloud, rejected, outbox, syncStatus, ix, payments, cashSessions, cloudCashRanges],
   );
 
   return (
@@ -153,15 +167,15 @@ export function OwnerDashboard({ onNavigate }: { onNavigate: (target: DashboardN
         </div>
       </div>
 
-      <AlertStrip alerts={alerts} onNavigate={onNavigate} />
+      <AlertStrip alerts={alerts} onNavigate={onNavigate} canOpen={canOpen} />
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <DayCard period={period} overview={overview} now={now} />
-        <DeliveriesCard d={deliveries} onOpen={() => onNavigate('delivery')} />
+        <DayCard period={period} overview={overview} now={now} wide={!hasApps} />
+        {hasApps && <DeliveriesCard d={deliveries} onOpen={() => onNavigate('delivery')} />}
       </div>
 
       <SettingsGate store={useOwnerSettings} what="as metas, taxas e comissões salvas">
-        <LeftoverCard r={left} badge={PERIOD_LABEL[period]} onSetup={() => onNavigate('fees')} />
+        {hasFees && <LeftoverCard r={left} badge={PERIOD_LABEL[period]} onSetup={() => onNavigate('fees')} />}
       </SettingsGate>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -196,7 +210,7 @@ export function OwnerDashboard({ onNavigate }: { onNavigate: (target: DashboardN
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="O cliente volta?" badge={PERIOD_LABEL[period]}>
+        {(hasCashback || hasWinback) && <Card title="O cliente volta?" badge={PERIOD_LABEL[period]}>
           <div className="grid grid-cols-2 gap-3">
             <Stat value={ret.returningPct === null ? '—' : pctLabel(ret.returningPct)} label="das compras identificadas foram de quem já era cliente" />
             <Stat value={String(ret.newCustomers)} label="clientes novos" />
@@ -205,11 +219,11 @@ export function OwnerDashboard({ onNavigate }: { onNavigate: (target: DashboardN
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 text-xs text-slate-500">
             <span>Conta os clientes que deram o WhatsApp no cashback. Quanto mais clientes identificados, mais certo o número.</span>
-            {ret.lapsed > 0 && <Btn variant="gold" className="!min-h-0 py-1.5 text-sm" onClick={() => onNavigate('crm')}>Chamar de volta</Btn>}
+            {hasWinback && ret.lapsed > 0 && <Btn variant="gold" className="!min-h-0 py-1.5 text-sm" onClick={() => onNavigate('crm')}>Chamar de volta</Btn>}
           </div>
-        </Card>
+        </Card>}
 
-        <RatingCard r={rating} badge={PERIOD_LABEL[period]} />
+        {hasReviews && <RatingCard r={rating} badge={PERIOD_LABEL[period]} />}
 
         <Card title="Quanto cancelei?" badge={PERIOD_LABEL[period]}>
           {cancel.itemsCanceled === 0 && cancel.discounts === 0 && cancel.ordersCanceled === 0 && cancel.serviceFeeRemoved === 0 ? (
@@ -228,7 +242,7 @@ export function OwnerDashboard({ onNavigate }: { onNavigate: (target: DashboardN
                   {cancel.byManager
                     .map((m) => `${staff.find((s) => s.id === m.manager_id)?.name ?? 'Gerente'} (${m.count} · ${formatBRL(m.value)})`)
                     .join(', ')}
-                  . Detalhes na aba Anti-Fraude.
+                  .{hasFraudPanel && ' Detalhes na aba Anti-Fraude.'}
                 </p>
               )}
             </>
@@ -255,7 +269,7 @@ const ALERT_STYLE: Record<OwnerAlert['tone'], { box: string; icon: typeof Info }
   info: { box: 'border-l-slate-400', icon: Info },
 };
 
-function AlertStrip({ alerts, onNavigate }: { alerts: OwnerAlert[]; onNavigate: (t: DashboardNavTarget) => void }) {
+function AlertStrip({ alerts, onNavigate, canOpen }: { alerts: OwnerAlert[]; onNavigate: (t: DashboardNavTarget) => void; canOpen: (t: DashboardNavTarget) => boolean }) {
   if (alerts.length === 0) return null;
   return (
     <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3" aria-label="Avisos">
@@ -270,7 +284,7 @@ function AlertStrip({ alerts, onNavigate }: { alerts: OwnerAlert[]; onNavigate: 
                 <div className="text-xs text-slate-600">{a.detail}</div>
               </div>
             </div>
-            {a.action && (
+            {a.action && canOpen(a.action.target) && (
               <Btn variant="secondary" className="self-start !min-h-0 py-1.5 text-sm" onClick={() => onNavigate(a.action!.target)}>
                 {a.action.label}
               </Btn>
@@ -426,7 +440,7 @@ function RankList({ title, rows, tone, empty }: { title: string; rows: Array<{ p
 // "Como está o dia?"
 // ---------------------------------------------------------------------------
 
-function DayCard({ period, overview, now }: { period: DashboardPeriod; overview: ReturnType<typeof dayOverview>; now: Date }) {
+function DayCard({ period, overview, now, wide }: { period: DashboardPeriod; overview: ReturnType<typeof dayOverview>; now: Date; wide: boolean }) {
   const goals = useOwnerSettings((s) => s.dailyGoals);
   const goalsFailed = useSettingsFailure(useOwnerSettings) !== null; // o aviso com o motivo fica no cartão das taxas, logo abaixo
   const [editGoal, setEditGoal] = useState(false);
@@ -437,7 +451,7 @@ function DayCard({ period, overview, now }: { period: DashboardPeriod; overview:
     period === 'today' ? `vs ${WEEKDAY_LABEL[weekday]!.toLowerCase()} passada` : period === 'yesterday' ? 'vs mesmo dia da semana anterior' : 'vs período anterior';
   const up = overview.changePct !== null && overview.changePct >= 0;
   return (
-    <Card title={period === 'today' ? 'Como está o dia?' : 'Como foi o período?'} badge={PERIOD_LABEL[period]} className="lg:col-span-2">
+    <Card title={period === 'today' ? 'Como está o dia?' : 'Como foi o período?'} badge={PERIOD_LABEL[period]} className={wide ? 'lg:col-span-3' : 'lg:col-span-2'}>
       <div className="flex flex-wrap items-baseline gap-3">
         <div className="text-4xl font-black tabular-nums">{formatBRL(overview.sales)}</div>
         {overview.changePct !== null && (

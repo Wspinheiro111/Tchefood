@@ -5,6 +5,10 @@ import { ROLE_LABEL } from '../lib/catalog';
 import { NAV_ACCESS } from '../lib/navAccess';
 import { DEFAULT_PERMISSIONS, PERMISSIONS, PERMISSION_LABEL } from '../lib/permissions';
 import { BACKOFFICE_HELP, HELP_ARTICLES } from '../lib/help/articles';
+import { usePlanTabs } from '../lib/plans/backofficeTabs';
+import { storeModules } from '../lib/plans/modules';
+import { useNavKeys } from '../lib/plans/usePlan';
+import { isDemoStore, useTcheStore } from '../store/useTcheStore';
 import { AUDIENCES, AUDIENCE_LABEL, CATEGORIES, type Audience, type HelpArticle, type HelpBlock } from '../lib/help/types';
 
 const MATRIX_ROLES: ReadonlyArray<UserRole> = ['OWNER', 'MANAGER', 'CASHIER', 'WAITER', 'KITCHEN'];
@@ -65,6 +69,27 @@ function MatrixTable({ head, rows }: { head: string[]; rows: Array<{ label: stri
   );
 }
 
+/** Quem vê o quê, só com o que o plano da loja tem. */
+function MenuMatrix() {
+  const inPlan = useNavKeys();
+  return (
+    <MatrixTable
+      head={MATRIX_ROLES.map((r) => ROLE_LABEL[r])}
+      rows={NAV_ACCESS.filter((n) => n.roles.length > 0 && inPlan.has(n.key)).map((n) => ({ label: n.label, cells: MATRIX_ROLES.map((r) => n.roles.includes(r)) }))}
+    />
+  );
+}
+
+function BackofficeMatrix() {
+  const inPlan = usePlanTabs();
+  return (
+    <MatrixTable
+      head={['Dono', 'Gerente', 'Caixa']}
+      rows={BACKOFFICE_HELP.filter((t) => inPlan.has(t.key)).map((t) => ({ label: t.label, note: t.about, cells: [t.roles.includes('OWNER'), t.roles.includes('MANAGER'), t.roles.includes('CASHIER')] }))}
+    />
+  );
+}
+
 function Block({ b }: { b: HelpBlock }) {
   switch (b.t) {
     case 'p': return <p className="leading-relaxed text-slate-700">{b.text}</p>;
@@ -99,13 +124,7 @@ function Block({ b }: { b: HelpBlock }) {
           ))}
         </div>
       );
-    case 'menuMatrix':
-      return (
-        <MatrixTable
-          head={MATRIX_ROLES.map((r) => ROLE_LABEL[r])}
-          rows={NAV_ACCESS.filter((n) => n.roles.length > 0).map((n) => ({ label: n.label, cells: MATRIX_ROLES.map((r) => n.roles.includes(r)) }))}
-        />
-      );
+    case 'menuMatrix': return <MenuMatrix />;
     case 'permMatrix':
       return (
         <MatrixTable
@@ -113,13 +132,7 @@ function Block({ b }: { b: HelpBlock }) {
           rows={PERMISSIONS.map((p) => ({ label: PERMISSION_LABEL[p], cells: MATRIX_ROLES.map((r) => r === 'OWNER' || DEFAULT_PERMISSIONS[p].includes(r)) }))}
         />
       );
-    case 'backofficeMatrix':
-      return (
-        <MatrixTable
-          head={['Dono', 'Gerente', 'Caixa']}
-          rows={BACKOFFICE_HELP.map((t) => ({ label: t.label, note: t.about, cells: [t.roles.includes('OWNER'), t.roles.includes('MANAGER'), t.roles.includes('CASHIER')] }))}
-        />
-      );
+    case 'backofficeMatrix': return <BackofficeMatrix />;
   }
 }
 
@@ -141,8 +154,11 @@ export function HelpCenter({ user, onClose }: { user?: Pick<StaffUser, 'role'> |
     return () => window.removeEventListener('keydown', stop, true);
   }, []);
 
-  const results = useMemo(() => searchArticles(HELP_ARTICLES, query, audience), [query, audience]);
-  const article = openId ? HELP_ARTICLES.find((a) => a.id === openId) : undefined;
+  // Ajuda só do que a loja tem: artigo de função fora do plano não aparece.
+  const modules = useTcheStore((s) => storeModules(s, isDemoStore(s)));
+  const articles = useMemo(() => HELP_ARTICLES.filter((a) => !a.modules || modules === null || a.modules.some((m) => modules.includes(m))), [modules]);
+  const results = useMemo(() => searchArticles(articles, query, audience), [articles, query, audience]);
+  const article = openId ? articles.find((a) => a.id === openId) : undefined;
   const open = (id: string) => { setOpenId(id); try { window.scrollTo(0, 0); } catch { /* sem rolagem (testes) */ } };
 
   return (
@@ -176,7 +192,7 @@ export function HelpCenter({ user, onClose }: { user?: Pick<StaffUser, 'role'> |
             <nav aria-label="Veja também" className="space-y-2 border-t border-slate-200 pt-4">
               <h3 className="font-bold text-slate-900">Veja também</h3>
               {article.related.map((id) => {
-                const r = HELP_ARTICLES.find((x) => x.id === id);
+                const r = articles.find((x) => x.id === id);
                 if (!r) return null;
                 return (
                   <button key={id} type="button" onClick={() => open(id)} className="flex min-h-touch w-full items-center justify-between rounded-xl border border-slate-200 px-3 text-left font-medium active:bg-slate-100">
@@ -213,6 +229,7 @@ export function HelpCenter({ user, onClose }: { user?: Pick<StaffUser, 'role'> |
               </button>
             ))}
           </div>
+          {articles.length < HELP_ARTICLES.length && <p className="mb-4 text-sm text-slate-500">A ajuda mostra as funções do plano da sua loja. Um texto pode citar um botão que só existe em outro plano.</p>}
           {results.length === 0 && <p className="rounded-xl bg-slate-100 p-4 text-slate-600">Nada encontrado. Tente outra palavra ou escolha "Todos".</p>}
           {CATEGORIES.map((c) => {
             const list = results.filter((a) => a.category === c);

@@ -9,7 +9,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTcheStore, type PullSource, type PullStatus } from '../../store/useTcheStore';
 import { flushOutbox, needsRefresh, recordKeys, refreshDevice, withRequestTimeout, type FetchLike, type SyncConfig } from './supabaseSync';
 export { REQUEST_TIMEOUT_MS } from './supabaseSync';
-import { fetchCloudSnapshot } from './cloudPull';
+import { fetchCloudSnapshot, fetchStorePlan } from './cloudPull';
 import { fetchCloudOrders, missingCatalog, orderIdsToReconcile, missingHalves, missingModifiers, reconcileWindow, skippedMessage } from './orderPull';
 import { dueNfceCalls, dueNfceOrders, nfceCallNow, requestNfceEmission } from './nfceEmission';
 import type { CloudSession } from '../../store/useTcheStore';
@@ -130,6 +130,7 @@ export function resetPullLoopForTests(): void {
   pullLoop.clear();
   ordersRoundRan.clear();
   refundPull = null;
+  planPull = null;
   for (const l of roundListeners) l();
 }
 
@@ -309,6 +310,27 @@ async function pullRefunds(tenantId: string, session: { url: string; email: stri
     useTcheStore.getState().setRefundError(out.changesOk && out.reopened ? null : REFUND_PULL_ERROR);
   } catch {
     // Sem leitura agora: tenta de novo na próxima rodada.
+  }
+}
+
+/** Última leitura do plano da loja, por loja e sessão (uma por minuto no laço). */
+let planPull: { key: string; at: number } | null = null;
+function planPullDue(key: string, nowMs: number): boolean {
+  return !planPull || planPull.key !== key || nowMs - planPull.at >= PULL_EVERY_MS;
+}
+
+/**
+ * Plano da loja (quais funções ela tem). À parte da fila, das contas e dos cadastros: a falha daqui não segura
+ * nem aparece nelas, e a falha delas não segura esta. Sem resposta, vale o último plano lido.
+ */
+async function pullPlan(tenantId: string, session: { url: string; email: string; tenant_id: string }, cfg: SyncConfig, fetchFn: FetchLike): Promise<void> {
+  if (!sameStore(tenantId, cfg)) return;
+  planPull = { key: sessionKey(tenantId, session), at: Date.now() };
+  try {
+    const plan = await fetchStorePlan(cfg, fetchFn);
+    if (sameStore(tenantId, cfg)) useTcheStore.getState().setStorePlan(plan);
+  } catch {
+    // Nuvem sem a migration, sem internet ou resposta estranha: tenta de novo em um minuto.
   }
 }
 
@@ -495,11 +517,12 @@ async function startRound(fetchFn: FetchLike, pull: 'due' | 'force' | 'never'): 
   const wantsPull = due.catalog || due.orders;
   const tenantId = state.tenant.id;
   const wantsRefunds = force || (pull === 'due' && refundPullDue(sessionKey(tenantId, session), nowMs));
+  const wantsPlan = force || (pull === 'due' && planPullDue(sessionKey(tenantId, session), nowMs));
   // NFC-e real: só nas rodadas normais; a preparação da cobrança (never) só sobe a fila.
   const wantsNfce = pull !== 'never' && dueNfceOrders(state, Date.now(), 1).length > 0;
-  if (state.outbox.length === 0 && !wantsPull && !wantsRefunds && !wantsNfce) return;
+  if (state.outbox.length === 0 && !wantsPull && !wantsRefunds && !wantsPlan && !wantsNfce) return;
   running = true;
-  const round = runRound(session, trackCloudReachability(withRequestTimeout(fetchFn), generation), due, force, wantsRefunds, tenantId, pull !== 'never');
+  const round = runRound(session, trackCloudReachability(withRequestTimeout(fetchFn), generation), due, force, { refunds: wantsRefunds, plan: wantsPlan }, tenantId, pull !== 'never');
   current = round;
   try {
     await round;
@@ -508,12 +531,14 @@ async function startRound(fetchFn: FetchLike, pull: 'due' | 'force' | 'never'): 
   }
 }
 
-async function runRound(session: NonNullable<ReturnType<typeof useTcheStore.getState>['cloud']>, fetchFn: FetchLike, due: PullDue, force: boolean, wantsRefunds: boolean, tenantId: string, nfce = true): Promise<void> {
+async function runRound(session: NonNullable<ReturnType<typeof useTcheStore.getState>['cloud']>, fetchFn: FetchLike, due: PullDue, force: boolean, wants: { refunds: boolean; plan: boolean }, tenantId: string, nfce = true): Promise<void> {
   try {
     const cfg = await sendAndPull(session, fetchFn, due, force);
     // À parte da fila e dos cadastros: roda mesmo com evento preso na fila ou com a leitura dos cadastros falhando.
     if (getStorageStatus() !== 'ok') return; // o armazenamento ficou bloqueado durante a rodada: não segue para as próximas etapas
-    if (cfg && wantsRefunds) await pullRefunds(tenantId, session, cfg, fetchFn);
+    if (cfg && wants.refunds) await pullRefunds(tenantId, session, cfg, fetchFn);
+    if (getStorageStatus() !== 'ok') return;
+    if (cfg && wants.plan) await pullPlan(tenantId, session, cfg, fetchFn);
     // NFC-e real das contas que já subiram inteiras (conta com evento na fila ou recusado fica de fora).
     if (getStorageStatus() !== 'ok') return;
     if (cfg && nfce) await emitDueNfce(cfg, session, fetchFn);

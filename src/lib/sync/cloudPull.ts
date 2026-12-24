@@ -38,6 +38,7 @@ import type {
   SyncEvent,
   Tenant,
 } from '../../types';
+import type { StorePlan } from '../plans/modules';
 import { isCloudPhotoPath, reconcilePhoto } from '../productPhoto';
 import type { FetchLike, SyncConfig } from './supabaseSync';
 
@@ -591,4 +592,29 @@ export async function fetchServerOrderBalance(cfg: SyncConfig, fetchFn: FetchLik
   const cents = Math.round(Number(row.remaining_balance) * 100);
   if (!Number.isSafeInteger(cents) || cents < 0 || typeof row.status !== 'string') throw new Error('Não foi possível ler a conta no servidor: resposta incompleta.');
   return { balanceCents: cents, status: row.status };
+}
+
+const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+
+/**
+ * Plano da loja e módulos dele (tchefood_store_plan, db/schema_planos_modulos.sql). Leitura à parte dos
+ * cadastros: uma não segura a outra. Resposta fora do formato é falha (o aparelho segue com o último plano).
+ */
+export async function fetchStorePlan(cfg: SyncConfig, fetchFn: FetchLike): Promise<StorePlan> {
+  const res = await fetchFn(`${root(cfg)}/rpc/tchefood_store_plan`, { method: 'POST', headers: headers(cfg), body: '{}' });
+  if (!res.ok) throw new Error(`Não foi possível ler o plano da loja: ${await readError(res)}`);
+  const b = JSON.parse((await res.text()) || 'null') as Record<string, unknown> | null;
+  const bad = () => new Error('Não foi possível ler o plano da loja: resposta incompleta.');
+  if (!b || typeof b.tenant_id !== 'string' || !(b.modules === null || strings(b.modules)) || !Array.isArray(b.plans)) throw bad();
+  const plans = (b.plans as Array<Record<string, unknown> | null>).map((p) => {
+    if (!p || typeof p.id !== 'string' || typeof p.name !== 'string' || !strings(p.modules)) throw bad();
+    return { id: p.id, name: p.name, modules: p.modules };
+  });
+  return {
+    tenant_id: b.tenant_id,
+    plan_id: typeof b.plan_id === 'string' ? b.plan_id : null,
+    plan_name: typeof b.plan_name === 'string' ? b.plan_name : null,
+    modules: b.modules && b.modules.length > 0 ? b.modules : null,
+    plans,
+  };
 }
