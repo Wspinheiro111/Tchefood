@@ -44,6 +44,9 @@ export default {
       '8xl': ['4.8rem', { lineHeight: '1' }],
       '9xl': ['6.4rem', { lineHeight: '1' }],
     },
+    // `text-base` é só o tamanho da letra. A cor `base` (branco) fica para fundo e borda: sem isto, a classe também
+    // pintava o texto de branco, e campos sem cor própria (o "Motivo" do gerente) ficavam invisíveis.
+    textColor: ({ theme }) => Object.fromEntries(Object.entries(theme('colors')).filter(([nome]) => nome !== 'base')),
     // Hierarquia sóbria: o mais pesado passa a ser o negrito, sem "black".
     fontWeight: { thin: '100', extralight: '200', light: '300', normal: '400', medium: '500', semibold: '600', bold: '700', extrabold: '700', black: '700' },
     extend: {
