@@ -414,6 +414,7 @@ function setup(opts: {
         return (opts.payment ?? (async () => approvedPayment()))(id);
       },
     },
+    planHasTerminal: async () => true,
   };
   return { ctx, store, calls };
 }
@@ -474,6 +475,26 @@ describe('point-charge: criação', () => {
     await expect(startCharge(ctx, { ...terminal, online: false }, input({ idempotency_key: 'outra-chave-1' }))).rejects.toMatchObject({ code: 'terminal_inactive' });
     expect(calls.create).toHaveLength(1);
     expect(store.rows.filter((r) => r.status !== 'cancelled')).toHaveLength(1);
+  });
+
+  it('plano sem maquininha: cobrança nova recusada antes de falar com o Mercado Pago, com a chave presa; a já criada segue até o fim', async () => {
+    let inPlan = false;
+    let listed = 0;
+    const { ctx, store, calls } = setup({ terminals: async () => { listed += 1; return [{ provider: 'mercado_pago_point', externalTerminalId: MP_TERMINAL, operatingMode: 'pdv', externalStoreId: null, externalPosId: null }]; } });
+    ctx.planHasTerminal = async () => inPlan;
+    await expect(startCharge(ctx, terminal, input({ idempotency_key: 'sem-plano-1' }))).rejects.toMatchObject({ code: 'plan_without_terminal', httpStatus: 409, message: expect.stringContaining('Nada foi cobrado') });
+    expect(listed).toBe(0);
+    expect(calls.create).toHaveLength(0);
+    expect(store.rows).toEqual([expect.objectContaining({ idempotency_key: 'sem-plano-1', status: 'cancelled', raw_status: 'voided_before_send' })]);
+    // Cobrança criada no plano com maquininha; a loja troca de plano com o cliente na frente da Point.
+    inPlan = true;
+    const first = await startCharge(ctx, terminal, input());
+    inPlan = false;
+    expect((await startCharge(ctx, terminal, input())).status).toBe(first.status);
+    expect(await pollCharge(ctx, store.rows.find((r) => r.idempotency_key === KEY)!)).toMatchObject({ status: 'PENDING' });
+    expect(calls.create).toHaveLength(1);
+    await expect(startCharge(ctx, terminal, input({ idempotency_key: 'sem-plano-2' }))).rejects.toMatchObject({ code: 'plan_without_terminal' });
+    expect(calls.create).toHaveLength(1);
   });
 
   it('mesma chave em duas requisições juntas: recusa por conferência só vale com a chave presa no banco; no máximo uma ordem externa (auditoria #59 r6 P1-02)', async () => {

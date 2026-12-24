@@ -201,7 +201,11 @@ describe('Focus: status e erros', () => {
 
 class MemoryRepo implements NfceRepository {
   doc: NfceDocumentRow | null = null;
+  nfceInPlan = true;
   constructor(public src: NfceSource) {}
+  async saleHasNfce() {
+    return this.nfceInPlan;
+  }
   async loadSource(tenantId: string, orderId: string) {
     return tenantId === TENANT && orderId === ORDER ? this.src : null;
   }
@@ -305,6 +309,38 @@ describe('emitNfce', () => {
       expect(empty.doc).toBeNull();
       expect(calls).toHaveLength(0);
     }
+  });
+
+  it('venda feita num plano sem NFC-e: nota nova é recusada sem gravar nem transmitir, mesmo sem token configurado', async () => {
+    for (const token of [source().tenant.focus_nfe_token, null]) {
+      const repo = new MemoryRepo(source({ tenant: { ...source().tenant, focus_nfe_token: token } }));
+      repo.nfceInPlan = false;
+      const { calls, focus } = fakeFocus([{ status: 201, body: AUTHORIZED }]);
+      const r = await emitNfce({ repo, environment: 'homologacao', focus, sha256Hex }, { tenantId: TENANT, orderId: ORDER });
+      expect(r.httpStatus).toBe(422);
+      expect(r.body).toMatchObject({ status: 'invalid', authorized: false, access_key: null, message: 'Esta venda foi feita num plano sem NFC-e. Nenhuma nota foi emitida.' });
+      expect(repo.doc).toBeNull();
+      expect(calls).toHaveLength(0);
+      // O aparelho entende a recusa como problema a mostrar, nunca como nota autorizada.
+      expect(parseEmitResponse(r.httpStatus, JSON.stringify(r.body))).toEqual({ kind: 'invalid', httpStatus: 422, message: 'Esta venda foi feita num plano sem NFC-e. Nenhuma nota foi emitida.' });
+    }
+  });
+
+  it('loja que mudou para um plano sem NFC-e termina a nota que já existe: consulta, processamento e reenvio da rejeitada', async () => {
+    const repo = new MemoryRepo(source());
+    const { calls, focus } = fakeFocus([
+      { status: 422, body: { status: 'erro_autorizacao', mensagem_sefaz: 'NCM' } },
+      { status: 202, body: { status: 'processando_autorizacao' } },
+      { status: 200, body: AUTHORIZED },
+    ]);
+    const deps = { repo, environment: 'homologacao' as const, focus, sha256Hex };
+    expect((await emitNfce(deps, { tenantId: TENANT, orderId: ORDER })).body.status).toBe('rejected');
+    repo.nfceInPlan = false;
+    expect((await emitNfce(deps, { tenantId: TENANT, orderId: ORDER, consultOnly: true })).body.status).toBe('rejected');
+    expect((await emitNfce(deps, { tenantId: TENANT, orderId: ORDER })).body.status).toBe('processing');
+    expect((await emitNfce(deps, { tenantId: TENANT, orderId: ORDER })).body).toMatchObject({ status: 'authorized', access_key: KEY });
+    expect((await emitNfce(deps, { tenantId: TENANT, orderId: ORDER })).body.status).toBe('authorized');
+    expect(calls.map((c) => c.method)).toEqual(['POST', 'POST', 'GET']);
   });
 
   it('consulta de rejeitada não reenvia', async () => {
@@ -712,7 +748,7 @@ describe('Codex #63: endereço de contingência rejeitada não sobrevive ao reen
   it('o repositório real zera authorized_at e issuer_address ao reservar o reenvio da rejeitada', async () => {
     let updated: Record<string, unknown> | null = null;
     const chain = { eq: () => chain, select: () => chain, maybeSingle: async () => ({ data: { id: 'd1' }, error: null }) };
-    const db = { from: () => ({ update: (v: Record<string, unknown>) => { updated = v; return chain; } }) };
+    const db = { rpc: async () => ({ data: null, error: null }), from: () => ({ update: (v: Record<string, unknown>) => { updated = v; return chain; } }) };
     await supabaseNfceRepository(db).claimRejected('d1', 1, 'h', {}, {});
     expect(updated).toMatchObject({ status: 'processing', transmissions: 2, authorized_at: null, issuer_address: null, access_key: null, protocol: null, qrcode_url: null });
   });
@@ -851,7 +887,7 @@ describe('auditoria do #63 (r16): consulta de nota autorizada com chave inválid
   it('A verificar: reservar o reenvio da rejeitada zera também danfe_path e xml_path (repositório real e de teste)', async () => {
     let updated: Record<string, unknown> | null = null;
     const chain = { eq: () => chain, select: () => chain, maybeSingle: async () => ({ data: { id: 'd1' }, error: null }) };
-    const db = { from: () => ({ update: (v: Record<string, unknown>) => { updated = v; return chain; } }) };
+    const db = { rpc: async () => ({ data: null, error: null }), from: () => ({ update: (v: Record<string, unknown>) => { updated = v; return chain; } }) };
     await supabaseNfceRepository(db).claimRejected('d1', 1, 'h', {}, {});
     expect(updated).toMatchObject({ danfe_path: null, xml_path: null });
     const repo = new MemoryRepo(source());

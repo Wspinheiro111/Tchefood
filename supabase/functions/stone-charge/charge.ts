@@ -111,6 +111,8 @@ export interface TerminalRecord {
 export interface ChargeContext {
   store: StoneChargeStore;
   provider: PaymentTerminalProvider;
+  /** O plano da loja inclui a maquininha integrada (módulo tef)? Só a cobrança NOVA pergunta. */
+  planHasTerminal: () => Promise<boolean>;
   /** Relógio local (ms desde 1970), só para o prazo de espera depois de um encerramento e de um envio sem resposta. */
   nowMs?: () => number;
 }
@@ -290,6 +292,9 @@ export async function startCharge(ctx: ChargeContext, terminal: TerminalRecord, 
   }
   if (!req.staff_id) throw new ChargeInputError('invalid_staff', 'Informe quem está cobrando.', 403);
   if (terminal.online !== true) throw new ChargeInputError('terminal_inactive', 'Esta maquininha está desativada na loja. Nada foi cobrado: ative na Retaguarda ou use outra.', 409);
+  // Plano sem maquininha integrada: recusa comercial, antes de gravar ou enviar. O que já foi criado (ramo acima), consulta,
+  // encerramento e conferência seguem em qualquer plano.
+  if (!(await ctx.planHasTerminal())) throw new ChargeInputError('plan_without_terminal', 'O plano desta loja não inclui a maquininha integrada. Nada foi cobrado: receba de outra forma.', 409);
   let inserted: StoneChargeRow;
   try {
     inserted = await ctx.store.open({ idempotency_key: req.idempotency_key, terminal_id: terminal.id, staff_id: req.staff_id });

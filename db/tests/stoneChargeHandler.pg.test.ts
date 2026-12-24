@@ -459,6 +459,32 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     }
   });
 
+  it('plano da loja sem maquininha: cobrança nova recusada sem gravar nem enviar e a reserva pode ser solta; a já criada vai até o fim', async () => {
+    const plan = (id: string) => sql(`INSERT INTO store_subscriptions (tenant_id, plan_id, monthly_price, status, billing_day, contact_name, contact_phone)
+      VALUES ('${A}', '${id}', 99, 'ACTIVE', 10, 'Contato', '5532210000') ON CONFLICT (tenant_id) DO UPDATE SET plan_id = EXCLUDED.plan_id`);
+    try {
+      plan('salao-pro');
+      const open = setup(1000);
+      expect(await call('Bearer jwt-a', open.create)).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+      plan('bistro');
+      const c = setup(1000);
+      const before = fake.creates.length;
+      const res = await call('Bearer jwt-a', c.create);
+      expect(res).toMatchObject({ status: 409, body: { error: 'plan_without_terminal' } });
+      expect(res.body.message).toContain('Nada foi cobrado');
+      expect(fake.creates.length).toBe(before);
+      expect(sql(`SELECT count(*) FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('0');
+      expect(sql(`SELECT tchefood_release_payment_claim('${c.k}', '${STAFF}', '${token(c.k)}', 'recusada')`, { tenant: A })).not.toBe('');
+      // A cobrança aberta antes da troca: a repetição não manda outra, e o pagamento do cliente é aprovado.
+      expect(await call('Bearer jwt-a', open.create)).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+      setOrder(orderOf(open.k), approvedOver(open.k, 1000));
+      expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: open.k })).toMatchObject({ status: 200, body: { status: 'APPROVED' } });
+      expect(fake.creates.length).toBe(before);
+    } finally {
+      sql(`DELETE FROM store_subscriptions WHERE tenant_id = '${A}'`);
+    }
+  });
+
   it('NSU maior que a coluna nunca é cortado: vai para a conferência (GPT P2-76-05)', async () => {
     const c = setup(1000);
     await call('Bearer jwt-a', c.create);

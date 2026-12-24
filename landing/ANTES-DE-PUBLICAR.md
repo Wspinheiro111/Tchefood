@@ -37,7 +37,7 @@ Edite `pendencias-lancamento.json` e rode `npm run lista` para atualizar as tabe
 | Compras pelo XML da NF-e e estoque | O estoque só soma as compras: ainda não baixa com a venda. | Falta |
 | Várias unidades num painel só | Painel consolidado não existe. | Falta |
 | Alerta de cancelamento no WhatsApp do dono | O registro existe, mas nenhuma mensagem é enviada. Falta o provedor de WhatsApp. | Falta |
-| Funções separadas por plano | O sistema não separa funções por plano: hoje uma loja no plano de R$ 99 enxerga a NFC-e, o cardápio 3D e a tela da cozinha. | Falta |
+| Funções separadas por plano | A separação por plano está pronta no código (telas, servidor e painel). Falta aplicar as migrations dos planos no Supabase, publicar as funções de NFC-e e de cobrança e conferir com uma loja de cada plano. | Falta |
 
 ## Depende de terceiros
 

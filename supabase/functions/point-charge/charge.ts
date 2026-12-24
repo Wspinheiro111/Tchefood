@@ -254,6 +254,8 @@ export interface ChargeContext {
   store: ChargeStore;
   provider: PaymentTerminalProvider;
   payments: PaymentDetailsSource;
+  /** O plano da loja inclui a maquininha integrada (módulo tef)? Só a cobrança NOVA pergunta. */
+  planHasTerminal: () => Promise<boolean>;
   /** Relógio monotônico local (ms), só para medir quanto a barreira demorou a responder. Padrão: performance.now(). */
   monotonicMs?: () => number;
   /** Prazo da conferência da Point na lista do Mercado Pago (padrão TERMINAL_CHECK_TIMEOUT_MS). */
@@ -731,6 +733,9 @@ export async function startCharge(ctx: ChargeContext, terminal: TerminalRecord, 
   // que é da equipe ativa da loja).
   if (!req.staff_id) throw new ChargeInputError('invalid_staff', 'Informe quem está cobrando.', 403);
   const staffId = req.staff_id;
+  // Plano sem maquininha integrada: recusa comercial, com a chave presa como nas outras. O que já foi criado (ramo acima),
+  // consulta, encerramento, conferência e estorno seguem em qualquer plano.
+  if (!(await ctx.planHasTerminal())) return refuseBeforeReserve(ctx, terminal, req, staffId, new ChargeInputError('plan_without_terminal', 'O plano desta loja não inclui a maquininha integrada. Nada foi cobrado: receba de outra forma.', 409));
   const inactive = () => new ChargeInputError('terminal_inactive', 'Esta Point está desativada na loja. Nada foi cobrado: ative na aba Point Smart ou use outra maquininha.', 409);
   if (terminal.online !== true) return refuseBeforeReserve(ctx, terminal, req, staffId, inactive());
   try {

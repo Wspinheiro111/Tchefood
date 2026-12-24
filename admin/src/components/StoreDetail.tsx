@@ -1,15 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowLeft, Copy, KeyRound, MessageCircle } from 'lucide-react';
-import { AdminApiError, type AdminClient, type Charge, type DeviceAccountResult, type PaymentMethod, type Plan, type StoreDetail as Detail, type SubscriptionStatus } from '../lib/api';
+import { AdminApiError, type AdminClient, type Charge, type DeviceAccountResult, type PaymentMethod, type Plan, type PlanModulesMap, type StoreDetail as Detail, type SubscriptionStatus } from '../lib/api';
 import {
   MAX_AMOUNT_CENTS, METHOD_LABEL, STATUS_LABEL, addDays, chargeMessage, contactNameError, dateBr, dateTimeBr, daysBetween, formatCnpj, formatPhone, money, monthBr,
   monthStart, moneyInputError, parseMoneyInput, priceInput, suggestedDeviceEmail, textLength, toCents, validMonthInput, validPhone, whatsappLink,
 } from '../lib/format';
+import PlanModules, { PlanChangeNotice } from './PlanModules';
 import { Aviso, Campo, Erro, Numero, Selo, errorText, useLoad, useOnVisible } from './ui';
 
 export default function StoreDetail({ client, tenantId, today, onBack }: { client: AdminClient; tenantId: string; today: string; onBack: () => void }) {
   const { data, error, reload } = useLoad<Detail>(() => client.store(tenantId), [client, tenantId, today]);
   const plans = useLoad<Plan[]>(() => client.plans(), [client]);
+  const modules = useLoad<PlanModulesMap>(() => client.planModules(), [client]);
   // Aba que volta a ficar visível relê a loja: o que outra aba ou outra pessoa mudou aparece
   // (formulários abertos não são apagados; cada um trata a loja relida).
   useOnVisible(reload);
@@ -41,7 +43,13 @@ export default function StoreDetail({ client, tenantId, today, onBack }: { clien
             <Numero titulo="Pedidos em 30 dias" valor={String(data.orders_30d)} />
             <Numero titulo="Equipe ativa" valor={String(data.staff_active)} />
           </div>
-          <SubscriptionForm client={client} detail={data} plans={plans.data ?? []} today={today} onChanged={reload} />
+          <SubscriptionForm client={client} detail={data} plans={plans.data ?? []} modules={modules.data} today={today} onChanged={reload} />
+          <PlanModules
+            map={modules.data}
+            error={modules.error}
+            planId={data.subscription?.plan_id ?? null}
+            planName={plans.data?.find((p) => p.id === data.subscription?.plan_id)?.name ?? null}
+          />
           {data.subscription && <DeviceAccount client={client} detail={data} onChanged={reload} />}
           {data.subscription && <ChargesSection client={client} detail={data} today={today} onChanged={reload} />}
           <section className="card space-y-2">
@@ -87,7 +95,7 @@ function paymentLinkError(link: string): string | null {
   return /^https:\/\/\S+$/.test(l) && l.length <= 500 ? null : 'O link de pagamento precisa começar com https://, sem espaços, com até 500 caracteres.';
 }
 
-function SubscriptionForm({ client, detail, plans, today, onChanged }: { client: AdminClient; detail: Detail; plans: Plan[]; today: string; onChanged: () => void }) {
+function SubscriptionForm({ client, detail, plans, modules, today, onChanged }: { client: AdminClient; detail: Detail; plans: Plan[]; modules: PlanModulesMap | null; today: string; onChanged: () => void }) {
   const s = detail.subscription;
   const initial = () => ({
     planId: s?.plan_id ?? 'salao-pro',
@@ -278,6 +286,7 @@ function SubscriptionForm({ client, detail, plans, today, onChanged }: { client:
         <Campo rotulo="Observações"><input className="campo" value={f.notes} onChange={set('notes')} /></Campo>
       </div>
       <Campo rotulo="Motivo da alteração (obrigatório)"><input className="campo" aria-label="Motivo" minLength={MOTIVO_MIN} value={f.reason} onChange={set('reason')} placeholder="ex.: cliente pediu para trocar o vencimento" /></Campo>
+      <PlanChangeNotice map={modules} from={s?.plan_id ?? null} to={f.planId} />
       {avisoCobrancas && <Aviso>{avisoCobrancas}</Aviso>}
       {avisoTeste && <Aviso>{avisoTeste}</Aviso>}
       <Erro>{erro}</Erro>

@@ -4,6 +4,7 @@
  * (cliente do chamador com RLS, service role) e um Pagar.me falso.
  */
 import type { PaymentTerminalProvider } from '../../../server/shared/paymentTerminal.ts';
+import { tenantHasModule } from '../../../server/shared/storePlan.ts';
 import { ChargeInputError, ChargeRefusedError, cancelCharge, pollCharge, reconcileCharge, startCharge, validKey, validateCancel, validateReconcile, type ChargeContext, type CreateInput, type TerminalRecord } from './charge.ts';
 import { supabaseStoneStore, type SupabaseLike } from './repository.ts';
 
@@ -88,7 +89,7 @@ export async function handleStoneCharge(req: Request, deps: StoneChargeDeps): Pr
   if (!secretKey) return json({ error: 'not_configured', message: 'Stone sem Secret Key nesta loja.' }, 412);
 
   try {
-    const ctx: ChargeContext = { store: supabaseStoneStore(admin, tenantId), provider: deps.provider(secretKey), nowMs: deps.nowMs };
+    const ctx: ChargeContext = { store: supabaseStoneStore(admin, tenantId), provider: deps.provider(secretKey), nowMs: deps.nowMs, planHasTerminal: () => tenantHasModule(admin, tenantId, 'tef') };
     if (action === 'create') return json(await startCharge(ctx, terminal!, body as unknown as CreateInput), 200);
     if (action === 'reconcile') return json(await reconcileCharge(ctx, body as { idempotency_key: unknown }), 200);
     const row = await ctx.store.findByKey(key);
