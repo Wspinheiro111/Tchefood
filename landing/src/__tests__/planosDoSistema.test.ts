@@ -3,10 +3,11 @@
  * a mesma lista que o banco usa). Trocar uma função de plano só de um lado quebra aqui.
  */
 import { describe, expect, it } from 'vitest';
-import { MODULES, MODULE_IDS, PLANS, type ModuleId } from '../../../src/lib/plans/modules';
-import { PLANOS } from '../lib/config';
+import { MODULES, MODULE_IDS, modulesOfPlan, PLANS, type ModuleId } from '../../../src/lib/plans/modules';
+import { PLANOS, rotuloPlano } from '../lib/config';
+import { PERGUNTAS } from '../lib/faq';
 import { GRUPOS_FUNCOES } from '../lib/funcionalidades';
-import { NOME_TEF } from '../lib/pagamentos';
+import { NOME_MAQUININHA_SEPARADA, NOME_TEF } from '../lib/pagamentos';
 
 describe('página de vendas × funções do sistema por plano', () => {
   it('os planos têm o mesmo id e o mesmo nome', () => {
@@ -37,6 +38,7 @@ describe('página de vendas × funções do sistema por plano', () => {
     'Pedidos do iFood no mesmo sistema': 'delivery_apps',
     '99Food, Keeta, Aiqfome, Anota AI e outros': 'delivery_apps',
     [NOME_TEF]: 'tef',
+    [NOME_MAQUININHA_SEPARADA]: null,
     'NFC-e modelo 65 (SEFAZ-RS)': 'nfce',
     'Compras pelo XML da NF-e e estoque': 'compras_estoque',
     'Controle de caixa com fechamento às cegas': null,
@@ -67,6 +69,22 @@ describe('página de vendas × funções do sistema por plano', () => {
     // Nada sobrando: função que saiu da página sai daqui também.
     const titulos = funcoes.map((f) => f.titulo);
     expect([...Object.keys(NA_PAGINA), ...FALTA_CONSTRUIR].filter((t) => !titulos.includes(t))).toEqual([]);
+  });
+
+  it('o registro da maquininha separada é só do plano sem a integrada, como no sistema', () => {
+    const funcoes = GRUPOS_FUNCOES.flatMap((g) => g.funcoes);
+    expect(funcoes.filter((f) => f.soNestePlano).map((f) => f.titulo)).toEqual([NOME_MAQUININHA_SEPARADA]);
+    // No sistema quem decide é o módulo `tef`: a maquininha separada existe só no plano que não o tem.
+    expect(PLANS.filter((p) => !modulesOfPlan(p.id).includes('tef')).map((p) => p.id)).toEqual(['bistro']);
+    expect(PLANOS.filter((p) => p.recursos.includes(NOME_MAQUININHA_SEPARADA)).map((p) => p.id)).toEqual(['bistro']);
+    expect(rotuloPlano('bistro', true)).toBe('No plano Bistrô & Lancheria');
+  });
+
+  it('a página avisa a regra da nota integrada no Rio Grande do Sul para quem usa a maquininha separada', () => {
+    const r = PERGUNTAS.find((q) => q.p === 'Funciona com a minha maquininha?')!.r;
+    expect(r).toContain('número do comprovante');
+    expect(r).toContain('confirme com o seu contador');
+    expect(r).not.toContain('só pagamento em dinheiro');
   });
 
   it('todo módulo está na página, menos os dois que o plano de R$ 199 ganhou depois dela', () => {

@@ -208,7 +208,7 @@ describe('Lista do lançamento', () => {
   const DO_LANCAMENTO = [
     'qr-mesa', 'cardapio-3d', 'balanca', 'totem-cobranca', 'ficha-rapida', 'barril-chopp', 'estoque', 'varias-unidades',
     'alerta-whatsapp', 'planos-no-sistema', 'ifood', 'outros-aplicativos', 'stone', 'pagbank', 'pix-maquininha',
-    'point-smart', 'nfce', 'impressora',
+    'maquininha-separada', 'point-smart', 'nfce', 'impressora',
   ];
 
   it('a trava exige todos os itens do lançamento', () => {

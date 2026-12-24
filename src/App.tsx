@@ -27,6 +27,7 @@ import { CashRegisterScreen } from './screens/CashRegisterScreen';
 import { useCloudSync } from './lib/sync/useCloudSync';
 import { setClaimAlertHandler } from './lib/payments/claimSupervisor';
 import { SmartPosSimulator } from './components/SmartPosSimulator';
+import { ExternalChargeSheet } from './components/ExternalChargeSheet';
 import { MemoryOnlyBanner, UnsavedStorageBanner } from './components/UnsavedStorageBanner';
 import { StorageGuard } from './components/StorageGuard';
 import { requestPersistentStorage } from './lib/idbStorage';
@@ -289,6 +290,7 @@ function AppBody() {
       )}
 
       <SmartPosSimulator />
+      <ExternalChargeSheet />
       <PrintSimulatorModal />
       <ToastHost />
     </div>

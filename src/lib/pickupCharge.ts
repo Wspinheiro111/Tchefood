@@ -4,7 +4,7 @@ import { round2, toCents } from './money';
 import { uuid } from './ids';
 import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, stoneAckProceeds, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, useTerminalBus, type Chassis, type ChargeRequest } from './payments/drivers';
 import { getReviewHold, setReviewHold, holdAcquirer } from './payments/reviewHolds';
-import { requirePaymentClaim } from './payments/paymentClaim';
+import { claimAcquirerOf, requirePaymentClaim } from './payments/paymentClaim';
 import { startPaymentClaim, type ClaimHandle } from './payments/claimFlow';
 import { cardReceiptLines } from './receipts';
 import { formatPickupNumber, pickupReceipt } from './kiosk';
@@ -65,7 +65,11 @@ export async function chargePickupOrder(params: {
     }
   }
 
-  const driver = createDriver({ terminal: null, chassis: params.chassis, mode: 'SMARTPOS_EMBEDDED', demoStore: isDemoStore(s) });
+  // Plano sem a maquininha integrada: cobra na maquininha da loja e registra pelo comprovante.
+  const external = !hasModule(s, 'tef');
+  // No totem não há operador para passar o cartão nem para digitar o comprovante: nada é reservado, o cliente paga no caixa.
+  if (external && s.staff.find((u) => u.id === s.currentUserId)?.role === 'KIOSK') return { status: 'ERROR', reason: 'Pague no caixa: este totem não recebe cartão nem Pix.' };
+  const driver = createDriver({ external, terminal: null, chassis: params.chassis, mode: 'SMARTPOS_EMBEDDED', demoStore: isDemoStore(s) });
   // Sem maquininha de verdade: nada é reservado, travado nem registrado como recusa.
   const unavailable = driver.chargeUnavailable?.();
   if (unavailable) return { status: 'ERROR', reason: unavailable };
@@ -82,7 +86,7 @@ export async function chargePickupOrder(params: {
   if (!lock.ok) return { status: 'ERROR', reason: lock.error };
   let claim: ClaimHandle | null = null;
   try {
-    const c = await startPaymentClaim(needsClaim, { orderId: order.id, key: idempotency_key, method: params.method, acquirer: driver.acquirer === 'PAGBANK' ? 'PAGBANK' : 'STONE', amount });
+    const c = await startPaymentClaim(needsClaim, { orderId: order.id, key: idempotency_key, method: params.method, acquirer: claimAcquirerOf(driver.acquirer), amount });
     if (!c.ok) return { status: 'ERROR', reason: c.error };
     claim = c.handle;
     const result = await driver.charge(req);
@@ -166,7 +170,8 @@ export function finishPaidPickup(orderId: string, chassis: Chassis, maskedPan: s
   if (!order) return;
   const payment = paymentId ? s.payments.find((p) => p.id === paymentId) : undefined;
   const label = `Senha ${formatPickupNumber(order.pickup_number)}`;
-  if (payment && payment.method !== 'CASH') {
+  // Maquininha separada: o comprovante do cartão saiu dela; aqui só a senha.
+  if (payment && payment.method !== 'CASH' && payment.acquirer !== 'EXTERNAL') {
     useTerminalBus.getState().enqueuePrint({ title: 'Comprovante TEF', lines: cardReceiptLines({ tenant: s.tenant, payment, tableLabel: label, maskedPan }), chassis });
   }
   printPickupReceipt(orderId, chassis);

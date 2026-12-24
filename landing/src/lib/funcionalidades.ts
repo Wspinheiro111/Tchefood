@@ -12,7 +12,7 @@
  * O resto é "pronto".
  */
 import type { PlanoId } from './config';
-import { maquininhasEFormas, NOME_TEF, TEF } from './pagamentos';
+import { maquininhasEFormas, NOME_MAQUININHA_SEPARADA, NOME_TEF, TEF } from './pagamentos';
 
 export type StatusFuncao = 'pronto' | 'implantacao';
 
@@ -20,6 +20,8 @@ export interface Funcao {
   titulo: string;
   texto: string;
   plano: PlanoId;
+  /** A função é só desse plano: o seguinte tem outra no lugar. */
+  soNestePlano?: boolean;
   status: StatusFuncao;
 }
 
@@ -217,6 +219,14 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
         texto: `O sistema manda o valor certo para ${maquininhasEFormas()}. Só baixa a conta com o comprovante da maquininha, nunca inventado.`,
         plano: TEF.plano,
         status: 'implantacao',
+      },
+      {
+        titulo: NOME_MAQUININHA_SEPARADA,
+        texto:
+          'Cobre na maquininha que você já tem e registre o número do comprovante. O mesmo comprovante não paga duas contas e, no fechamento, o caixa confere o total com o relatório da maquininha.',
+        plano: 'bistro',
+        soNestePlano: true,
+        status: 'pronto',
       },
       {
         titulo: 'NFC-e modelo 65 (SEFAZ-RS)',

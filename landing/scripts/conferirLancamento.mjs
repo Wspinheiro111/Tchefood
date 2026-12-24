@@ -52,6 +52,7 @@ export const ANUNCIOS = {
   stone: ['Stone'],
   pagbank: ['PagBank'],
   'pix-maquininha': ['Pix'],
+  'maquininha-separada': ['sua maquininha', 'maquininha que já tem', 'maquininha que você já tem', 'número do comprovante'],
   'point-smart': ['Point Smart', 'Mercado Pago'],
   nfce: ['NFC-e', 'DANFE'],
   impressora: ['impressora', 'impressão', 'impressa', 'imprime', 'térmica'],

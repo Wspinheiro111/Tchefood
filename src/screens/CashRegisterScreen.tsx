@@ -11,7 +11,8 @@ import { CASH_ROLES, selectCurrentUser, useTcheStore } from '../store/useTcheSto
 import { useTerminalBus } from '../lib/payments/drivers';
 import { formatBRL } from '../lib/money';
 import { shiftStartBrasilia } from '../lib/reports';
-import { cashOutsideSessions, cashSummary, type CashRange, closingDifference, closingReceiptLines, parseMoneyInput, validCashAmount } from '../lib/cashRegister';
+import { cashOutsideSessions, cashSummary, type CashRange, closingDifference, closingReceiptLines, externalSales, machineDifferenceText, parseMoneyInput, validCashAmount } from '../lib/cashRegister';
+import { useModule } from '../lib/plans/usePlan';
 import type { CashSession } from '../types';
 
 const SUPPLY_REASONS = ['Troco do banco', 'Troco trazido pelo gerente', 'Reforço de troco'];
@@ -83,10 +84,17 @@ export function CashRegisterScreen() {
   /** Diferença mostrada depois que o operador confirmou a contagem (fechamento cego). */
   const [pendingDiff, setPendingDiff] = useState<number | null>(null);
   const [closeAuthOpen, setCloseAuthOpen] = useState(false);
+  // Maquininha separada (plano sem a integrada): o operador digita o total do relatório dela.
+  const external = !useModule('tef');
+  const [machineRaw, setMachineRaw] = useState('');
+  /** Aviso antes de fechar: total não informado, ou diferente do que foi registrado (sem PIN, sem dizer quanto ao caixa). */
+  const [machineWarning, setMachineWarning] = useState<{ missing: true } | { missing: false; diff: number } | null>(null);
 
   const open = sessions.find((c) => c.status === 'OPEN') ?? null;
   const isManager = user?.role === 'MANAGER' || user?.role === 'OWNER';
   const summary = useMemo(() => (open ? cashSummary(open, payments, movements, now) : null), [open, payments, movements, now]);
+  const machine = useMemo(() => (open ? externalSales(open, payments, now) : null), [open, payments, now]);
+  const hasMachine = external || (machine?.count ?? 0) > 0;
   const outside = useMemo(() => cashOutsideSessions(payments, sessions, shiftStartBrasilia(now), now, cloudCashRanges), [payments, sessions, now, cloudCashRanges]);
   const name = (id: string | null) => (id ? staff.find((u) => u.id === id)?.name ?? '?' : '-');
   const history = sessions.filter((c) => c.status === 'CLOSED').slice(0, 10);
@@ -120,9 +128,18 @@ export function CashRegisterScreen() {
   };
 
   const counted = parseMoneyInput(countedRaw);
-  const confirmCount = () => {
+  const machineCounted = hasMachine && machineRaw.trim() ? parseMoneyInput(machineRaw) : null;
+  const confirmCount = (machineAccepted = false) => {
     if (!open || !validCashAmount(counted, true)) return toast.error('Informe quanto dinheiro foi contado na gaveta.');
-    const r = closeCashSession(counted, notes, null);
+    if (machineCounted !== null && !validCashAmount(machineCounted, true)) return toast.error('Total da maquininha inválido.');
+    if (hasMachine && !machineAccepted) {
+      const sold = externalSales(open, useTcheStore.getState().payments);
+      if (machineCounted === null && sold.count > 0) return setMachineWarning({ missing: true });
+      const diff = machineCounted === null ? 0 : closingDifference(machineCounted, sold.amount);
+      if (diff !== 0) return setMachineWarning({ missing: false, diff });
+    }
+    setMachineWarning(null);
+    const r = closeCashSession(counted, notes, null, machineCounted);
     if (r.ok) return finishClose(r.data);
     // Sem PIN o store só recusa por diferença; mostra a diferença agora (depois da contagem).
     const expected = cashSummary(open, useTcheStore.getState().payments, useTcheStore.getState().cashMovements).expected;
@@ -135,7 +152,9 @@ export function CashRegisterScreen() {
     setCloseOpen(false);
     setCloseAuthOpen(false);
     setPendingDiff(null);
+    setMachineWarning(null);
     setCountedRaw('');
+    setMachineRaw('');
     setNotes('');
     toast.success('Caixa fechado. Cupom de fechamento enviado para a impressora.');
     printClosing(closed);
@@ -190,7 +209,7 @@ export function CashRegisterScreen() {
           <section className="grid grid-cols-3 gap-2">
             <Btn variant="secondary" onClick={() => setSupplyOpen(true)}><ArrowDownCircle className="h-5 w-5 text-verde" /> Suprimento</Btn>
             <Btn variant="secondary" onClick={() => setWdOpen(true)}><ArrowUpCircle className="h-5 w-5 text-brasa" /> Sangria</Btn>
-            <Btn variant="danger" onClick={() => { setPendingDiff(null); setCloseOpen(true); }}><Lock className="h-5 w-5" /> Fechar</Btn>
+            <Btn variant="danger" onClick={() => { setPendingDiff(null); setMachineWarning(null); setCloseOpen(true); }}><Lock className="h-5 w-5" /> Fechar</Btn>
           </section>
           <section className="rounded-2xl border border-slate-200 bg-base p-4 shadow-sm">
             <h2 className="mb-2 font-black">Movimentos</h2>
@@ -222,6 +241,7 @@ export function CashRegisterScreen() {
               <li key={c.id} className="flex items-center gap-3 py-2 text-sm">
                 <span className="mr-auto">
                   {dateTime(c.opened_at)} → {c.closed_at ? time(c.closed_at) : '-'} · {name(c.closed_by_user_id)}
+                  {machineDifferenceText(c) && <span className={`block ${machineDifferenceText(c) === 'sem diferença' ? 'text-slate-600' : 'font-semibold text-brasa'}`}>Maquininha: {machineDifferenceText(c)}</span>}
                 </span>
                 <span className={`font-black ${(c.difference ?? 0) < 0 ? 'text-brasa' : (c.difference ?? 0) > 0 ? 'text-verde' : 'text-slate-600'}`}>
                   {(c.difference ?? 0) === 0 ? 'sem diferença' : `${(c.difference ?? 0) < 0 ? 'faltou' : 'sobrou'} ${formatBRL(Math.abs(c.difference ?? 0))}`}
@@ -280,8 +300,13 @@ export function CashRegisterScreen() {
         onClose={() => setCloseOpen(false)}
         title="Fechar caixa"
         footer={
-          pendingDiff === null ? (
-            <Btn variant="danger" block onClick={confirmCount}>Confirmar contagem</Btn>
+          machineWarning ? (
+            <div className="grid grid-cols-2 gap-2">
+              <Btn variant="secondary" onClick={() => setMachineWarning(null)}>{machineWarning.missing ? 'Digitar o total' : 'Digitar de novo'}</Btn>
+              <Btn variant="danger" onClick={() => confirmCount(true)}>{machineWarning.missing ? 'Fechar sem informar' : 'Fechar assim mesmo'}</Btn>
+            </div>
+          ) : pendingDiff === null ? (
+            <Btn variant="danger" block onClick={() => confirmCount()}>Confirmar contagem</Btn>
           ) : (
             <div className="grid grid-cols-2 gap-2">
               <Btn variant="secondary" onClick={() => setPendingDiff(null)}>Contar de novo</Btn>
@@ -291,10 +316,28 @@ export function CashRegisterScreen() {
         }
       >
         <div className="space-y-3">
-          {pendingDiff === null ? (
+          {machineWarning ? (
+            <div role="alert" className="border border-amarelo bg-amarelo/15 p-4 text-center">
+              <div className="text-lg font-black">{machineWarning.missing ? 'Falta o total da maquininha' : 'A maquininha não bateu'}</div>
+              {!machineWarning.missing && isManager && (
+                <div className="text-3xl font-black">{machineWarning.diff < 0 ? 'Faltou' : 'Sobrou'} {formatBRL(Math.abs(machineWarning.diff))}</div>
+              )}
+              <p className="mt-2 text-sm text-slate-700">
+                {machineWarning.missing
+                  ? 'Há cartão ou Pix registrado neste caixa. Tire o relatório de vendas na maquininha e digite o total. Se fechar sem informar, isso sai no cupom do fechamento.'
+                  : 'O total do relatório é diferente do que foi registrado aqui. Confira se todas as vendas foram registradas e se o relatório é deste caixa. Se fechar assim mesmo, a diferença sai no cupom e na lista do gerente.'}
+              </p>
+            </div>
+          ) : pendingDiff === null ? (
             <>
               <p className="text-sm text-slate-600">Conte todo o dinheiro da gaveta (troco incluído) e digite o total. O sistema só mostra a diferença depois.</p>
               <MoneyField label="Dinheiro contado na gaveta" value={countedRaw} onChange={setCountedRaw} autoFocus />
+              {hasMachine && (
+                <div>
+                  <MoneyField label="Total da maquininha (cartão e Pix)" value={machineRaw} onChange={setMachineRaw} />
+                  <p className="mt-1 text-sm text-slate-600">Tire na maquininha o relatório de vendas desde a abertura deste caixa{open ? ` (${dateTime(open.opened_at)})` : ''} e digite o total bruto.</p>
+                </div>
+              )}
               <label className="block">
                 <span className="text-sm font-bold text-slate-700">Observação (opcional)</span>
                 <input value={notes} onChange={(e) => setNotes(e.target.value)} className="mt-1 min-h-touch w-full rounded-xl border border-slate-300 px-3" />
@@ -335,7 +378,7 @@ export function CashRegisterScreen() {
         confirmLabel="Fechar com diferença"
         quickReasons={['Troco dado errado', 'Pagamento lançado no método errado', 'Diferença não encontrada']}
         successMessage="Caixa fechado com diferença. Proprietário avisado."
-        onSubmit={(managerPin, reason) => closeCashSession(counted, notes, { managerPin, reason })}
+        onSubmit={(managerPin, reason) => closeCashSession(counted, notes, { managerPin, reason }, machineCounted)}
         onSuccess={finishClose}
       />
     </div>

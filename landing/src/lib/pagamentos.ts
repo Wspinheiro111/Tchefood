@@ -41,5 +41,11 @@ export function maquininhasEFormas(maquininhas: Maquininha[] = TEF.maquininhas):
   return [...grupos].map(([formas, nomes]) => `${lista(nomes)}, ${formas}`).join('; ');
 }
 
+/**
+ * Plano sem TEF: a loja cobra na maquininha que já tem e registra o número do comprovante. O mesmo texto no card do
+ * plano e no título da lista de funções. Nos planos com TEF não existe: lá a cobrança é a integrada.
+ */
+export const NOME_MAQUININHA_SEPARADA = 'Registro de cartão e Pix da sua maquininha';
+
 /** O mesmo texto no card do plano e no título da lista de funções. */
 export const NOME_TEF = `Maquininha integrada (TEF): ${lista(TEF.maquininhas.map((m) => m.nome))}`;

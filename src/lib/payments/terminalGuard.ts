@@ -269,7 +269,7 @@ export function terminalUserReference(requestId: string): string {
 
 /** Mensagem ao operador para cada motivo de revisão manual. */
 export function manualReviewMessage(acquirer: AcquirerType, code: string): string {
-  const name = acquirer === 'PAGBANK' ? 'PagBank' : acquirer === 'STONE' ? 'Stone' : 'maquininha';
+  const name = acquirer === 'PAGBANK' ? 'PagBank' : acquirer === 'STONE' ? 'Stone' : acquirer === 'EXTERNAL' ? 'maquininha separada' : 'maquininha';
   return `Não foi possível confirmar o resultado na ${name} (${code}). Confira o extrato da maquininha antes de cobrar de novo.`;
 }
 

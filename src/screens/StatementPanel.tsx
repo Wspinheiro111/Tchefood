@@ -225,7 +225,7 @@ export function StatementPanel({ orderId, onCheckout }: { orderId: string; onChe
             <div key={p.id} className="flex items-center justify-between border-b border-slate-200 py-1 text-sm last:border-0">
               <span>
                 <Badge className={p.status === 'APPROVED' ? 'bg-stone text-white' : 'bg-brasa text-white'}>{p.status === 'APPROVED' ? 'Aprovado' : 'Recusado'}</Badge>{' '}
-                {p.method} · {p.acquirer} {p.card_brand ?? ''} {p.authorization_code ? `· cAut ${p.authorization_code}` : ''}
+                {p.method} · {p.acquirer === 'EXTERNAL' ? 'Maquininha separada' : p.acquirer} {p.card_brand ?? ''} {p.authorization_code ? `· cAut ${p.authorization_code}` : ''}
               </span>
               <span className="tabular-nums">{formatBRL(p.amount)}</span>
             </div>

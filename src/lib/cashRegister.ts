@@ -52,6 +52,25 @@ export function cashSummary(session: CashSession, payments: readonly Payment[], 
   };
 }
 
+/** Vendas registradas na maquininha separada (credenciadora EXTERNAL) desde a abertura do caixa. */
+export function externalSales(session: Pick<CashSession, 'opened_at' | 'closed_at'>, payments: readonly Payment[], until: Date = new Date()): { amount: number; count: number } {
+  const from = new Date(session.opened_at).getTime();
+  const end = session.closed_at ? Math.min(new Date(session.closed_at).getTime(), until.getTime()) : until.getTime();
+  const sales = payments.filter((p) => {
+    const t = new Date(p.created_at).getTime();
+    return p.acquirer === 'EXTERNAL' && p.status === 'APPROVED' && t >= from && t <= end;
+  });
+  return { amount: fromCents(sales.reduce((a, p) => a + toCents(p.amount), 0)), count: sales.length };
+}
+
+/** "faltou R$ 10,00": o relatório da maquininha tem menos do que o sistema registrou; "sobrou", mais. */
+export function machineDifferenceText(session: Pick<CashSession, 'machine_counted' | 'machine_expected' | 'machine_difference'>): string | null {
+  if (session.machine_expected == null) return null;
+  if (session.machine_counted == null) return session.machine_expected > 0 ? 'total não informado' : null;
+  const diff = session.machine_difference ?? closingDifference(session.machine_counted, session.machine_expected);
+  return diff === 0 ? 'sem diferença' : `${diff < 0 ? 'faltou' : 'sobrou'} ${formatBRL(Math.abs(diff))}`;
+}
+
 /** Diferença do fechamento: contado − esperado (negativo = faltou dinheiro). */
 export function closingDifference(counted: number, expected: number): number {
   return fromCents(toCents(counted) - toCents(expected));
@@ -137,6 +156,15 @@ export function closingReceiptLines(params: { tenant: Tenant; session: CashSessi
     const diff = session.difference ?? closingDifference(session.counted_cash, summary.expected);
     out.push(leftRight(diff < 0 ? 'FALTOU' : diff > 0 ? 'SOBROU' : 'DIFERENCA', money(Math.abs(diff))));
     if (diff !== 0) out.push(leftRight('Autorizado por', name(session.closing_authorized_by_manager_id)));
+  }
+  if (session.machine_expected != null && (session.machine_expected > 0 || session.machine_counted != null)) {
+    out.push(line, 'MAQUININHA SEPARADA', leftRight('Registrado', money(session.machine_expected)));
+    if (session.machine_counted == null) out.push(leftRight('Relatorio', 'NAO INFORMADO'));
+    else {
+      const diff = session.machine_difference ?? closingDifference(session.machine_counted, session.machine_expected);
+      out.push(leftRight('Relatorio', money(session.machine_counted)));
+      out.push(leftRight(diff < 0 ? 'FALTOU' : diff > 0 ? 'SOBROU' : 'DIFERENCA', money(Math.abs(diff))));
+    }
   }
   if (own.length) {
     out.push(line, 'MOVIMENTOS');

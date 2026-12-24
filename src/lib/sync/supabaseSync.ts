@@ -130,7 +130,7 @@ const NEVER_UPLOAD: Partial<Record<SyncEvent['table'], ReadonlyArray<string>>> =
   keg_taps: ['remaining_volume_ml'],
   // O banco calcula o esperado e a diferença no fechamento e liga o gerente pela
   // autorização gravada; o valor do aparelho nunca vale.
-  cash_sessions: ['expected_cash', 'difference', 'closing_authorized_by_manager_id'],
+  cash_sessions: ['expected_cash', 'difference', 'closing_authorized_by_manager_id', 'machine_expected', 'machine_difference'],
   // Só do aparelho: itens quitados por este pagamento e motivo da retirada local.
   payments: ['paid_item_ids', 'withdrawn_reason'],
   // A foto do produto não passa pela fila: só sendProductPhoto a grava, e só por cima da foto que este aparelho

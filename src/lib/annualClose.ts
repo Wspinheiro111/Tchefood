@@ -645,7 +645,7 @@ export function revenueByMethod(input: RevenueInput, p: YearPeriod, now: Date = 
     const rule = ruleFor(pay, input.feeRules);
     if (rule) row.fee += feeCents(pay, rule);
     // Sem taxa a descontar só conta para maquininha (Pix direto no caixa não tem taxa).
-    else if (pay.acquirer === 'STONE' || pay.acquirer === 'PAGBANK') row.noRule += amountC;
+    else if (pay.acquirer === 'STONE' || pay.acquirer === 'PAGBANK' || pay.acquirer === 'EXTERNAL') row.noRule += amountC;
   }
   for (const sale of input.marketplace) {
     if (sale.canceled) continue;
@@ -901,7 +901,7 @@ export function openPositionsAt(input: OpenPositionsInput, p: YearPeriod, now: D
       // Simulador (MOCK) e caixa (CASH_DESK) não têm repasse. Venda de anos anteriores
       // também conta: sem o prazo não dá para saber se caiu antes da posição. Só a mais
       // antiga que o maior prazo cadastrável (D+MAX_FEE_DAYS úteis) com certeza já caiu.
-      if ((pay.acquirer === 'STONE' || pay.acquirer === 'PAGBANK') && cutoff - t <= ANY_RULE_SETTLED_MS) {
+      if ((pay.acquirer === 'STONE' || pay.acquirer === 'PAGBANK' || pay.acquirer === 'EXTERNAL') && cutoff - t <= ANY_RULE_SETTLED_MS) {
         // Mesmo critério do faturamento: valor da venda, sem a gorjeta.
         const c = toCents(pay.amount);
         noRuleC += c;

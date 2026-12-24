@@ -73,7 +73,7 @@ export const RELEASE_NOT_FOUND = 'Não havia reserva no servidor para este pagam
 export const RELEASE_CLAIM_WARNING =
   'Use só se o pagamento NÃO aconteceu: nenhum dinheiro foi recebido e a maquininha não mostra aprovação. Liberar devolve o valor ao saldo livre da conta.';
 
-const ACQUIRER_LABEL: Record<string, string> = { CASH_DESK: 'Dinheiro', STONE: 'Stone', PAGBANK: 'PagBank' };
+const ACQUIRER_LABEL: Record<string, string> = { CASH_DESK: 'Dinheiro', STONE: 'Stone', PAGBANK: 'PagBank', EXTERNAL: 'Maquininha separada' };
 const METHOD_LABEL: Record<string, string> = { CASH: 'Dinheiro', CREDIT: 'Crédito', DEBIT: 'Débito', PIX: 'Pix' };
 
 interface ReleaseProps {

@@ -58,14 +58,16 @@ const orderOf = (id: string) => st().orders.find((o) => o.id === id)!;
 const buttons = () => screen.queryAllByRole('button').map((b) => b.textContent ?? '');
 
 describe('fechar a conta', () => {
-  it('R$ 99: conta inteira em dinheiro, sem dividir, sem maquininha e sem nota; a conta fecha', async () => {
+  it('R$ 99: conta inteira, sem dividir e sem nota; cartão e Pix sem escolher maquininha integrada; em dinheiro a conta fecha', async () => {
     see('bistro');
     const id = openTab();
     act(() => void st().startCheckout(id));
     render(<CheckoutScreen orderId={id} onBack={noop} onClosed={noop} />);
     const text = buttons().join(' | ');
-    expect(text).toMatch(/Dinheiro/);
-    expect(text).not.toMatch(/Crédito|Débito|Pix|Partes iguais|Por item|Valor livre/i);
+    for (const m of ['Crédito', 'Débito', 'Pix', 'Dinheiro']) expect(text).toContain(m);
+    expect(text).not.toMatch(/Partes iguais|Por item|Valor livre|TEF|SmartPOS|Enviar para maquininha/i);
+    expect(document.body.textContent).toContain('Você cobra na maquininha da loja');
+    fireEvent.click(screen.getByRole('button', { name: 'Dinheiro' }));
     const total = orderOf(id).remaining_balance;
     fireEvent.click(screen.getAllByRole('button').find((b) => /^(Cobrar|Receber)/.test(b.textContent ?? ''))!);
     await vi.waitFor(() => expect(orderOf(id)).toMatchObject({ status: 'CLOSED', paid_amount: total, nfce_status: 'DISPENSADA' }));
@@ -96,6 +98,7 @@ describe('fechar a conta', () => {
     });
     render(<CheckoutScreen orderId={id} onBack={noop} onClosed={noop} />);
     see('bistro');
+    fireEvent.click(screen.getByRole('button', { name: 'Dinheiro' }));
     fireEvent.click(screen.getAllByRole('button').find((b) => /^(Cobrar|Receber)/.test(b.textContent ?? ''))!);
     await vi.waitFor(() => expect(orderOf(id)).toMatchObject({ status: 'CLOSED', remaining_balance: 0 }));
   });
@@ -108,7 +111,9 @@ async function sellPickup() {
   fireEvent.change(search, { target: { value: simple().code } });
   fireEvent.keyDown(search, { key: 'Enter' });
   fireEvent.click(within(screen.getByRole('complementary', { name: 'Conta' })).getByRole('button', { name: /Cobrar e gerar senha/ }));
-  fireEvent.click(within(screen.getByRole('complementary', { name: 'Cobrança' })).getByRole('button', { name: /^(Cobrar|Receber) R\$/ }));
+  const charge = within(screen.getByRole('complementary', { name: 'Cobrança' }));
+  fireEvent.click(charge.getByRole('button', { name: /Dinheiro/ }));
+  fireEvent.click(charge.getByRole('button', { name: /^(Cobrar|Receber) R\$/ }));
   const order = await vi.waitFor(() => {
     const o = st().orders.find((x) => !had.has(x.id) && x.pickup_number !== null && x.status === 'CLOSED');
     expect(o).toBeTruthy();
@@ -174,7 +179,8 @@ describe('comanda e PDV sem a tela da cozinha', () => {
     expect(bill.getByRole('button', { name: /Entrega/ })).toBeTruthy();
     fireEvent.click(bill.getByRole('button', { name: /Cobrar e gerar senha/ }));
     const charge = within(screen.getByRole('complementary', { name: 'Cobrança' }));
-    expect(charge.queryByRole('button', { name: /Crédito|Débito|Pix/ })).toBeNull();
+    expect(charge.getAllByRole('button', { name: /Crédito|Débito|Pix/ })).toHaveLength(3);
+    fireEvent.click(charge.getByRole('button', { name: /Dinheiro/ }));
     fireEvent.click(charge.getByRole('button', { name: /^(Cobrar|Receber) R\$/ }));
     const order = await vi.waitFor(() => {
       const o = st().orders.find((x) => x.pickup_number !== null && x.status === 'CLOSED');

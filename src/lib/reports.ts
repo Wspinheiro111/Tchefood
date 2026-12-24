@@ -224,7 +224,14 @@ export function shiftKpis(orders: readonly Order[], payments: readonly Payment[]
   };
 }
 
-export type ReconKey = 'STONE' | 'PAGBANK' | 'MERCADO_PAGO' | 'CASH_DESK';
+/** EXTERNAL: maquininha separada da loja (cartão e Pix registrados pelo comprovante). */
+export type ReconKey = 'STONE' | 'PAGBANK' | 'MERCADO_PAGO' | 'EXTERNAL' | 'CASH_DESK';
+
+/** Linha da conciliação de cada pagamento; o que não é de maquininha conhecida fica na gaveta do caixa. */
+export const reconKeyOf = (acquirer: Payment['acquirer']): ReconKey =>
+  acquirer === 'STONE' || acquirer === 'PAGBANK' || acquirer === 'MERCADO_PAGO' || acquirer === 'EXTERNAL' ? acquirer : 'CASH_DESK';
+
+export const RECON_LABEL: Record<ReconKey, string> = { STONE: 'Stone', PAGBANK: 'PagBank', MERCADO_PAGO: 'Mercado Pago', EXTERNAL: 'Maquininha separada', CASH_DESK: 'Dinheiro / Caixa' };
 export type ReconMethod = 'CREDIT' | 'DEBIT' | 'PIX' | 'CASH' | 'VOUCHER';
 
 export interface ReconRow {
@@ -241,17 +248,19 @@ export function reconciliation(payments: readonly Payment[], period: ShiftPeriod
     STONE: { acquirer: 'STONE', cnpj: '16501555000157', byMethod: { CREDIT: 0, DEBIT: 0, PIX: 0, CASH: 0, VOUCHER: 0 }, total: 0, count: 0 },
     PAGBANK: { acquirer: 'PAGBANK', cnpj: '08561701000101', byMethod: { CREDIT: 0, DEBIT: 0, PIX: 0, CASH: 0, VOUCHER: 0 }, total: 0, count: 0 },
     MERCADO_PAGO: { acquirer: 'MERCADO_PAGO', cnpj: '10573521000191', byMethod: { CREDIT: 0, DEBIT: 0, PIX: 0, CASH: 0, VOUCHER: 0 }, total: 0, count: 0 },
+    EXTERNAL: { acquirer: 'EXTERNAL', cnpj: null, byMethod: { CREDIT: 0, DEBIT: 0, PIX: 0, CASH: 0, VOUCHER: 0 }, total: 0, count: 0 },
     CASH_DESK: { acquirer: 'CASH_DESK', cnpj: null, byMethod: { CREDIT: 0, DEBIT: 0, PIX: 0, CASH: 0, VOUCHER: 0 }, total: 0, count: 0 },
   };
   const cents: Record<ReconKey, Record<ReconMethod, number>> = {
     STONE: { CREDIT: 0, DEBIT: 0, PIX: 0, CASH: 0, VOUCHER: 0 },
     PAGBANK: { CREDIT: 0, DEBIT: 0, PIX: 0, CASH: 0, VOUCHER: 0 },
     MERCADO_PAGO: { CREDIT: 0, DEBIT: 0, PIX: 0, CASH: 0, VOUCHER: 0 },
+    EXTERNAL: { CREDIT: 0, DEBIT: 0, PIX: 0, CASH: 0, VOUCHER: 0 },
     CASH_DESK: { CREDIT: 0, DEBIT: 0, PIX: 0, CASH: 0, VOUCHER: 0 },
   };
   for (const p of payments) {
     if (p.status !== 'APPROVED' || !inShiftPeriod(p.created_at, period)) continue;
-    const key: ReconKey = p.acquirer === 'STONE' || p.acquirer === 'PAGBANK' || p.acquirer === 'MERCADO_PAGO' ? p.acquirer : 'CASH_DESK';
+    const key = reconKeyOf(p.acquirer);
     cents[key][p.method] += toCents(p.amount);
     rows[key].count += 1;
   }
@@ -263,8 +272,8 @@ export function reconciliation(payments: readonly Payment[], period: ShiftPeriod
     }
     rows[k].total = fromCents(total);
   }
-  // Linha do Mercado Pago só quando houve venda na Point (lojas sem Point veem o mesmo de antes).
-  return rows.MERCADO_PAGO.count > 0 ? [rows.STONE, rows.PAGBANK, rows.MERCADO_PAGO, rows.CASH_DESK] : [rows.STONE, rows.PAGBANK, rows.CASH_DESK];
+  // Linhas do Mercado Pago e da maquininha separada só quando houve venda nelas (as outras lojas veem o mesmo de antes).
+  return [rows.STONE, rows.PAGBANK, ...[rows.MERCADO_PAGO, rows.EXTERNAL].filter((r) => r.count > 0), rows.CASH_DESK];
 }
 
 /**
@@ -330,8 +339,7 @@ export interface ReconMovements {
   writeOffs: { total: number; count: number };
 }
 
-const ACQUIRER_CNPJ: Record<ReconKey, string | null> = { STONE: '16501555000157', PAGBANK: '08561701000101', MERCADO_PAGO: '10573521000191', CASH_DESK: null };
-const reconKey = (p: Payment): ReconKey => (p.acquirer === 'STONE' || p.acquirer === 'PAGBANK' || p.acquirer === 'MERCADO_PAGO' ? p.acquirer : 'CASH_DESK');
+const ACQUIRER_CNPJ: Record<ReconKey, string | null> = { STONE: '16501555000157', PAGBANK: '08561701000101', MERCADO_PAGO: '10573521000191', EXTERNAL: null, CASH_DESK: null };
 
 /**
  * Conciliação por movimento (auditoria GPT r10 P2-01/P2-02 e r11 P2-01/P2-03). Venda e estorno são movimentos
@@ -353,7 +361,7 @@ export function reconciliationMovements(
   period: ShiftPeriod = currentShiftPeriod(),
   opts: { serverPayments?: readonly ServerPointPayment[] | null; logs?: readonly AuditLog[] } = {},
 ): ReconMovements {
-  const keys: ReconKey[] = ['STONE', 'PAGBANK', 'MERCADO_PAGO', 'CASH_DESK'];
+  const keys: ReconKey[] = ['STONE', 'PAGBANK', 'MERCADO_PAGO', 'EXTERNAL', 'CASH_DESK'];
   const methods: ReconMethod[] = ['CREDIT', 'DEBIT', 'PIX', 'CASH', 'VOUCHER'];
   const zero = () => Object.fromEntries(methods.map((m) => [m, 0])) as Record<ReconMethod, number>;
   const sales = Object.fromEntries(keys.map((k) => [k, zero()])) as Record<ReconKey, Record<ReconMethod, number>>;
@@ -399,7 +407,7 @@ export function reconciliationMovements(
     here.add(p.id);
     if (p.withdrawn_reason !== undefined) continue;
     if (p.status !== 'APPROVED' && p.status !== 'REFUNDED') continue;
-    visit({ id: p.id, acquirer: reconKey(p), method: p.method, cents: toCents(p.amount), createdAt: p.created_at, nsu: p.nsu, amount: p.amount, refundedHere: p.status === 'REFUNDED' });
+    visit({ id: p.id, acquirer: reconKeyOf(p.acquirer), method: p.method, cents: toCents(p.amount), createdAt: p.created_at, nsu: p.nsu, amount: p.amount, refundedHere: p.status === 'REFUNDED' });
   }
   // Pagamento da Point que só o servidor tem (outro aparelho): entra uma vez, pelo id.
   for (const r of server.values()) {
@@ -432,10 +440,10 @@ export function reconciliationMovements(
     woCents += writeOffCents(l);
     woCount += 1;
   }
-  // Linha do Mercado Pago só quando houve venda ou estorno na Point no período.
-  const mp = rows.MERCADO_PAGO.salesCount + rows.MERCADO_PAGO.refundsCount > 0;
+  // Linhas do Mercado Pago e da maquininha separada só quando houve venda ou estorno nelas no período.
+  const extra = [rows.MERCADO_PAGO, rows.EXTERNAL].filter((r) => r.salesCount + r.refundsCount > 0);
   return {
-    rows: mp ? [rows.STONE, rows.PAGBANK, rows.MERCADO_PAGO, rows.CASH_DESK] : [rows.STONE, rows.PAGBANK, rows.CASH_DESK],
+    rows: [rows.STONE, rows.PAGBANK, ...extra, rows.CASH_DESK],
     totals: { gross: fromCents(tot.gross), refunds: fromCents(tot.refunds), net: fromCents(tot.gross - tot.refunds), salesCount: tot.salesCount, refundsCount: tot.refundsCount },
     undatedRefunds: { total: fromCents(undatedCents), count: undated.length, payments: undated },
     cloudRefunds: loaded ? 'LOADED' : 'NOT_LOADED',

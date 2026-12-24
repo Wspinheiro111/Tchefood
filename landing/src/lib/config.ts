@@ -2,7 +2,7 @@
  * Configuração comercial da landing page.
  * Tudo que o Will precisa trocar antes de publicar fica AQUI (as maquininhas ficam em pagamentos.ts).
  */
-import { NOME_TEF } from './pagamentos';
+import { NOME_MAQUININHA_SEPARADA, NOME_TEF } from './pagamentos';
 
 /** Número do WhatsApp comercial no formato internacional, só dígitos (ex.: 5551999998888). */
 export const WHATSAPP_NUMERO = '5555996538255'; // (55) 99653-8255 — W9 Sistemas
@@ -94,6 +94,7 @@ export const PLANOS: Plano[] = [
       'Delivery próprio com taxa por bairro',
       'Pedido com senha, para comer aqui ou levar',
       'Happy hour, combos e esgotado em um toque',
+      NOME_MAQUININHA_SEPARADA,
       'Controle de caixa com fechamento às cegas',
       'Equipe com PIN e permissões por perfil',
       'Relatórios de vendas e caixa',
@@ -146,9 +147,13 @@ export const PLANOS: Plano[] = [
   },
 ];
 
-/** Em que planos a função está, do jeito que a página mostra ao lado de cada uma. Cada plano inclui o anterior. */
-export function rotuloPlano(id: PlanoId): string {
+/**
+ * Em que planos a função está, do jeito que a página mostra ao lado de cada uma. Cada plano inclui o anterior,
+ * menos quando a função é só daquele plano (`soNele`: o plano seguinte tem outra no lugar).
+ */
+export function rotuloPlano(id: PlanoId, soNele = false): string {
   const i = PLANOS.findIndex((p) => p.id === id);
+  if (soNele) return `No plano ${PLANOS[i].nome}`;
   if (i === 0) return 'Em todos os planos';
   return `${i === PLANOS.length - 1 ? 'No plano' : 'A partir do plano'} ${PLANOS[i].nome}`;
 }

@@ -37,7 +37,12 @@ export const CLAIM_OFFLINE_ERROR =
   'Loja conectada à nuvem: todo pagamento é reservado no servidor antes; sem conexão não dá para receber neste aparelho. Confira a internet e tente de novo. Nada foi recebido.';
 
 export type ClaimMethod = 'CASH' | 'CREDIT' | 'DEBIT' | 'PIX';
-export type ClaimAcquirer = 'CASH_DESK' | 'STONE' | 'PAGBANK';
+export type ClaimAcquirer = 'CASH_DESK' | 'STONE' | 'PAGBANK' | 'EXTERNAL';
+
+/** Credenciadora da reserva de uma cobrança em maquininha, pela do driver que vai cobrar. */
+export function claimAcquirerOf(driverAcquirer: string): Exclude<ClaimAcquirer, 'CASH_DESK'> {
+  return driverAcquirer === 'PAGBANK' || driverAcquirer === 'EXTERNAL' ? driverAcquirer : 'STONE';
+}
 
 /** Mensagem de cada recusa do banco (SQLSTATE de tchefood_claim_payment). */
 export const CLAIM_ERRORS: Record<string, string> = {
@@ -51,6 +56,7 @@ export const CLAIM_ERRORS: Record<string, string> = {
   TF010: CLAIM_REQUIRED_ERROR,
   TF011: 'Reserva em andamento (outro aparelho): ainda não pode ser liberada.',
   TF014: 'A maquininha Stone devolveu um retorno desta cobrança que ainda não foi resolvido no aparelho que cobrou. A reserva continua: resolva a pendência na conta, no aparelho da maquininha.',
+  TF015: 'O plano desta loja tem a maquininha integrada: aguarde o aparelho atualizar o plano e cobre por ela. Nada foi recebido.',
 };
 
 /** TF011 numa reserva que este aparelho fez: o prazo dela foi renovado pela cobrança daqui. */

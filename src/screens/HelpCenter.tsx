@@ -156,7 +156,7 @@ export function HelpCenter({ user, onClose }: { user?: Pick<StaffUser, 'role'> |
 
   // Ajuda só do que a loja tem: artigo de função fora do plano não aparece.
   const modules = useTcheStore((s) => storeModules(s, isDemoStore(s)));
-  const articles = useMemo(() => HELP_ARTICLES.filter((a) => !a.modules || modules === null || a.modules.some((m) => modules.includes(m))), [modules]);
+  const articles = useMemo(() => HELP_ARTICLES.filter((a) => (!a.modules || modules === null || a.modules.some((m) => modules.includes(m))) && (!a.withoutModule || (modules !== null && !modules.includes(a.withoutModule)))), [modules]);
   const results = useMemo(() => searchArticles(articles, query, audience), [articles, query, audience]);
   const article = openId ? articles.find((a) => a.id === openId) : undefined;
   const open = (id: string) => { setOpenId(id); try { window.scrollTo(0, 0); } catch { /* sem rolagem (testes) */ } };

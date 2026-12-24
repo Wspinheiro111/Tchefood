@@ -53,6 +53,7 @@ Edite `pendencias-lancamento.json` e rode `npm run lista` para atualizar as tabe
 
 | Na página | O que falta | Situação |
 | --- | --- | --- |
+| Registro de cartão e Pix da sua maquininha | Aplicar a migration no Supabase e testar numa loja de verdade: registrar pelo comprovante e fechar o caixa com o relatório da maquininha. | Falta |
 | Point Smart | Publicar a função no servidor e testar com a maquininha física. | Falta |
 | NFC-e modelo 65 (SEFAZ-RS) | Publicar a função no servidor e emitir em homologação na Focus NFe com certificado A1 e CSC. | Falta |
 | Comanda em impressora térmica 58 e 80 mm | Imprimir pelo aplicativo Android numa impressora de verdade, de rede e Bluetooth. | Falta |

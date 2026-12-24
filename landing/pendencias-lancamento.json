@@ -106,6 +106,13 @@
       "estado": "falta"
     },
     {
+      "id": "maquininha-separada",
+      "grupo": "testar",
+      "naPagina": "Registro de cartão e Pix da sua maquininha",
+      "falta": "Aplicar a migration no Supabase e testar numa loja de verdade: registrar pelo comprovante e fechar o caixa com o relatório da maquininha.",
+      "estado": "falta"
+    },
+    {
       "id": "point-smart",
       "grupo": "testar",
       "naPagina": "Point Smart",

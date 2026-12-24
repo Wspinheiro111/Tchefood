@@ -58,7 +58,7 @@ export interface ClaimHandle {
 
 const NONE: ClaimHandle = { settle: () => undefined, noCharge: () => undefined, leave: () => undefined, beforeRegister: async () => ({ ok: true }) };
 
-const ACQUIRER_NAME: Record<string, string> = { STONE: 'Stone', PAGBANK: 'PagBank', MERCADO_PAGO: 'Mercado Pago', CASH_DESK: 'Dinheiro' };
+const ACQUIRER_NAME: Record<string, string> = { STONE: 'Stone', PAGBANK: 'PagBank', MERCADO_PAGO: 'Mercado Pago', CASH_DESK: 'Dinheiro', EXTERNAL: 'Maquininha separada' };
 
 function mismatchReason(claimed: ClaimAcquirer, got: string): string {
   return `A maquininha respondeu como ${ACQUIRER_NAME[got] ?? got}, mas a reserva foi para ${ACQUIRER_NAME[claimed] ?? claimed}: confira a maquininha antes de registrar.`;

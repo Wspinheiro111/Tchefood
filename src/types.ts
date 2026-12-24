@@ -23,7 +23,8 @@ export type ItemStatus = 'PENDING' | 'PREPARING' | 'READY' | 'DELIVERED' | 'CANC
 export type ProductionSector = 'KITCHEN' | 'BAR' | 'GRILL' | 'DESSERT' | 'NONE';
 export type PaymentMethod = 'CREDIT' | 'DEBIT' | 'PIX' | 'VOUCHER' | 'CASH';
 export type PaymentStatus = 'PENDING' | 'APPROVED' | 'DECLINED' | 'REFUNDED';
-export type AcquirerType = 'STONE' | 'PAGBANK' | 'MERCADO_PAGO' | 'MOCK' | 'CASH_DESK';
+/** EXTERNAL = maquininha separada: o caixa cobra nela e registra pelo comprovante (db/schema_maquininha_separada.sql). */
+export type AcquirerType = 'STONE' | 'PAGBANK' | 'MERCADO_PAGO' | 'MOCK' | 'CASH_DESK' | 'EXTERNAL';
 export type OperationMode = 'SMARTPOS_EMBEDDED' | 'TEF_POS_WIRELESS';
 
 /** Valores aceitos em order_items.origin (VARCHAR(20)). */
@@ -772,6 +773,12 @@ export interface CashSession {
   closing_notes: string | null;
   /** Gerente que autorizou fechar com diferença. */
   closing_authorized_by_manager_id: UUID | null;
+  /** Maquininha separada: total do relatório dela, digitado no fechamento (null = não informado; ausente = loja com a integrada). */
+  machine_counted?: number | null;
+  /** Soma dos pagamentos registrados na maquininha separada neste caixa. Na nuvem quem calcula é o banco. */
+  machine_expected?: number | null;
+  /** Informado − registrado. Só avisa: não pede PIN. */
+  machine_difference?: number | null;
 }
 
 /** SUPPLY = suprimento (entra dinheiro); WITHDRAWAL = sangria/retirada (sai dinheiro, com PIN de gerente). */

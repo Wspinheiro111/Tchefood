@@ -37,7 +37,7 @@ export const PERGUNTAS: Pergunta[] = [
   },
   {
     p: 'Funciona com a minha maquininha?',
-    r: `A cobrança integrada (TEF) funciona com ${maquininhasEFormas()}. Está disponível ${minuscula(rotuloPlano(TEF.plano))} e é ativada na implantação com a conta da sua loja. Sem a maquininha integrada, o sistema registra só pagamento em dinheiro.`,
+    r: `A cobrança integrada (TEF) funciona com ${maquininhasEFormas()}. Está disponível ${minuscula(rotuloPlano(TEF.plano))} e é ativada na implantação com a conta da sua loja. No plano ${PLANOS[0].nome} você cobra na maquininha que já tem e registra o cartão ou o Pix pelo número do comprovante. Atenção: no Rio Grande do Sul, quem emite NFC-e na venda presencial precisa da maquininha integrada à nota. Se a sua loja emite nota, mesmo por outro sistema, confirme com o seu contador antes de escolher esse plano.`,
   },
   {
     p: 'E se a internet cair no meio do movimento?',

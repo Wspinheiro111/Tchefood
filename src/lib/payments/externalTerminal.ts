@@ -1,0 +1,86 @@
+/**
+ * Maquininha separada: o sistema não fala com ela. A cobrança abre a janela do caixa (ExternalChargeSheet), que pede para
+ * passar o valor na maquininha da loja e devolve o que o operador viu: aprovou (com os números do comprovante), não passou,
+ * ou aprovou sem o comprovante na mão (conferência do gerente). O resto do caminho é o de toda maquininha: reserva no
+ * servidor antes, trava da conta durante a cobrança, resultado incerto nunca é cobrado de novo sozinho.
+ */
+import { create } from 'zustand';
+import type { OperationMode } from '../../types';
+import type { ChargeRequest, IPaymentTerminalDriver, TerminalResult } from './drivers';
+
+export const EXTERNAL_DECLINED = 'não passou na maquininha';
+export const EXTERNAL_NO_RECEIPT_CODE = 'EXTERNAL_APPROVED_NO_RECEIPT';
+export const EXTERNAL_NO_RECEIPT =
+  'A maquininha aprovou, mas o número do comprovante não foi informado. Reimprima o comprovante na maquininha; o gerente registra sem cobrar de novo.';
+/** Na tela de cobrança, no lugar da escolha da maquininha. */
+export const EXTERNAL_HINT = 'Você cobra na maquininha da loja e registra aqui os números do comprovante.';
+export const EXTERNAL_BUSY = 'já há uma cobrança aberta neste aparelho; nada foi cobrado agora';
+
+const BASE = { acquirer: 'EXTERNAL', terminal_serial: null, terminal_id: null } as const;
+
+interface ExternalChargeState {
+  pending: { request: ChargeRequest; mode: OperationMode; resolve: (r: TerminalResult) => void } | null;
+  open: (request: ChargeRequest, mode: OperationMode) => Promise<TerminalResult>;
+  approve: (requestId: string, receipt: { nsu: string; authorization_code: string | null }) => void;
+  decline: (requestId: string) => void;
+  /** Aprovou, mas sem os números: vira conferência (o gerente registra pelo comprovante, com PIN). */
+  approveWithoutReceipt: (requestId: string) => void;
+}
+
+export const useExternalCharge = create<ExternalChargeState>((set, get) => {
+  /** Só a cobrança que está na tela termina, e uma vez só (toque duplo, resposta atrasada da conferência). */
+  const finish = (requestId: string, result: TerminalResult) => {
+    const p = get().pending;
+    if (!p || p.request.request_id !== requestId) return;
+    set({ pending: null });
+    p.resolve(result);
+  };
+  return {
+    pending: null,
+    open: (request, mode) =>
+      new Promise((resolve) => {
+        if (get().pending) {
+          resolve({ ...BASE, status: 'DECLINED', reason: EXTERNAL_BUSY });
+          return;
+        }
+        set({ pending: { request, mode, resolve } });
+      }),
+    approve: (requestId, receipt) => {
+      const p = get().pending;
+      if (!p) return;
+      finish(requestId, {
+        ...BASE,
+        status: 'APPROVED',
+        acquirer_cnpj: null,
+        card_brand: p.request.method === 'PIX' ? 'PIX' : null,
+        nsu: receipt.nsu,
+        authorization_code: receipt.authorization_code,
+        masked_pan: null,
+        mode: p.mode,
+        // Se o registro não puder ser feito agora, o gerente encontra os números já digitados na trava de conferência.
+        evidence: { nsu: receipt.nsu, ...(receipt.authorization_code ? { authorization_code: receipt.authorization_code } : {}) },
+      });
+    },
+    decline: (requestId) => finish(requestId, { ...BASE, status: 'DECLINED', reason: EXTERNAL_DECLINED }),
+    approveWithoutReceipt: (requestId) =>
+      finish(requestId, { ...BASE, status: 'MANUAL_REVIEW', reason: EXTERNAL_NO_RECEIPT, failure_code: EXTERNAL_NO_RECEIPT_CODE }),
+  };
+});
+
+export class ExternalTerminalDriver implements IPaymentTerminalDriver {
+  readonly acquirer = 'EXTERNAL' as const;
+  readonly terminal = null;
+
+  constructor(readonly mode: OperationMode) {}
+
+  charge(req: ChargeRequest): Promise<TerminalResult> {
+    return useExternalCharge.getState().open(req, this.mode);
+  }
+
+  /** O comprovante do cartão sai da própria maquininha. */
+  async print(): Promise<void> {}
+
+  abort(requestId: string): void {
+    useExternalCharge.getState().decline(requestId);
+  }
+}

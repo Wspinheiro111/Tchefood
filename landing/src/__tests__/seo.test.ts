@@ -5,7 +5,7 @@ import App from '../App';
 import { NA_IMPLANTACAO, normalizarSiteUrl, PLANOS, rotuloPlano, SITE_URL } from '../lib/config';
 import { PERGUNTAS } from '../lib/faq';
 import { GRUPOS_FUNCOES, todasAsFuncoes } from '../lib/funcionalidades';
-import { lista, maquininhasEFormas, NOME_TEF, TEF } from '../lib/pagamentos';
+import { lista, maquininhasEFormas, NOME_MAQUININHA_SEPARADA, NOME_TEF, TEF } from '../lib/pagamentos';
 import { jsonLd, jsonLdSeguroParaHtml, jsonParaScript, robotsTxt, SEO, sitemapXml } from '../lib/seo';
 import { mensagemContato } from '../components/Contato';
 
@@ -183,7 +183,7 @@ describe('Conteúdo da página', () => {
   it('as dúvidas dizem o que depende de internet e da maquininha', () => {
     const resposta = (t: string) => PERGUNTAS.find((q) => q.p.includes(t))!.r;
     expect(resposta('internet cair')).toMatch(/Para receber pagamento .* é preciso internet/);
-    expect(resposta('minha maquininha')).toMatch(/registra só pagamento em dinheiro/);
+    expect(resposta('minha maquininha')).toMatch(/No plano Bistrô & Lancheria você cobra na maquininha que já tem e registra o cartão ou o Pix pelo número do comprovante/);
   });
 
   it('selos dos planos apontam para recursos que existem nos planos', () => {
@@ -223,6 +223,7 @@ const FUNCOES_DO_RECURSO: Record<string, string[]> = {
   'Painel consolidado de todas as unidades': ['Várias unidades num painel só'],
   'Totem de autoatendimento': ['Totem de autoatendimento'],
   'Painel de senhas na TV': ['Painel de senhas na TV'],
+  [NOME_MAQUININHA_SEPARADA]: [NOME_MAQUININHA_SEPARADA],
   'Comanda por cartão numerado': ['Comanda por cartão numerado'],
   'Pedidos do iFood e de outros aplicativos no mesmo sistema': [
     'Pedidos do iFood no mesmo sistema',
@@ -253,7 +254,7 @@ describe('Toda função anunciada tem plano, e o card do plano diz o mesmo que a
   it.each(todasAsFuncoes().map((f) => [f.titulo, f] as const))('"%s" mostra o plano ao lado', (titulo, f) => {
     expect(PLANOS.map((p) => p.id)).toContain(f.plano);
     const cartao = html.split('<li').find((li) => li.includes(`>${titulo.replace(/&/g, '&amp;')}</h4>`));
-    expect(cartao).toContain(rotuloPlano(f.plano).replace(/&/g, '&amp;'));
+    expect(cartao).toContain(rotuloPlano(f.plano, f.soNestePlano).replace(/&/g, '&amp;'));
   });
 
   it('o texto da função não fala de plano por conta própria', () => {
@@ -291,10 +292,12 @@ describe('Maquininhas e formas de pagamento', () => {
 
   it('nenhum outro texto fala de uma maquininha por conta própria', () => {
     const marcas = /point smart|mercado pago|stone|pagbank|\bpix\b/i;
+    // A maquininha da própria loja (plano sem TEF) diz cartão e Pix no nome, sem marca nenhuma.
+    expect(NOME_MAQUININHA_SEPARADA).not.toMatch(/point smart|mercado pago|stone|pagbank/i);
     const outros = [
       ...PERGUNTAS.filter((q) => q.r !== faq).flatMap((q) => [q.p, q.r]),
-      ...todasAsFuncoes().filter((f) => f !== funcao).flatMap((f) => [f.titulo, f.texto]),
-      ...PLANOS.flatMap((p) => [...p.limites, ...p.recursos]).filter((r) => r !== NOME_TEF),
+      ...todasAsFuncoes().filter((f) => f !== funcao).flatMap((f) => [f.titulo, f.texto]).filter((t) => t !== NOME_MAQUININHA_SEPARADA),
+      ...PLANOS.flatMap((p) => [...p.limites, ...p.recursos]).filter((r) => r !== NOME_TEF && r !== NOME_MAQUININHA_SEPARADA),
       SEO.titulo,
       SEO.descricao,
     ];

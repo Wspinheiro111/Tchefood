@@ -25,6 +25,7 @@ import {
 } from './terminalGuard';
 import { UniversalEscPosBuilder } from '../../services/printer/escposBuilder';
 import { MercadoPagoPointDriver } from './mercadoPagoPointDriver';
+import { ExternalTerminalDriver } from './externalTerminal';
 import { getReviewHoldByKey, HOLD_CENTRAL_UNSAVED, onBeforeReviewHoldCleared, reviewHoldClearBlockedByStorage, reviewHoldKey, reviewHoldSaved, reviewHoldsUnsaved, setReviewHold, type ReviewHold } from './reviewHolds';
 import {
   decideStoneHoldRelease,
@@ -74,11 +75,13 @@ export interface ChargeRequest {
 export interface TerminalApproved {
   status: 'APPROVED';
   acquirer: AcquirerType;
-  acquirer_cnpj: string;
-  card_brand: CardBrand;
+  /** null só na maquininha separada (EXTERNAL): o comprovante digitado não traz credenciadora, bandeira nem série. */
+  acquirer_cnpj: string | null;
+  card_brand: CardBrand | null;
   nsu: string;
-  authorization_code: string;
-  terminal_serial: string;
+  /** null só no Pix da maquininha separada (um número só). */
+  authorization_code: string | null;
+  terminal_serial: string | null;
   terminal_id: string | null;
   masked_pan: string | null;
   mode: OperationMode;
@@ -90,7 +93,7 @@ export interface TerminalDeclined {
   status: 'DECLINED';
   acquirer: AcquirerType;
   reason: string;
-  terminal_serial: string;
+  terminal_serial: string | null;
   terminal_id: string | null;
   /**
    * Point (Mercado Pago): true só quando a recusa veio do servidor (point-charge respondeu DECLINED). Recusa
@@ -109,7 +112,7 @@ export interface TerminalManualReview {
   acquirer: AcquirerType;
   reason: string;
   failure_code: string;
-  terminal_serial: string;
+  terminal_serial: string | null;
   terminal_id: string | null;
   /** Stone nativa: evidência financeira do retorno (ATK/ITK, autorização, valor...; nunca o PAN), gravada na trava (P1-75-26). */
   evidence?: Record<string, string>;
@@ -1132,7 +1135,9 @@ export function guardApproved(result: TerminalResult, req: ChargeRequest): Termi
  * Fábrica: escolhe o driver certo para o terminal/modo selecionado. `demoStore` libera a cobrança no simulador
  * (só a loja de demonstração); sem ele, o que não tem maquininha de verdade não cobra.
  */
-export function createDriver(params: { terminal: PosTerminal | null; chassis: Chassis; mode: OperationMode; demoStore: boolean }): IPaymentTerminalDriver {
+export function createDriver(params: { terminal: PosTerminal | null; chassis: Chassis; mode: OperationMode; demoStore: boolean; external?: boolean }): IPaymentTerminalDriver {
+  // Loja sem a maquininha integrada no plano: a cobrança é feita na maquininha dela e registrada pelo comprovante.
+  if (params.external) return new ExternalTerminalDriver(params.mode);
   const acquirer = params.terminal?.acquirer ?? params.chassis;
   if (acquirer === 'PAGBANK') return new PagBankPlugPagDriver(params.mode, params.terminal, params.demoStore);
   if (acquirer === 'STONE') return new StonePosDriver(params.mode, params.terminal, params.demoStore);
