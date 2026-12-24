@@ -595,6 +595,7 @@ export async function fetchServerOrderBalance(cfg: SyncConfig, fetchFn: FetchLik
 }
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+const dateOrNull = (v: unknown): v is string | null => v === null || (typeof v === 'string' && !Number.isNaN(Date.parse(v)));
 
 /**
  * Plano da loja e módulos dele (tchefood_store_plan, db/schema_planos_modulos.sql). Leitura à parte dos
@@ -610,11 +611,20 @@ export async function fetchStorePlan(cfg: SyncConfig, fetchFn: FetchLike): Promi
     if (!p || typeof p.id !== 'string' || typeof p.name !== 'string' || !strings(p.modules)) throw bad();
     return { id: p.id, name: p.name, modules: p.modules };
   });
+  let nfce_periods: StorePlan['nfce_periods'] = null;
+  if (b.nfce_periods !== null && b.nfce_periods !== undefined) {
+    if (!Array.isArray(b.nfce_periods)) throw bad();
+    nfce_periods = (b.nfce_periods as Array<Record<string, unknown> | null>).map((p) => {
+      if (!p || !dateOrNull(p.from) || !dateOrNull(p.until)) throw bad();
+      return { from: p.from, until: p.until };
+    });
+  }
   return {
     tenant_id: b.tenant_id,
     plan_id: typeof b.plan_id === 'string' ? b.plan_id : null,
     plan_name: typeof b.plan_name === 'string' ? b.plan_name : null,
-    modules: b.modules && b.modules.length > 0 ? b.modules : null,
+    modules: b.modules,
+    nfce_periods,
     plans,
   };
 }

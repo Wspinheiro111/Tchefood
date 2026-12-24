@@ -86,7 +86,7 @@ import {
 } from '../lib/catalog';
 import { hasPhotoConflict, isNewPhotoRef, photoSeenOf, reconcilePhoto } from '../lib/productPhoto';
 import { can, PERMISSION_LABEL } from '../lib/permissions';
-import { planHas, withNfceSince, type ModuleId, type PlanId, type StorePlan } from '../lib/plans/modules';
+import { planHas, type ModuleId, type PlanId, type StorePlan } from '../lib/plans/modules';
 import { nowISO, stableUuid, uuid } from '../lib/ids';
 import { MAX_REVIEW_COMMENT } from '../lib/reviews';
 import { clearLoadFailed, confirmNewDevice, getStorageStatus, idbPersistStorage, markLoadFailed, storedOnlyInMemory } from '../lib/idbStorage';
@@ -102,7 +102,7 @@ import { normalizeStoneSerial, STONE_ACTIVATION_BLOCKED, STONE_CLOUD_DRIVER_READ
 import { stoneVersionOf } from '../lib/payments/stoneHoldRelease';
 import { MP_TERMINAL_ID, PAIRING_TEXT, pairingState, type PointListing } from '../lib/payments/pointTerminals';
 import { buildAccessKey } from '../lib/nfce';
-import { NFCE_ORDER_STATUS, missingPrintData, nextNfceRecord, nfceEligible, ordersWithPendingEvents, type NfceEmitOutcome } from '../lib/sync/nfceEmission';
+import { NFCE_ORDER_STATUS, missingPrintData, nextNfceRecord, nfceCallNow, nfceStatusByPlan, ordersWithPendingEvents, type NfceEmitOutcome } from '../lib/sync/nfceEmission';
 import type { PrinterConfig } from '../services/printer/escposBuilder';
 import { NfeImportError, parsePurchaseNfeXml } from '../lib/nfeImport';
 import { nextPurchaseProductCode, planPurchaseImport, type PurchaseImportPlan, type PurchaseItemDecision } from '../lib/purchaseImport';
@@ -2152,7 +2152,8 @@ export const useTcheStore = create<TcheState>()(
         // Loja na nuvem (mesmo desconectada): a NFC-e é real e sai do servidor (emit-nfce)
         // depois que a conta sobe; até lá fica pendente, sem chave. Demonstração: simulada.
         const real = isRealFiscalStore(s);
-        // Plano sem NFC-e: a venda fecha dispensada da nota (e continua assim se a loja mudar de plano depois).
+        // Plano sem NFC-e: a venda fecha sem nota. Na loja real isto é o que o aparelho sabe agora; quem decide é o plano da
+        // hora da venda, pelo relógio do servidor (nfceStatusByPlan).
         const noNfce = !recalculated.nfce_key && !hasModule(s, 'nfce');
         const nfceSeq = real || noNfce ? s.nfceSeq : s.nfceSeq + 1;
         return {
@@ -5728,9 +5729,8 @@ export const useTcheStore = create<TcheState>()(
         setStorePlan: (plan) =>
           set((s) => {
             if (plan.tenant_id !== s.tenant.id) return {};
-            const next = withNfceSince(plan, s.storePlan, nowISO());
             // Mesmo plano: nada é gravado de novo (a leitura é de minuto em minuto).
-            return JSON.stringify(next) === JSON.stringify(s.storePlan) ? {} : { storePlan: next };
+            return JSON.stringify(plan) === JSON.stringify(s.storePlan) ? {} : { storePlan: plan };
           }),
         setDemoPlan: (plan) => set((s) => (isDemoStore(s) ? { demoPlan: plan } : {})),
 
@@ -5766,11 +5766,11 @@ export const useTcheStore = create<TcheState>()(
           if (!order) return fail('Comanda não encontrada.');
           const rec = (state.nfceCloud ?? {})[orderId];
           if (rec?.status === 'cancelled' || (rec?.status === 'authorized' && !missingPrintData(rec))) return fail('Esta NFC-e já tem situação final no servidor.');
-          // Nota nova só no plano com NFC-e; a que já existe no servidor continua podendo ser consultada e reenviada.
-          if (!rec?.status && order.nfce_status === 'PENDING' && !hasModule(state, 'nfce')) return fail('O plano desta loja não inclui NFC-e.');
+          // Nota nova só para venda feita com a NFC-e no plano; a que já existe no servidor continua podendo ser consultada e reenviada.
+          if (!rec?.status && nfceStatusByPlan(state, order) === 'DISPENSADA') return fail('Esta venda foi feita num plano sem NFC-e.');
           const pending = ordersWithPendingEvents([...state.outbox, ...(state.syncRejected ?? []).map((r) => r.event)]);
           if (pending.has(orderId)) return fail('A conta ainda não terminou de subir para a nuvem (ou tem evento recusado). A NFC-e sai depois disso.');
-          if (!nfceEligible(order, pending, rec)) return fail('Esta comanda não tem NFC-e a emitir.');
+          if (nfceCallNow({ ...state, nfceForced: [orderId] }, orderId, Date.now()) === null) return fail('Esta comanda não tem NFC-e a emitir.');
           set((s) => ({ nfceForced: [...(s.nfceForced ?? []).filter((id) => id !== orderId), orderId] }));
           return { ok: true, data: undefined };
         },

@@ -41,6 +41,25 @@ describe('Retaguarda › NFC-e na loja real', () => {
     expect(screen.getByText(REAL_KEY)).toBeTruthy();
   });
 
+  it('loja que desceu para um plano sem NFC-e: a venda de antes da troca continua na fila; a de depois não entra na lista (P1-97-01)', () => {
+    const sale = (id: string, closed_at: string, nfce_status: string) => ({ ...order, id, closed_at, nfce_status, nfce_key: null });
+    act(() => {
+      useTcheStore.setState({
+        cloud: null, cloudTenantId: 't1', tenant: { ...useTcheStore.getState().tenant, id: 't1' }, tables: [], nfceCloud: {},
+        storePlan: { tenant_id: 't1', plan_id: 'bistro', plan_name: 'Bistrô', modules: ['pdv_senha'], plans: [], nfce_periods: [{ from: null, until: '2026-11-19T12:00:00Z' }] },
+        // O que cada aparelho sabia na hora não decide: a de antes está como dispensada e a de depois como pendente.
+        orders: [sale('antes', '2026-11-19T10:00:00Z', 'DISPENSADA'), sale('depois', '2026-11-19T13:00:00Z', 'PENDING')],
+      } as never);
+    });
+    render(<NfceList />);
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByRole('button').textContent).toMatch(/Na fila para emissão/);
+    cleanup();
+    render(<NfceViewer orderId="depois" onClose={() => undefined} />);
+    expect(document.body.textContent).toMatch(/Situação: DISPENSADA/);
+    act(() => useTcheStore.setState({ storePlan: null }));
+  });
+
   it('demonstração continua mostrando a nota simulada', () => {
     act(() => {
       useTcheStore.setState({ cloud: null, cloudTenantId: null, tenant: { ...useTcheStore.getState().tenant, id: DEMO_TENANT_ID }, orders: [order], tables: [], nfceCloud: {} } as never);

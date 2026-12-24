@@ -18,7 +18,8 @@ import { ADOPT_CLOUD_DISCOUNT_NEEDS_MANAGER, isRejectedItemPrice, migratePersist
 import { availableCashback, cashbackOrphanCents } from '../../src/lib/loyalty';
 import type { CashbackLedgerEntry, OwnDelivery } from '../../src/types';
 import { flushOutbox, sanitizePayload, type SyncRejection } from '../../src/lib/sync/supabaseSync';
-import { fetchCashbackPending, fetchCloudCustomerCashback, fetchCloudSnapshot, fetchCloudStaff, fetchStaffPins, reconcileCashback } from '../../src/lib/sync/cloudPull';
+import { fetchCashbackPending, fetchCloudCustomerCashback, fetchCloudSnapshot, fetchCloudStaff, fetchStaffPins, fetchStorePlan, reconcileCashback } from '../../src/lib/sync/cloudPull';
+import { dueNfceCalls } from '../../src/lib/sync/nfceEmission';
 import { fetchCloudOrders } from '../../src/lib/sync/orderPull';
 import { runReconcileDecision } from '../../src/lib/cashbackReconcile';
 import { resetPullLoopForTests, syncOnce } from '../../src/lib/sync/useCloudSync';
@@ -271,6 +272,46 @@ async function raw(method: 'POST' | 'PATCH' | 'GET', path: string, body: unknown
       expect(r.body).toContain('(diferentes)');
     }
     expect(sql(`SELECT count(*) FROM audit_logs WHERE reason = 'Troca do desconto'`)).toBe(before);
+  });
+
+  it('P1-97-01: vendeu com a NFC-e no plano, caiu a internet, a loja desceu de plano: ao subir, a nota sai em qualquer aparelho', async () => {
+    const plan = (id: string) => sql(`INSERT INTO store_subscriptions (tenant_id, plan_id, monthly_price, status, billing_day, trial_ends_on, contact_name, contact_phone)
+      SELECT '${TENANT}', '${id}', 1, 'TRIAL', 10, '2099-01-01', 'Zé', '53999990000' ON CONFLICT (tenant_id) DO UPDATE SET plan_id = EXCLUDED.plan_id`);
+    const fetchFn = postgrestFetch(target!, DB, { role: 'authenticated', tenant_id: TENANT, sub: 'device' });
+    const cfg = { url: 'http://cloud.test', anonKey: 'anon', accessToken: 'jwt' };
+    const sell = async () => {
+      const order = ok(st().openTable(st().tables.find((t) => t.number === 1)!.id, 1, null));
+      const p = st().products.find((x) => x.id === productId)!;
+      ok(st().addToTray({ order_id: order.id, product_id: p.id, half_product_ids: [], quantity: 1, unit_price: p.price, modifiers: [], modifiers_unit_price: 0, meat_doneness: null, quick_tags: [], free_notes: '', sector: p.sector }));
+      ok(st().dispatchTray(order.id));
+      await payCash(order.id);
+      return st().orders.find((o) => o.id === order.id)!;
+    };
+    plan('salao-pro');
+    st().setStorePlan(await fetchStorePlan(cfg, fetchFn));
+    const before = await sell();
+    await new Promise((r) => setTimeout(r, 30));
+    plan('bistro');
+    await new Promise((r) => setTimeout(r, 30));
+    // O pagamento só sobe agora, com a loja já no plano sem NFC-e. A conta fecha no servidor na hora da subida, e a
+    // gravação do aparelho, logo atrás, põe a hora em que a venda foi feita.
+    await expectSynced('venda de antes da troca');
+    expect(sql(`SELECT closed_at = '${before.closed_at}'::timestamptz FROM orders WHERE id = '${before.id}'`)).toBe('t');
+    // Este aparelho ainda acha que a loja está no R$ 199.
+    const after = await sell();
+    await expectSynced('venda de depois da troca');
+    const read = await fetchStorePlan(cfg, fetchFn);
+    expect(read.modules).not.toContain('nfce');
+    // Outro aparelho, que nunca viu o plano antigo, lê as contas e o plano da nuvem.
+    const other = (await fetchCloudOrders(cfg, TENANT, fetchFn)).orders.filter((o) => [before.id, after.id].includes(o.id));
+    expect(other).toHaveLength(2);
+    for (const orders of [st().orders, other]) {
+      const due = dueNfceCalls({ orders, outbox: [], tenant: { id: TENANT }, storePlan: read }, Date.now() + 3_600_000, 50).map((c) => c.orderId);
+      expect(due).toContain(before.id);
+      expect(due).not.toContain(after.id);
+    }
+    sql(`DELETE FROM store_subscriptions WHERE tenant_id = '${TENANT}'; DELETE FROM store_nfce_periods WHERE tenant_id = '${TENANT}'`);
+    useTcheStore.setState({ storePlan: null });
   });
 
   it('cashback: ganha na conta fechada e resgata na próxima (vira desconto sem PIN de gerente)', async () => {

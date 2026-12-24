@@ -8,10 +8,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEMO_TENANT_ID } from '../data/seed';
 import { NAV_ACCESS } from '../lib/navAccess';
 import { missingModules, offersFor, tabInPlan, type BackOfficeTab } from '../lib/plans/backofficeTabs';
-import { MODULES, MODULE_IDS, PLANS, modulesOfPlan, storeModules, withNfceSince, type PlanId, type StorePlan } from '../lib/plans/modules';
+import { MODULES, MODULE_IDS, PLANS, modulesOfPlan, nfceInPlanAt, storeModules, type NfcePeriod, type PlanId, type StorePlan } from '../lib/plans/modules';
 import { hasOpenTickets, navKeysOf } from '../lib/plans/usePlan';
 import { fetchStorePlan } from '../lib/sync/cloudPull';
-import { dueNfceCalls, nfceCallNow } from '../lib/sync/nfceEmission';
+import { dueNfceCalls, nfceCallNow, nfceStatusByPlan } from '../lib/sync/nfceEmission';
 import { resetPullLoopForTests, syncOnce } from '../lib/sync/useCloudSync';
 import type { FetchLike } from '../lib/sync/supabaseSync';
 import { beginLocalClaim, resetClaimLedger } from '../lib/payments/claimLedger';
@@ -24,7 +24,8 @@ const PLAN_IDS = PLANS.map((p) => p.id);
 const session = (tenantId: string): CloudSession => ({
   url: 'https://proj.supabase.co', anon_key: 'anon', email: 'loja@x', access_token: 'jwt', refresh_token: 'r', expires_at: Math.floor(Date.now() / 1000) + 3600, tenant_id: tenantId,
 });
-const planOf = (plan: PlanId | null, tenantId = st().tenant.id): StorePlan => ({
+const planOf = (plan: PlanId | null, tenantId = st().tenant.id, nfce_periods: NfcePeriod[] | null = null): StorePlan => ({
+  nfce_periods,
   tenant_id: tenantId, plan_id: plan, plan_name: PLANS.find((p) => p.id === plan)?.name ?? null, modules: plan ? [...modulesOfPlan(plan)] : null,
   plans: PLANS.map((p) => ({ ...p, modules: [...modulesOfPlan(p.id)] })),
 });
@@ -88,6 +89,20 @@ describe('quais módulos valem neste aparelho', () => {
     expect(hasModule(st(), 'kds')).toBe(true);
     st().setDemoPlan('salao-pro');
     expect(st().demoPlan).not.toBe('salao-pro');
+  });
+
+  it('plano com a lista esvaziada: só a base do sistema, com uma tela para cada perfil que vende', () => {
+    realStore('bistro');
+    st().setStorePlan({ ...planOf('bistro'), modules: [] });
+    expect(MODULE_IDS.filter((m) => hasModule(st(), m))).toEqual([]);
+    expect(navKeysOf(st())).toEqual(['map', 'soldout', 'caixa', 'backoffice']);
+    for (const role of ['WAITER', 'CASHIER', 'KITCHEN', 'MANAGER', 'OWNER'] as const) {
+      expect(NAV_ACCESS.some((n) => navKeysOf(st()).includes(n.key) && n.roles.includes(role)), role).toBe(true);
+    }
+    for (const t of ['dash', 'menu', 'tables', 'staff', 'store', 'cloud'] as BackOfficeTab[]) expect(tabInPlan(st(), t), t).toBe(true);
+    expect(missingModules(st())).toEqual(MODULE_IDS);
+    const id = closeOrder();
+    expect(order(id)).toMatchObject({ status: 'CLOSED', remaining_balance: 0 });
   });
 
   it('plano de outra loja é ignorado, e o plano fica valendo sem sessão (aparelho sem internet)', () => {
@@ -215,38 +230,76 @@ describe('NFC-e por plano', () => {
     expect(st().requestNfceNow(real).ok).toBe(false);
   });
 
-  it('subiu para o R$ 199: a venda antiga não vira nota sozinha; a nova vira', () => {
-    realStore('bistro');
-    const old = closeOrder();
-    // Venda feita antes por um aplicativo que não conhecia os planos: ficou como "pendente".
-    useTcheStore.setState((s) => ({ outbox: [], orders: s.orders.map((o) => (o.id === old ? { ...o, nfce_status: 'PENDING', closed_at: '2026-12-01T12:00:00.000Z' } : o)) }));
-    st().setStorePlan(planOf('salao-pro'));
-    expect(st().storePlan?.nfce_since).toBeTruthy();
-    expect(dueNfceCalls(st(), Date.now() + 3_600_000)).toEqual([]);
-    const fresh = closeOrder();
-    useTcheStore.setState({ outbox: [] });
-    expect(order(fresh).nfce_status).toBe('PENDING');
-    expect(dueNfceCalls(st(), Date.now() + 3_600_000)).toEqual([{ orderId: fresh, mode: 'emit' }]);
-    // Ler o mesmo plano de novo não muda a data.
-    const since = st().storePlan!.nfce_since;
-    st().setStorePlan(planOf('salao-pro'));
-    expect(st().storePlan!.nfce_since).toBe(since);
+  const later = () => Date.now() + 3_600_000;
+  /** A conta subiu inteira e fechou nesta hora. */
+  const closedAt = (id: string, at: string, nfce_status?: string) =>
+    useTcheStore.setState((s) => ({ outbox: [], orders: s.orders.map((o) => (o.id === id ? { ...o, closed_at: at, ...(nfce_status ? { nfce_status } : {}) } : o)) }));
+
+  it('P1-97-01: vendeu no R$ 199 sem internet e desceu para o R$ 99 antes da emissão: a nota sai; a venda feita depois da troca, não', () => {
+    realStore('salao-pro');
+    const before = closeOrder();
+    const after = closeOrder();
+    closedAt(before, '2026-12-24T10:00:00.000Z');
+    // Fechada depois da troca por um aparelho que ainda não sabia dela.
+    closedAt(after, '2026-12-24T12:30:00.000Z');
+    expect(order(after).nfce_status).toBe('PENDING');
+    st().setStorePlan(planOf('bistro', undefined, [{ from: null, until: '2026-12-24T12:00:00.123456+00:00' }]));
+    expect(hasModule(st(), 'nfce')).toBe(false);
+    expect(dueNfceCalls(st(), later())).toEqual([{ orderId: before, mode: 'emit' }]);
+    expect(st().requestNfceNow(before).ok).toBe(true);
+    expect(st().requestNfceNow(after)).toMatchObject({ ok: false, error: 'Esta venda foi feita num plano sem NFC-e.' });
+    expect(nfceStatusByPlan(st(), order(after))).toBe('DISPENSADA');
+    // A aba continua à mão para acompanhar essa nota.
+    expect(tabInPlan(st(), 'nfce')).toBe(true);
+  });
+
+  it('P2-97-02: dois aparelhos que sabem da troca em horas diferentes decidem igual, pelo relógio do servidor', () => {
+    // A loja ganhou a NFC-e às 12h. O aparelho A soube na hora e fechou a venda como pendente; o B estava sem
+    // internet, fechou como dispensada e só leu o plano à noite. O que chega ao servidor é igual nos dois.
+    const periods: NfcePeriod[] = [{ from: null, until: '2026-12-01T00:00:00+00:00' }, { from: '2026-12-24T12:00:00+00:00', until: null }];
+    const decisions = (['PENDING', 'DISPENSADA'] as const).map((known) => {
+      st().resetDemo();
+      useTcheStore.setState({ storePlan: null });
+      realStore('bistro');
+      const ids = ['2026-11-30T23:00:00.000Z', '2026-12-24T11:59:59.999Z', '2026-12-24T12:00:00.000Z', '2026-12-24T18:00:00.000Z'].map((at) => {
+        const id = closeOrder();
+        closedAt(id, at, known);
+        return id;
+      });
+      st().setStorePlan(planOf('salao-pro', undefined, periods));
+      const due = new Set(dueNfceCalls(st(), later(), 10).map((c) => c.orderId));
+      return ids.map((id) => due.has(id));
+    });
+    expect(decisions[0]).toEqual([true, false, true, true]);
+    expect(decisions[1]).toEqual(decisions[0]);
+  });
+
+  it('loja que sempre teve a NFC-e (sem períodos), plano nunca lido ou venda sem hora: vale o plano de agora', () => {
+    realStore('salao-pro');
+    expect(nfceInPlanAt(st(), '2020-01-01T00:00:00.000Z')).toBe(true);
+    st().setStorePlan(planOf('bistro', undefined, [{ from: null, until: '2026-12-24T12:00:00Z' }]));
+    expect(nfceInPlanAt(st(), null)).toBe(false);
+    useTcheStore.setState({ storePlan: null });
+    expect(nfceInPlanAt(st(), '2026-12-25T00:00:00.000Z')).toBe(true);
   });
 
   it('desceu para o R$ 99 com a nota em processamento: continua consultando, sem pedir nota nova', () => {
     realStore('salao-pro');
     const id = closeOrder();
-    useTcheStore.setState((s) => ({ outbox: [], orders: s.orders.map((o) => (o.id === id ? { ...o, nfce_status: 'PROCESSANDO' } : o)) }));
-    st().setStorePlan(planOf('bistro'));
-    expect(nfceCallNow(st(), id, Date.now() + 3_600_000)).toBe('consult');
+    closedAt(id, '2026-12-24T12:30:00.000Z', 'PROCESSANDO');
+    st().setStorePlan(planOf('bistro', undefined, [{ from: null, until: '2026-12-24T12:00:00Z' }]));
+    expect(nfceCallNow(st(), id, later())).toBe('consult');
     expect(tabInPlan(st(), 'nfce')).toBe(true);
   });
 
-  it('primeira leitura de plano com NFC-e não corta venda anterior', () => {
-    expect(withNfceSince(planOf('salao-pro'), null, 'agora').nfce_since).toBeNull();
-    expect(withNfceSince(planOf('salao-pro'), planOf(null), 'agora').nfce_since).toBeNull();
-    expect(withNfceSince(planOf('salao-pro'), planOf('bistro'), 'agora').nfce_since).toBe('agora');
-    expect(withNfceSince(planOf('bistro'), { ...planOf('salao-pro'), nfce_since: 'antes' }, 'agora').nfce_since).toBeNull();
+  it('o plano lido fica no aparelho: fechar e abrir o aplicativo não solta as funções nem os períodos', () => {
+    realStore('bistro');
+    st().setStorePlan({ ...planOf('bistro', undefined, [{ from: null, until: '2026-12-24T12:00:00Z' }]), modules: [] });
+    const o = useTcheStore.persist.getOptions();
+    const saved = JSON.parse(JSON.stringify(o.partialize!(st()))) as Record<string, unknown>;
+    const back = o.merge!(o.migrate!(saved, o.version!), { ...st(), storePlan: null }) as ReturnType<typeof st>;
+    expect(back.storePlan).toEqual(st().storePlan);
+    expect(hasModule(back, 'nfce')).toBe(false);
   });
 });
 
@@ -278,11 +331,14 @@ describe('leitura do plano na nuvem', () => {
   const answer = (body: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body), json: async () => body }) as unknown as Response;
   const cfg = { url: 'https://proj.supabase.co', anonKey: 'anon', accessToken: 'jwt', tenantId: 't' } as never;
 
-  it('entende a resposta do banco; lista vazia vale como plano sem lista', async () => {
+  it('entende a resposta do banco: null é tudo liberado, lista vazia é plano só com a base, e os períodos da NFC-e', async () => {
     const ok = await fetchStorePlan(cfg, (async () => answer({ tenant_id: 't', plan_id: 'bistro', plan_name: 'Bistrô & Lancheria', modules: ['qr_mesa'], plans: [{ id: 'bistro', name: 'B', modules: ['qr_mesa'] }] })) as FetchLike);
     expect(ok).toMatchObject({ plan_id: 'bistro', modules: ['qr_mesa'] });
-    const none = await fetchStorePlan(cfg, (async () => answer({ tenant_id: 't', plan_id: null, plan_name: null, modules: [], plans: [] })) as FetchLike);
-    expect(none.modules).toBeNull();
+    const read = (extra: object) => fetchStorePlan(cfg, (async () => answer({ tenant_id: 't', plan_id: null, plan_name: null, plans: [], ...extra })) as FetchLike);
+    expect(await read({ modules: null })).toMatchObject({ modules: null, nfce_periods: null });
+    const periods = [{ from: null, until: '2026-12-24T12:00:00.5+00:00' }, { from: '2026-12-25T12:00:00+00:00', until: null }];
+    expect(await read({ modules: [], nfce_periods: periods })).toMatchObject({ modules: [], nfce_periods: periods });
+    for (const nfce_periods of ['x', [null], [{ from: 'ontem', until: null }], [{ from: null }]]) await expect(read({ modules: null, nfce_periods })).rejects.toThrow('resposta incompleta');
   });
 
   it('resposta estranha é falha, nunca um plano vazio', async () => {

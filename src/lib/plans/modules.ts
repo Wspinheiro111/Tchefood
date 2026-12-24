@@ -81,9 +81,16 @@ export interface PlanOffer {
   modules: string[];
 }
 
+/** Um período em que a loja teve a NFC-e no plano: de `from` (null = desde sempre) até antes de `until` (null = até agora). */
+export interface NfcePeriod {
+  from: string | null;
+  until: string | null;
+}
+
 /**
  * Último plano lido da nuvem. Fica gravado no aparelho e continua valendo sem internet ou com a leitura
- * falhando. `modules` null: loja sem assinatura (ou plano sem lista), tudo liberado.
+ * falhando. `modules` null: loja sem assinatura (ou plano que nunca teve lista), tudo liberado. Lista vazia:
+ * plano só com a base do sistema.
  */
 export interface StorePlan {
   /** Loja de quem é este plano: de outra loja, não vale. */
@@ -93,10 +100,10 @@ export interface StorePlan {
   modules: string[] | null;
   plans: PlanOffer[];
   /**
-   * Quando este aparelho soube que a loja ganhou a NFC-e (mudou para um plano que a inclui). Venda encerrada
-   * antes disso não ganha nota sozinha: foi feita num plano sem NFC-e. null: a loja sempre teve.
+   * Quando a loja teve a NFC-e, pelo relógio do servidor: os mesmos períodos em todos os aparelhos. null: sempre
+   * teve (a loja nunca passou por um plano sem ela).
    */
-  nfce_since?: string | null;
+  nfce_periods?: NfcePeriod[] | null;
 }
 
 /** O que a decisão precisa do estado do aparelho. */
@@ -122,9 +129,13 @@ export function planHas(s: PlanState, demo: boolean, id: ModuleId): boolean {
   return list === null || list.includes(id);
 }
 
-/** Plano recém-lido, com a data em que a loja ganhou a NFC-e (comparando com o último plano lido da mesma loja). */
-export function withNfceSince(next: StorePlan, prev: StorePlan | null | undefined, now: string): StorePlan {
-  const has = (p: StorePlan) => p.modules === null || p.modules.includes('nfce');
-  if (!has(next) || !prev || prev.tenant_id !== next.tenant_id) return { ...next, nfce_since: null };
-  return { ...next, nfce_since: has(prev) ? prev.nfce_since ?? null : now };
+/**
+ * A venda encerrada nesta hora tem direito à NFC-e? Vale o plano da hora da venda, não o de hoje: quem vendeu com a
+ * NFC-e no plano emite mesmo depois de trocar, e a venda de um plano sem ela não vira nota retroativa.
+ */
+export function nfceInPlanAt(s: PlanState, closedAt: string | null): boolean {
+  const plan = s.storePlan && s.storePlan.tenant_id === s.tenant.id ? s.storePlan : null;
+  const at = Date.parse(closedAt ?? '');
+  if (!plan?.nfce_periods || Number.isNaN(at)) return planHas(s, false, 'nfce');
+  return plan.nfce_periods.some((p) => (p.from === null || at >= Date.parse(p.from)) && (p.until === null || at < Date.parse(p.until)));
 }

@@ -2,6 +2,7 @@
 import { useMemo } from 'react';
 import { hasModule, isDemoStore, useTcheStore } from '../../store/useTcheStore';
 import { toCents } from '../money';
+import { nfceStatusByPlan } from '../sync/nfceEmission';
 import { isModuleId, MODULE_IDS, PLANS, modulesOfPlan, storeModules, type ModuleId, type PlanOffer } from './modules';
 
 export type BackOfficeTab =
@@ -36,7 +37,7 @@ export function tabInPlan(s: StoreState, tab: BackOfficeTab): boolean {
   const modules = TAB_MODULES[tab];
   if (!modules || modules.some((m) => hasModule(s, m))) return true;
   // Venda feita com nota continua à mão (consultar, reimprimir, cancelar), mesmo depois da troca de plano.
-  return tab === 'nfce' && !isDemoStore(s) && s.orders.some((o) => o.status === 'CLOSED' && toCents(o.total_amount) > 0 && o.nfce_status !== 'DISPENSADA');
+  return tab === 'nfce' && !isDemoStore(s) && s.orders.some((o) => o.status === 'CLOSED' && toCents(o.total_amount) > 0 && nfceStatusByPlan(s, o) !== 'DISPENSADA');
 }
 
 const ALL_TABS: ReadonlyArray<BackOfficeTab> = [

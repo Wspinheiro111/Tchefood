@@ -13,6 +13,7 @@ import { Badge, Btn, toast } from '../components/ui';
 import { SettingsGate } from '../components/SettingsGate';
 import { useOwnerSettings } from '../store/useOwnerSettings';
 import { NfceViewer, nfceCloudLabel } from './NfceViewer';
+import { nfceStatusByPlan } from '../lib/sync/nfceEmission';
 import { PrinterSettings } from './PrinterSettings';
 import { CrmPanel } from './CrmPanel';
 import { PurchaseImport } from './PurchaseImport';
@@ -463,8 +464,11 @@ export function NfceList() {
   const tables = useTcheStore((s) => s.tables);
   const cloud = useTcheStore(isRealFiscalStore);
   const records = useTcheStore((s) => s.nfceCloud);
-  // Nuvem: toda conta fechada com valor tem NFC-e real (mesmo pendente, sem chave ainda).
+  const tenant = useTcheStore((s) => s.tenant);
+  const storePlan = useTcheStore((s) => s.storePlan);
+  // Nuvem: toda conta fechada com valor, vendida com a NFC-e no plano, tem NFC-e real (mesmo pendente, sem chave ainda).
   const closed = orders
+    .map((o) => (cloud ? { ...o, nfce_status: nfceStatusByPlan({ tenant, storePlan }, o) } : o))
     .filter((o) => o.status === 'CLOSED' && (o.nfce_key || (cloud && toCents(o.total_amount) > 0 && o.nfce_status !== 'DISPENSADA')))
     .sort((a, b) => (b.closed_at ?? '').localeCompare(a.closed_at ?? ''));
   const [open, setOpen] = useState<string | null>(null);

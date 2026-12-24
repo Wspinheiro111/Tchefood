@@ -4,10 +4,12 @@
  *
  * Só roda com TCHEFOOD_PG=host:porta:usuario (ex.: /var/tmp/tfpg:5499:postgres).
  */
+import { execFile } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { modulesOfPlan, PLANS } from '../../src/lib/plans/modules';
+import { modulesOfPlan, nfceInPlanAt, PLANS } from '../../src/lib/plans/modules';
 import { fetchStorePlan } from '../../src/lib/sync/cloudPull';
 import type { SyncConfig } from '../../src/lib/sync/supabaseSync';
 import { createSupabaseLikeDb, pgTargetFromEnv, postgrestFetch, psql, psqlFile } from './postgrestEmulator';
@@ -59,14 +61,33 @@ const subscribe = (tenant: string, plan: string) =>
     expect(a.plans).toEqual(PLANS.map((p) => ({ ...p, modules: [...modulesOfPlan(p.id)].sort() })));
   });
 
-  it('loja sem assinatura, ou com um plano sem nenhuma função na lista: null (tudo liberado)', async () => {
-    expect(await planOf(NO_PLAN)).toMatchObject({ plan_id: null, plan_name: null, modules: null });
+  it('loja sem assinatura, ou plano que nunca teve lista: null (tudo liberado)', async () => {
+    expect(await planOf(NO_PLAN)).toMatchObject({ plan_id: null, plan_name: null, modules: null, nfce_periods: null });
     sql(`INSERT INTO platform_plans (id, name, monthly_price, sort_order, active) VALUES ('sob-medida', 'Sob medida', 10, 9, false) ON CONFLICT DO NOTHING`);
     subscribe(A, 'sob-medida');
     const a = await planOf(A);
     expect(a).toMatchObject({ plan_id: 'sob-medida', modules: null });
     // Plano que não está à venda não aparece em "Conheça os outros planos".
     expect(a.plans.map((p) => p.id)).toEqual(PLANS.map((p) => p.id));
+  });
+
+  it('P2-97-01: tirar a última função do plano deixa só a base, sem liberar tudo; rodar o arquivo de novo não muda isso', async () => {
+    sql(`INSERT INTO platform_plans (id, name, monthly_price, sort_order, active) VALUES ('enxuto', 'Enxuto', 10, 9, false)`);
+    subscribe(A, 'enxuto');
+    expect((await planOf(A)).modules).toBeNull();
+    sql(`INSERT INTO platform_plan_modules VALUES ('enxuto', 'chopp'), ('enxuto', 'kds')`);
+    expect((await planOf(A)).modules).toEqual(['chopp', 'kds']);
+    sql(`DELETE FROM platform_plan_modules WHERE plan_id = 'enxuto' AND module = 'chopp'`);
+    sql(`DELETE FROM platform_plan_modules WHERE plan_id = 'enxuto'`);
+    expect((await planOf(A)).modules).toEqual([]);
+    psqlFile(target!, FILE, DB);
+    expect((await planOf(A)).modules).toEqual([]);
+    // Plano que nasce sem função nenhuma, marcado à mão; e a marca tirada volta a liberar tudo.
+    sql(`INSERT INTO platform_plans (id, name, monthly_price, sort_order, active, modules_defined) VALUES ('so-base', 'Só a base', 10, 9, false, true)`);
+    subscribe(A, 'so-base');
+    expect((await planOf(A)).modules).toEqual([]);
+    sql(`UPDATE platform_plans SET modules_defined = false WHERE id = 'so-base'`);
+    expect((await planOf(A)).modules).toBeNull();
   });
 
   it('teste vencido, atraso, suspensão ou cancelamento não tiram função', async () => {
@@ -83,6 +104,79 @@ const subscribe = (tenant: string, plan: string) =>
     sql(`INSERT INTO platform_plan_modules VALUES ('bistro', 'chopp')`);
     expect((await planOf(A)).modules).toContain('chopp');
     sql(`DELETE FROM platform_plan_modules WHERE plan_id = 'bistro' AND module = 'chopp'`);
+  });
+
+  describe('quando a loja teve a NFC-e (P1-97-01 e P2-97-02)', () => {
+    const C = '44444444-4444-4444-8444-444444444444';
+    const at = (iso: string | null) => (iso === null ? null : Date.parse(iso));
+    const now = () => Date.parse(sql(`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`));
+    const covered = async (ms: number) => nfceInPlanAt({ tenant: { id: C }, storePlan: await planOf(C) }, new Date(ms).toISOString());
+    const pause = () => new Promise((r) => setTimeout(r, 15));
+    beforeEach(() => {
+      sql(`DELETE FROM store_subscriptions WHERE tenant_id = '${C}'; DELETE FROM tenants WHERE id = '${C}';
+           INSERT INTO tenants (id, name, legal_name, cnpj) VALUES ('${C}', 'Loja C', 'Loja C Ltda', '19131243000197')`);
+    });
+
+    it('sobe, desce e sobe de novo: cada venda vale pelo plano da hora dela, e a leitura tardia dá a mesma resposta', async () => {
+      const semPlano = now();
+      await pause();
+      subscribe(C, 'salao-pro');
+      expect((await planOf(C)).nfce_periods).toBeNull();
+      const noProAntes = now();
+      await pause();
+      subscribe(C, 'bistro');
+      await pause();
+      const noBistro = now();
+      const first = await planOf(C);
+      expect(first.nfce_periods).toEqual([{ from: null, until: expect.any(String) }]);
+      await pause();
+      subscribe(C, 'rede-eventos');
+      await pause();
+      const noRede = now();
+      const answers = async () => Promise.all([semPlano, noProAntes, noBistro, noRede].map(covered));
+      expect(await answers()).toEqual([true, true, false, true]);
+      const read = await planOf(C);
+      expect(read.nfce_periods).toHaveLength(2);
+      expect(read.nfce_periods![0]).toEqual(first.nfce_periods![0]);
+      expect(at(read.nfce_periods![1]!.from)!).toBeGreaterThan(at(read.nfce_periods![0]!.until)!);
+      // Salvar a assinatura sem trocar o plano, ou trocar entre planos com NFC-e, não mexe nas datas.
+      subscribe(C, 'salao-pro');
+      sql(`UPDATE store_subscriptions SET plan_id = plan_id, status = 'SUSPENDED' WHERE tenant_id = '${C}'`);
+      psqlFile(target!, FILE, DB);
+      expect((await planOf(C)).nfce_periods).toEqual(read.nfce_periods);
+      expect(await answers()).toEqual([true, true, false, true]);
+    });
+
+    it('a W9 tira e devolve a NFC-e da lista do plano: vale para as lojas dele, e só para elas', async () => {
+      subscribe(C, 'salao-pro');
+      sql(`DELETE FROM platform_plan_modules WHERE plan_id = 'salao-pro' AND module = 'nfce'`);
+      expect((await planOf(C)).nfce_periods).toEqual([{ from: null, until: expect.any(String) }]);
+      expect((await planOf(B)).nfce_periods).toBeNull();
+      sql(`INSERT INTO platform_plan_modules VALUES ('salao-pro', 'nfce')`);
+      expect((await planOf(C)).nfce_periods).toEqual([{ from: null, until: expect.any(String) }, { from: expect.any(String), until: null }]);
+    });
+
+    it('troca de plano da loja e da lista do plano ao mesmo tempo: a segunda espera a primeira e enxerga o resultado', async () => {
+      subscribe(C, 'bistro');
+      const run = (q: string) => promisify(execFile)('psql', ['-h', target!.host, '-p', target!.port, '-U', target!.user, '-d', DB, '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-c', q]);
+      const list = run(`BEGIN; DELETE FROM platform_plan_modules WHERE plan_id = 'salao-pro' AND module = 'nfce'; SELECT pg_sleep(0.6); COMMIT`);
+      await new Promise((r) => setTimeout(r, 250));
+      const store = run(`UPDATE store_subscriptions SET plan_id = 'salao-pro' WHERE tenant_id = '${C}'`);
+      await Promise.all([list, store]);
+      const read = await planOf(C);
+      expect(read.modules).not.toContain('nfce');
+      expect(read.nfce_periods).toEqual([{ from: null, until: expect.any(String) }]);
+      sql(`INSERT INTO platform_plan_modules VALUES ('salao-pro', 'nfce')`);
+    });
+
+    it('nem o aparelho nem o servidor mexem nos períodos', async () => {
+      subscribe(C, 'bistro');
+      for (const claims of [device(C), { role: 'service_role' }]) {
+        expect((await call(claims, 'POST', 'store_nfce_periods', { tenant_id: C, starts_at: '2026-01-01T00:00:00Z' })).ok).toBe(false);
+        expect((await call(claims, 'POST', 'rpc/tchefood_sync_nfce_periods', { p_tenant: C })).ok).toBe(false);
+      }
+      expect((await call(device(C), 'GET', 'store_nfce_periods')).ok).toBe(false);
+    });
   });
 
   it('rodar o arquivo de novo não desfaz uma troca feita depois', async () => {

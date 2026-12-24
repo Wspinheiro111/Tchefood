@@ -18,7 +18,7 @@
  */
 import type { NfceCallProblem, NfceCloudRecord, NfceCloudStatus, NfceDanfePayload, NfceIssuer, NfceIssuerAddress, Order, SyncEvent } from '../../types';
 import { toCents } from '../money';
-import { planHas, type StorePlan } from '../plans/modules';
+import { nfceInPlanAt, type StorePlan } from '../plans/modules';
 import { isValidAccessKey, isValidNfceQrCodeContent, serverNfceDocument, type ServerNfceFields } from '../nfce';
 import { recordKeys, type FetchLike, type SyncConfig } from './supabaseSync';
 
@@ -383,26 +383,27 @@ export interface NfceQueueState {
   nfceCloud?: Readonly<Record<string, NfceCloudRecord>>;
   /** Pedidos do botão "emitir/consultar agora" (ids de comanda). */
   nfceForced?: ReadonlyArray<string>;
-  /** Loja e plano: sem NFC-e no plano, nenhuma nota nova é pedida (consulta e nota já criada continuam). */
+  /** Loja e plano: nota nova só para venda feita com a NFC-e no plano (consulta e nota já criada continuam). */
   tenant?: { id: string };
   storePlan?: StorePlan | null;
 }
 
 /**
- * Pode pedir uma nota que ainda não existe no servidor? Só no plano com NFC-e e, sozinha (sem o botão), só para
- * venda encerrada depois que a loja ganhou a NFC-e: venda do plano anterior não vira nota retroativa.
+ * Situação fiscal da venda encerrada que ainda não tem nota, pelo plano da hora em que ela fechou (nfceInPlanAt), e não
+ * pelo que este aparelho sabia naquela hora: PENDING = a nota sai; DISPENSADA = vendida num plano sem NFC-e. Assim o
+ * aparelho que estava sem internet na troca de plano e o que já sabia dela decidem igual.
  */
-function canCreateNfce(state: NfceQueueState, order: Order, forced: boolean): boolean {
-  if (!state.tenant) return true;
-  if (!planHas({ tenant: state.tenant, storePlan: state.storePlan }, false, 'nfce')) return false;
-  const since = state.storePlan?.tenant_id === state.tenant.id ? state.storePlan.nfce_since : null;
-  return forced || !since || (order.closed_at ?? '') >= since;
+export function nfceStatusByPlan(state: Pick<NfceQueueState, 'tenant' | 'storePlan'>, order: Order): string | null {
+  if (!state.tenant || order.status !== 'CLOSED' || order.nfce_key || (order.nfce_status !== 'PENDING' && order.nfce_status !== 'DISPENSADA')) return order.nfce_status;
+  return nfceInPlanAt({ tenant: state.tenant, storePlan: state.storePlan }, order.closed_at) ? 'PENDING' : 'DISPENSADA';
 }
 
-/** A chamada da comanda (nfceCall) dentro do que o plano da loja permite. */
+/** A chamada da comanda (nfceCall) dentro do que o plano da loja permitia na hora da venda. */
 function plannedCall(state: NfceQueueState, order: Order, rec: NfceCloudRecord | undefined, pending: ReadonlySet<string>, forced: boolean, nowMs: number): NfceCallMode | null {
-  const mode = nfceCall(order, rec, pending, forced, nowMs);
-  if (mode !== 'emit' || (rec?.status ?? null) !== null || canCreateNfce(state, order, forced)) return mode;
+  // Documento que já existe no servidor segue até o fim em qualquer plano.
+  const known = (rec?.status ?? null) !== null;
+  const mode = nfceCall(known ? order : { ...order, nfce_status: nfceStatusByPlan(state, order) }, rec, pending, forced, nowMs);
+  if (mode !== 'emit' || known || !state.tenant || nfceInPlanAt({ tenant: state.tenant, storePlan: state.storePlan }, order.closed_at)) return mode;
   // Situação que veio de outro aparelho (processando, contingência): o documento existe, só se consulta.
   return order.nfce_status === 'PROCESSANDO' || order.nfce_status === 'CONTINGENCIA' ? 'consult' : null;
 }
@@ -457,11 +458,6 @@ export function nfceCall(
   if (rec?.problem === 'none') return forced ? 'emit' : null;
   if (!rec) return 'consult';
   return due ? 'consult' : null;
-}
-
-/** Compatível com a regra antiga: há chamada a fazer, se pedida já? */
-export function nfceEligible(order: Order, pending: ReadonlySet<string>, rec?: NfceCloudRecord): boolean {
-  return nfceCall(order, rec, pending, true, Date.now()) !== null;
 }
 
 /** Comandas a pedir/consultar agora, das mais antigas para as mais novas. */

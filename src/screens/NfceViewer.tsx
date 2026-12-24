@@ -5,7 +5,7 @@ import { buildNfce, formatAccessKey, isValidNfceQrCodeContent, serverNfceDocumen
 import { danfeLines, type DanfeDoc } from '../lib/receipts';
 import { printDocument } from '../lib/payments/drivers';
 import { syncOnce } from '../lib/sync/useCloudSync';
-import { ordersWithPendingEvents } from '../lib/sync/nfceEmission';
+import { nfceStatusByPlan, ordersWithPendingEvents } from '../lib/sync/nfceEmission';
 import { Btn, Sheet, toast } from '../components/ui';
 import { ThermalPaper } from '../components/SmartPosSimulator';
 import type { NfceCloudRecord, Order } from '../types';
@@ -99,7 +99,7 @@ export function NfceViewer({ orderId, onClose }: { orderId: string; onClose: () 
         }
       >
         <div className="space-y-2 text-sm">
-          <div><b>Situação:</b> {order.status === 'CLOSED' ? nfceCloudLabel(order, rec, waiting) : 'A NFC-e é emitida quando a conta é totalmente liquidada.'}</div>
+          <div><b>Situação:</b> {order.status === 'CLOSED' ? nfceCloudLabel({ ...order, nfce_status: nfceStatusByPlan(s, order) }, rec, waiting) : 'A NFC-e é emitida quando a conta é totalmente liquidada.'}</div>
           {rec?.environment && <div><b>Ambiente:</b> {rec.environment === 'producao' ? 'produção' : 'homologação (sem valor fiscal)'}</div>}
           {rec?.access_key && <div><b>Chave:</b> <span className="font-mono text-xs">{formatAccessKey(rec.access_key)}</span></div>}
           {rec?.message && <div className="rounded-xl bg-amber-50 p-2 text-amber-900">{rec.message}</div>}
