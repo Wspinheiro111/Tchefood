@@ -19,7 +19,7 @@ const FINAL_LIST = '(approved,rejected,cancelled,refunded)';
 
 /** Códigos das funções de db/schema_stone_connect.sql. */
 const REFUSALS: Record<string, ChargeRefusedError['code']> = {
-  TF001: 'order_not_found', TF002: 'order_closed', TF004: 'invalid_staff', TF005: 'not_found', TF006: 'invalid_reason', TF007: 'not_applicable', TF009: 'key_in_use', TF010: 'terminal_inactive', TF011: 'claim_active',
+  TF001: 'order_not_found', TF002: 'order_closed', TF004: 'invalid_staff', TF005: 'not_found', TF006: 'invalid_reason', TF007: 'not_applicable', TF009: 'key_in_use', TF010: 'terminal_inactive', TF011: 'claim_active', TF015: 'mismatch',
 };
 
 function refusal(error: { message: string; code?: string; details?: string } | null): ChargeRefusedError | null {
@@ -59,6 +59,17 @@ export function supabaseStoneStore(db: SupabaseLike, tenantId: string): StoneCha
       if (!inserted) throw new Error('Falha ao gravar a cobrança.');
       return inserted;
     },
+    async refuse(input): Promise<StoneChargeRow> {
+      const res = await db.rpc('tchefood_refuse_stone_charge', {
+        p_tenant: tenantId, p_key: input.idempotency_key, p_terminal: input.terminal_id, p_staff: input.staff_id, p_order: input.order_id, p_method: input.method, p_amount: input.amount_cents,
+      });
+      const refused = refusal(res.error);
+      if (refused) throw refused;
+      check(res, 'gravar a recusa');
+      const row = await this.findByKey(input.idempotency_key);
+      if (!row) throw new Error('Falha ao gravar a recusa.');
+      return row;
+    },
     async beginDispatch(row: StoneChargeRow): Promise<boolean> {
       const res = await db.rpc('tchefood_begin_stone_dispatch', { p_tenant: tenantId, p_id: row.id });
       const refused = refusal(res.error);
@@ -77,7 +88,6 @@ export function supabaseStoneStore(db: SupabaseLike, tenantId: string): StoneCha
         .not('status', 'in', FINAL_LIST);
       if (opts?.noCancelRequest) query = query.is('cancel_requested_at', null);
       if (opts?.noClosed) query = query.is('closed_at', null);
-      if (opts?.neverSent) query = query.is('dispatched_at', null).is('external_order_id', null);
       if (opts && opts.ifDetail !== undefined) query = opts.ifDetail === null ? query.is('raw_status_detail', null) : query.eq('raw_status_detail', opts.ifDetail);
       // O fechamento visto grava UMA vez (o primeiro vale): duas consultas ao mesmo tempo não se atropelam; a que perde relê.
       if (patch.closed_at !== undefined) query = query.is('closed_at', null);

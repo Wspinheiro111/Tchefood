@@ -580,6 +580,22 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
       expect(sent(c.k)).toBe(1);
     });
 
+    it('pedido divergente recusado não deixa cobrança: o pedido certo depois é recusado pelo plano e nada vai à Stone (GPT PR 98, P1-01)', async () => {
+      plan('bistro');
+      const c = setup(1000);
+      expect(await call('Bearer jwt-a', { ...c.create, amount_cents: 2000 })).toMatchObject({ status: 409, body: { error: 'idempotency_conflict' } });
+      expect(sql(`SELECT count(*) FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('0');
+      expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 409, body: { error: 'plan_without_terminal' } });
+      expect(sent(c.k)).toBe(0);
+      expect(sql(`SELECT status || '|' || raw_status FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('cancelled|voided_before_send');
+    });
+
+    it('a função da recusa é só do servidor', () => {
+      const c = setup(1000);
+      const recusa = `SELECT tchefood_refuse_stone_charge('${A}', '${c.k}', '${T_STONE}', '${STAFF}', '${c.o}', 'CREDIT', 1000)`;
+      expect(() => sql(recusa, { tenant: A })).toThrow(/permission denied/);
+    });
+
     it('um já enviou: o outro devolve o estado da cobrança, nunca "nada foi cobrado", e não a encerra', async () => {
       plan('salao-pro');
       const c = setup(1000);

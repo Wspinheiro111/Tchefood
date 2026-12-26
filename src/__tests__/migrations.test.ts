@@ -132,7 +132,7 @@ describe('supabase/migrations', () => {
     expect(idx('schema_financeiro.sql')).toBe(files.length - 4); // financeiro, etapa 1: soma, vem depois do retorno da Stone
     expect(idx('schema_foto_produto.sql')).toBe(files.length - 3); // foto do produto: só soma (coluna em products e bucket), sem refazer função
     expect(idx('schema_planos_modulos.sql')).toBe(files.length - 2); // funções por plano: só soma (tabelas, coluna, gatilhos e funções novas), depois do painel que cria platform_plans
-    expect(idx('schema_planos_painel.sql')).toBe(files.length - 1); // só leitura: funções no painel da W9 e a pergunta da emit-nfce, das tabelas criadas acima
+    expect(idx('schema_planos_painel.sql')).toBe(files.length - 1); // funções no painel da W9, a pergunta da emit-nfce e a recusa Stone pelo plano, sobre o que foi criado acima
     expect(files.filter((f) => readFileSync(join(MIGRATIONS, f), 'utf8').includes('CREATE OR REPLACE FUNCTION tchefood_payment_claims_reserved_cents(')).at(-1)).toBe(files[idx('schema_stone_retorno.sql')]);
     expect(idx('schema_stone_connect.sql')).toBeGreaterThan(idx('schema_point_ativa.sql'));
     expect(idx('schema_point_ativa.sql')).toBeGreaterThan(idx('schema_point_reserva.sql'));

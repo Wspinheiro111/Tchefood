@@ -63,7 +63,7 @@ export type StoneChargePatch = Partial<Pick<StoneChargeRow,
   'status' | 'external_order_id' | 'external_charge_id' | 'nsu' | 'authorization_code' | 'card_brand' | 'paid_amount_cents' | 'raw_status' | 'raw_status_detail' | 'closed_at'>>;
 
 export type ChargeRefusal = 'claim_required' | 'terminal_inactive' | 'order_not_found' | 'order_closed' | 'invalid_staff' | 'not_found' | 'invalid_reason' | 'not_applicable'
-  | 'balance_mismatch' | 'key_in_use' | 'claim_active';
+  | 'balance_mismatch' | 'key_in_use' | 'claim_active' | 'mismatch';
 
 /** Recusa do banco (sem reserva, conta fechada, maquininha desativada, operador fora da equipe). Nada foi gravado. */
 export class ChargeRefusedError extends Error {
@@ -78,8 +78,6 @@ export interface UpdateOptions {
   noCancelRequest?: boolean;
   /** Só grava se o fechamento do pedido ainda não foi visto (closed_at vazio): decisão por leitura velha não atropela um fechamento visto entretanto. */
   noClosed?: boolean;
-  /** Só grava se o envio não saiu (dispatched_at e external_order_id vazios): disputa a linha com tchefood_begin_stone_dispatch. */
-  neverSent?: boolean;
   /** Só grava se `raw_status_detail` ainda for exatamente o lido (null = vazio): a marca da primeira falha não é reescrita por leitura velha. */
   ifDetail?: string | null;
 }
@@ -88,6 +86,11 @@ export interface StoneChargeStore {
   findByKey(idempotencyKey: string): Promise<StoneChargeRow | null>;
   /** Abre a cobrança a partir da reserva aberta da chave (tchefood_open_stone_charge). Chave já gravada: devolve a linha que ficou. */
   open(input: { idempotency_key: string; terminal_id: string; staff_id: string }): Promise<StoneChargeRow>;
+  /**
+   * Recusa pelo plano (tchefood_refuse_stone_charge): grava e encerra sem envio numa transação só e devolve a linha (já
+   * enviada: fica como está). Pedido que não confere com a reserva: recusa 'mismatch', sem gravar nada.
+   */
+  refuse(input: { idempotency_key: string; terminal_id: string; staff_id: string; order_id: string; method: StoneMethod; amount_cents: number }): Promise<StoneChargeRow>;
   /** O único envio da cobrança (tchefood_begin_stone_dispatch): true só para quem ganhou. */
   beginDispatch(row: StoneChargeRow): Promise<boolean>;
   /** Grava só se a cobrança ainda estiver no estado de `row` e não for final. Se outra chamada passou na frente, devolve a linha atual. */
@@ -314,17 +317,20 @@ async function openCharge(ctx: ChargeContext, terminal: TerminalRecord, key: str
 }
 
 /**
- * Recusa pelo plano. Outro pedido da mesma chave pode ter lido o plano antes da troca e estar a caminho de enviar, então
- * "nada foi cobrado" só vale com a chave bloqueada no banco: grava a cobrança e a encerra num UPDATE que só pega linha
- * nunca enviada (o envio exige o mesmo, e dos dois só um vence). Se a cobrança já saiu, a resposta é o estado dela.
+ * Recusa pelo plano (tchefood_refuse_stone_charge, numa transação): a chave fica com uma cobrança encerrada sem envio, e
+ * só então o aparelho ouve que nada foi cobrado. Se a cobrança já saiu por outro pedido, a resposta é o estado dela.
  */
 async function refuseForPlan(ctx: ChargeContext, terminal: TerminalRecord, req: ReturnType<typeof validateCharge>, staffId: string): Promise<ChargeReply> {
-  let row = await openCharge(ctx, terminal, req.idempotency_key, staffId);
-  // Antes de mexer na linha: um pedido que não confere com a reserva não encerra a cobrança de outro pedido.
-  if (!sameRequest(row, req, terminal)) throw new ChargeInputError('idempotency_conflict', 'A cobrança não confere com a reserva desta chave (conta, valor ou forma).', 409);
-  if (row.status === 'creating' && !row.dispatched_at && !row.external_order_id) {
-    row = await ctx.store.update(row, { status: 'cancelled', raw_status: 'voided_before_send' }, { neverSent: true });
+  const conflict = () => new ChargeInputError('idempotency_conflict', 'A cobrança não confere com a reserva desta chave (conta, valor ou forma).', 409);
+  let row: StoneChargeRow;
+  try {
+    row = await ctx.store.refuse({ idempotency_key: req.idempotency_key, terminal_id: terminal.id, staff_id: staffId, order_id: req.order_id, method: req.method, amount_cents: req.amount_cents });
+  } catch (error) {
+    if (error instanceof ChargeRefusedError && error.code === 'mismatch') throw conflict();
+    if (error instanceof ChargeRefusedError) throw new ChargeInputError(error.code, error.message, error.code === 'invalid_staff' ? 403 : 409);
+    throw error;
   }
+  if (!sameRequest(row, req, terminal)) throw conflict();
   if (row.status === 'cancelled' && row.raw_status === 'voided_before_send') {
     throw new ChargeInputError('plan_without_terminal', 'O plano desta loja não inclui a maquininha integrada. Nada foi cobrado: receba de outra forma.', 409);
   }
