@@ -5,13 +5,17 @@
  * Só roda com TCHEFOOD_PG=host:porta:usuario (ex.: /var/tmp/tfpg:5499:postgres).
  */
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createAdminClient } from '../../admin/src/lib/api';
 import { modulesOfPlan, nfceInPlanAt, PLANS } from '../../src/lib/plans/modules';
 import { fetchStorePlan } from '../../src/lib/sync/cloudPull';
 import type { SyncConfig } from '../../src/lib/sync/supabaseSync';
+import { supabaseNfceRepository } from '../../supabase/functions/emit-nfce/repository';
+import { serviceDb } from './serviceDb';
 import { createSupabaseLikeDb, pgTargetFromEnv, postgrestFetch, psql, psqlFile } from './postgrestEmulator';
 
 const target = pgTargetFromEnv();
@@ -221,11 +225,62 @@ const subscribe = (tenant: string, plan: string) =>
     expect((await planOf(A)).modules).not.toContain('kds');
   });
 
+  it('o painel da W9 lê as funções de cada plano pela função do próprio cliente; aparelho e quem não é da equipe não', async () => {
+    const ADMIN = '66666666-6666-4666-8666-666666666666';
+    sql(`INSERT INTO platform_admins (user_id, email, name) VALUES ('${ADMIN}', 'equipe@tchefood.test', 'Equipe') ON CONFLICT DO NOTHING`);
+    const panel = (claims: Record<string, unknown>) => createAdminClient({ url: 'http://cloud.test', anonKey: 'anon' }, async () => 'jwt', postgrestFetch(target!, DB, claims) as never);
+    const map = await panel({ role: 'authenticated', sub: ADMIN }).planModules();
+    // Plano esvaziado de propósito vem com a lista vazia; o que nunca teve lista fica de fora.
+    expect(map).toEqual({ ...Object.fromEntries(PLANS.map((p) => [p.id, [...modulesOfPlan(p.id)].sort()])), enxuto: [] });
+    await expect(panel(device(A)).planModules()).rejects.toMatchObject({ status: 403 });
+    await expect(panel({ role: 'authenticated', sub: '77777777-7777-4777-8777-777777777777' }).planModules()).rejects.toMatchObject({ status: 403 });
+    await expect(panel({ role: 'anon' }).planModules()).rejects.toThrow(/permission denied/);
+    await expect(panel({ role: 'service_role' }).planModules()).rejects.toThrow();
+  });
+
   it('o servidor pergunta os módulos de uma loja, mas não muda a lista', async () => {
     const server = { role: 'service_role' };
     const res = await call(server, 'POST', 'rpc/tchefood_tenant_modules', { p_tenant: B });
     expect(res.ok).toBe(true);
     expect(JSON.parse(await res.text())).toEqual([...modulesOfPlan('rede-eventos')].sort());
     expect((await call(server, 'POST', 'platform_plan_modules', { plan_id: 'bistro', module: 'kds' })).ok).toBe(false);
+  });
+
+  it('a emit-nfce decide pela hora da venda, igual ao aparelho: antes, durante e depois do plano com NFC-e', async () => {
+    const D = '55555555-5555-4555-8555-555555555555';
+    sql(`INSERT INTO tenants (id, name, legal_name, cnpj) VALUES ('${D}', 'Loja D', 'Loja D Ltda', '45723174000110')`);
+    const nfce = supabaseNfceRepository(serviceDb(target!, DB));
+    const sale = (tenant: string, closedAt: string | null) => {
+      const id = randomUUID();
+      sql(`SET session_replication_role = replica; INSERT INTO orders (id, tenant_id, table_id, opened_by_user_id, status, closed_at) VALUES ('${id}', '${tenant}', gen_random_uuid(), gen_random_uuid(), 'CLOSED', ${closedAt ? `'${closedAt}'` : 'NULL'})`);
+      return id;
+    };
+    // Loja que sempre teve a NFC-e: qualquer venda. Loja que nasceu no R$ 99: nenhuma venda de agora em diante.
+    expect(await nfce.saleHasNfce(NO_PLAN, sale(NO_PLAN, '2020-01-01T00:00:00Z'))).toBe(true);
+    subscribe(D, 'salao-pro');
+    subscribe(D, 'bistro');
+    subscribe(D, 'rede-eventos');
+    const periods = (await planOf(D)).nfce_periods!;
+    const end = periods[0]!.until!;
+    const start = periods[1]!.from!;
+    const at = (iso: string, shift: string) => sql(`SELECT ('${iso}'::timestamptz + interval '${shift}')::text`);
+    for (const [closedAt, right] of [[at(end, '-1 day'), true], [at(end, '-1 microsecond'), true], [end, false], [at(start, '-1 microsecond'), false], [start, true], [at(start, '1 day'), true]] as const) {
+      const id = sale(D, closedAt);
+      expect(await nfce.saleHasNfce(D, id), closedAt).toBe(right);
+    }
+    // Sem hora de fechamento vale o plano de agora; conta de outra loja não responde pela venda (e a emissão já a recusou antes).
+    expect(await nfce.saleHasNfce(D, sale(D, null))).toBe(true);
+    subscribe(D, 'bistro');
+    expect(await nfce.saleHasNfce(D, sale(D, null))).toBe(false);
+    // Troca de plano registrada e ainda não confirmada: a pergunta espera, como a leitura do aparelho.
+    subscribe(D, 'salao-pro');
+    const change = promisify(execFile)('psql', ['-h', target!.host, '-p', target!.port, '-U', target!.user, '-d', DB, '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-c',
+      `BEGIN; UPDATE store_subscriptions SET plan_id = 'bistro' WHERE tenant_id = '${D}'; SELECT pg_sleep(0.7); COMMIT`]);
+    await new Promise((r) => setTimeout(r, 300));
+    const during = sale(D, sql('SELECT clock_timestamp()'));
+    expect(await nfce.saleHasNfce(D, during)).toBe(false);
+    await change;
+    expect(await nfce.saleHasNfce(D, during)).toBe(false);
+    expect((await call(device(D), 'POST', 'rpc/tchefood_sale_has_nfce', { p_tenant: D, p_order: sale(D, null) })).ok).toBe(false);
   });
 });

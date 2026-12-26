@@ -4,6 +4,7 @@
  * (cliente do chamador com RLS, service role) e um Mercado Pago falso.
  */
 import type { PaymentTerminalProvider } from '../../../server/shared/paymentTerminal.ts';
+import { tenantHasModule } from '../../../server/shared/storePlan.ts';
 import { ChargeInputError, cancelCharge, pollCharge, reconcileCharge, refundCharge, startCharge, validKey, validateCancel, validateReconcile, voidCharge, type ChargeContext, type CreateInput, type PaymentDetailsSource } from './charge.ts';
 import { supabaseChargeStore, type SupabaseLike } from './repository.ts';
 import { listStoreTerminals } from './terminals.ts';
@@ -122,6 +123,7 @@ export async function handlePointCharge(req: Request, deps: PointChargeDeps): Pr
     store: supabaseChargeStore(admin, tenantId),
     provider: deps.provider(accessToken),
     payments: deps.payments(accessToken),
+    planHasTerminal: () => tenantHasModule(admin, tenantId, 'tef'),
   };
   try {
     if (action === 'create') return json(await startCharge(ctx, terminal!, body as unknown as CreateInput), 200);

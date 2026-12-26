@@ -2,6 +2,7 @@
  * Repositório Supabase (service role) da emissão NFC-e. Toda consulta filtra pelo tenant
  * já provado pelo RLS em index.ts; o service role só é usado depois dessa prova.
  */
+import { saleHasNfce, type PlanDb } from '../../../server/shared/storePlan.ts';
 import type { NewNfceDocument, NfceDocumentRow, NfceRepository, ProviderFields } from './emit.ts';
 import type { NfceDocumentStatus } from './focus.ts';
 import type { NfceSource } from './payload.ts';
@@ -9,7 +10,7 @@ import type { NfceSource } from './payload.ts';
 // O query builder do supabase-js é encadeável e muito tipado; aqui basta o contrato mínimo.
 // deno-lint-ignore no-explicit-any
 type Query = any;
-export interface SupabaseLike {
+export interface SupabaseLike extends PlanDb {
   from(table: string): Query;
 }
 
@@ -69,6 +70,10 @@ export function supabaseNfceRepository(db: SupabaseLike): NfceRepository {
         await db.from('nfce_documents').select(DOC_COLUMNS).eq('tenant_id', tenantId).eq('order_id', orderId).maybeSingle(),
         'ler o documento NFC-e',
       );
+    },
+
+    saleHasNfce(tenantId: string, orderId: string): Promise<boolean> {
+      return saleHasNfce(db, tenantId, orderId);
     },
 
     async insertProcessing(doc: NewNfceDocument): Promise<NfceDocumentRow | null> {

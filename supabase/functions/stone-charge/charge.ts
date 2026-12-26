@@ -63,7 +63,7 @@ export type StoneChargePatch = Partial<Pick<StoneChargeRow,
   'status' | 'external_order_id' | 'external_charge_id' | 'nsu' | 'authorization_code' | 'card_brand' | 'paid_amount_cents' | 'raw_status' | 'raw_status_detail' | 'closed_at'>>;
 
 export type ChargeRefusal = 'claim_required' | 'terminal_inactive' | 'order_not_found' | 'order_closed' | 'invalid_staff' | 'not_found' | 'invalid_reason' | 'not_applicable'
-  | 'balance_mismatch' | 'key_in_use' | 'claim_active';
+  | 'balance_mismatch' | 'key_in_use' | 'claim_active' | 'mismatch';
 
 /** Recusa do banco (sem reserva, conta fechada, maquininha desativada, operador fora da equipe). Nada foi gravado. */
 export class ChargeRefusedError extends Error {
@@ -86,6 +86,11 @@ export interface StoneChargeStore {
   findByKey(idempotencyKey: string): Promise<StoneChargeRow | null>;
   /** Abre a cobrança a partir da reserva aberta da chave (tchefood_open_stone_charge). Chave já gravada: devolve a linha que ficou. */
   open(input: { idempotency_key: string; terminal_id: string; staff_id: string }): Promise<StoneChargeRow>;
+  /**
+   * Recusa pelo plano (tchefood_refuse_stone_charge): grava e encerra sem envio numa transação só e devolve a linha (já
+   * enviada: fica como está). Pedido que não confere com a reserva: recusa 'mismatch', sem gravar nada.
+   */
+  refuse(input: { idempotency_key: string; terminal_id: string; staff_id: string; order_id: string; method: StoneMethod; amount_cents: number }): Promise<StoneChargeRow>;
   /** O único envio da cobrança (tchefood_begin_stone_dispatch): true só para quem ganhou. */
   beginDispatch(row: StoneChargeRow): Promise<boolean>;
   /** Grava só se a cobrança ainda estiver no estado de `row` e não for final. Se outra chamada passou na frente, devolve a linha atual. */
@@ -111,6 +116,8 @@ export interface TerminalRecord {
 export interface ChargeContext {
   store: StoneChargeStore;
   provider: PaymentTerminalProvider;
+  /** O plano da loja inclui a maquininha integrada (módulo tef)? Só a cobrança NOVA pergunta. */
+  planHasTerminal: () => Promise<boolean>;
   /** Relógio local (ms desde 1970), só para o prazo de espera depois de um encerramento e de um envio sem resposta. */
   nowMs?: () => number;
 }
@@ -290,16 +297,44 @@ export async function startCharge(ctx: ChargeContext, terminal: TerminalRecord, 
   }
   if (!req.staff_id) throw new ChargeInputError('invalid_staff', 'Informe quem está cobrando.', 403);
   if (terminal.online !== true) throw new ChargeInputError('terminal_inactive', 'Esta maquininha está desativada na loja. Nada foi cobrado: ative na Retaguarda ou use outra.', 409);
-  let inserted: StoneChargeRow;
+  // Plano sem maquininha integrada: recusa comercial, sem envio. O que já foi criado (ramo acima), consulta, encerramento e
+  // conferência seguem em qualquer plano.
+  if (!(await ctx.planHasTerminal())) return refuseForPlan(ctx, terminal, req, req.staff_id);
+  const inserted = await openCharge(ctx, terminal, req.idempotency_key, req.staff_id);
+  // A cobrança é a da reserva: se o aparelho pediu outra conta, valor ou forma, nada vai à maquininha por este pedido.
+  if (!sameRequest(inserted, req, terminal)) throw new ChargeInputError('idempotency_conflict', 'A cobrança não confere com a reserva desta chave (conta, valor ou forma).', 409);
+  return replyFor(await resume(ctx, inserted, true));
+}
+
+/** Grava a cobrança da reserva da chave (ou devolve a que já está gravada). */
+async function openCharge(ctx: ChargeContext, terminal: TerminalRecord, key: string, staffId: string): Promise<StoneChargeRow> {
   try {
-    inserted = await ctx.store.open({ idempotency_key: req.idempotency_key, terminal_id: terminal.id, staff_id: req.staff_id });
+    return await ctx.store.open({ idempotency_key: key, terminal_id: terminal.id, staff_id: staffId });
   } catch (error) {
     if (error instanceof ChargeRefusedError) throw new ChargeInputError(error.code, error.message, error.code === 'invalid_staff' ? 403 : 409);
     throw error;
   }
-  // A cobrança é a da reserva: se o aparelho pediu outra conta, valor ou forma, nada vai à maquininha por este pedido.
-  if (!sameRequest(inserted, req, terminal)) throw new ChargeInputError('idempotency_conflict', 'A cobrança não confere com a reserva desta chave (conta, valor ou forma).', 409);
-  return replyFor(await resume(ctx, inserted, true));
+}
+
+/**
+ * Recusa pelo plano (tchefood_refuse_stone_charge, numa transação): a chave fica com uma cobrança encerrada sem envio, e
+ * só então o aparelho ouve que nada foi cobrado. Se a cobrança já saiu por outro pedido, a resposta é o estado dela.
+ */
+async function refuseForPlan(ctx: ChargeContext, terminal: TerminalRecord, req: ReturnType<typeof validateCharge>, staffId: string): Promise<ChargeReply> {
+  const conflict = () => new ChargeInputError('idempotency_conflict', 'A cobrança não confere com a reserva desta chave (conta, valor ou forma).', 409);
+  let row: StoneChargeRow;
+  try {
+    row = await ctx.store.refuse({ idempotency_key: req.idempotency_key, terminal_id: terminal.id, staff_id: staffId, order_id: req.order_id, method: req.method, amount_cents: req.amount_cents });
+  } catch (error) {
+    if (error instanceof ChargeRefusedError && error.code === 'mismatch') throw conflict();
+    if (error instanceof ChargeRefusedError) throw new ChargeInputError(error.code, error.message, error.code === 'invalid_staff' ? 403 : 409);
+    throw error;
+  }
+  if (!sameRequest(row, req, terminal)) throw conflict();
+  if (row.status === 'cancelled' && row.raw_status === 'voided_before_send') {
+    throw new ChargeInputError('plan_without_terminal', 'O plano desta loja não inclui a maquininha integrada. Nada foi cobrado: receba de outra forma.', 409);
+  }
+  return replyFor(row);
 }
 
 /** Consulta: reconsulta a cobrança na Stone. Nunca inicia a cobrança: sem envio gravado, não manda nada. */
