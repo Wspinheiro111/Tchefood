@@ -44,14 +44,16 @@ describe('plano da loja no servidor', () => {
     expect(log).not.toHaveBeenCalled();
   });
 
-  it('leitura que falha libera e deixa registro no log: banco fora, função ainda não criada, resposta estranha', async () => {
+  it('leitura que falha (banco fora, função ainda não criada, resposta estranha): a cobrança passa, com registro no log; a nota nova espera', async () => {
     const down = db(async () => { throw new Error('sem conexão'); });
     const missing = db({ data: null, error: { message: 'Could not find the function', code: 'PGRST202' } });
     const odd = db({ data: { modules: [] }, error: null });
     for (const { plan } of [down, missing, odd]) {
       expect(await tenantHasModule(plan, LOJA, 'tef')).toBe(true);
-      expect(await saleHasNfce(plan, LOJA, 'conta-1')).toBe(true);
+      await expect(saleHasNfce(plan, LOJA, 'conta-1')).rejects.toThrow('plano da loja não confirmado');
     }
-    expect(log).toHaveBeenCalledTimes(6);
+    expect(log).toHaveBeenCalledTimes(3);
+    // Sem resposta sobre a venda também não é um "sim".
+    await expect(saleHasNfce(db({ data: null, error: null }).plan, LOJA, 'conta-1')).rejects.toThrow('resposta inesperada');
   });
 });

@@ -15,32 +15,37 @@ export interface PlanDb {
 /** Módulos que o servidor confere pelo plano de agora (os nomes são os de src/lib/plans/modules.ts). */
 export type ServerModule = 'tef';
 
-/**
- * Leitura que falha libera, com registro no log: a função pode ter sido publicada antes da migration, ou o banco pode
- * ter falhado só nesta pergunta, e um erro nosso não tira a maquininha nem a nota de quem paga por elas. O que vem
- * depois (reserva, gravação da nota) tem as próprias travas e não depende desta resposta.
- */
-async function ask(db: PlanDb, fn: string, args: Record<string, unknown>, what: string, read: (data: unknown) => boolean | null): Promise<boolean> {
-  let failure: string;
+async function ask<T>(db: PlanDb, fn: string, args: Record<string, unknown>, read: (data: unknown) => T | null): Promise<{ answer: T } | { failure: string }> {
   try {
     const { data, error } = await db.rpc(fn, args);
-    const answer = error ? null : read(data);
-    if (answer !== null) return answer;
-    failure = error ? error.message : 'resposta inesperada';
+    if (error) return { failure: error.message };
+    const answer = read(data);
+    return answer === null ? { failure: 'resposta inesperada' } : { answer };
   } catch (e) {
-    failure = e instanceof Error ? e.message : String(e);
+    return { failure: e instanceof Error ? e.message : String(e) };
   }
-  console.error(`[plano] não foi possível ler o plano da loja; ${what} liberada:`, failure);
+}
+
+/**
+ * O plano da loja inclui o módulo? Loja sem assinatura, ou plano que nunca teve lista (null): tudo liberado.
+ * Leitura que falha libera, com registro no log: o cliente está esperando para pagar, e um erro nosso não tira a
+ * maquininha de quem paga por ela. A cobrança tem as próprias travas e não depende desta resposta.
+ */
+export async function tenantHasModule(db: PlanDb, tenantId: string, module: ServerModule): Promise<boolean> {
+  const r = await ask(db, 'tchefood_tenant_modules', { p_tenant: tenantId }, (data) =>
+    data === null || data === undefined ? true : Array.isArray(data) ? data.includes(module) : null);
+  if ('answer' in r) return r.answer;
+  console.error(`[plano] não foi possível ler o plano da loja; cobrança (${module}) liberada:`, r.failure);
   return true;
 }
 
-/** O plano da loja inclui o módulo? Loja sem assinatura, ou plano que nunca teve lista (null): tudo liberado. */
-export function tenantHasModule(db: PlanDb, tenantId: string, module: ServerModule): Promise<boolean> {
-  return ask(db, 'tchefood_tenant_modules', { p_tenant: tenantId }, `cobrança (${module})`, (data) =>
-    data === null || data === undefined ? true : Array.isArray(data) ? data.includes(module) : null);
-}
-
-/** Esta venda tem direito à NFC-e? Vale o plano da hora em que ela fechou, e não o de agora. */
-export function saleHasNfce(db: PlanDb, tenantId: string, orderId: string): Promise<boolean> {
-  return ask(db, 'tchefood_sale_has_nfce', { p_tenant: tenantId, p_order: orderId }, 'NFC-e', (data) => (typeof data === 'boolean' ? data : null));
+/**
+ * Esta venda tem direito à NFC-e? Vale o plano da hora em que ela fechou, e não o de agora.
+ * Leitura que falha vira erro, e não resposta: a nota ainda não existe, a venda já está paga e o aparelho tenta de novo
+ * sozinho. É a mesma regra dele: nota nova só com o plano confirmado.
+ */
+export async function saleHasNfce(db: PlanDb, tenantId: string, orderId: string): Promise<boolean> {
+  const r = await ask(db, 'tchefood_sale_has_nfce', { p_tenant: tenantId, p_order: orderId }, (data) => (typeof data === 'boolean' ? data : null));
+  if ('answer' in r) return r.answer;
+  throw new Error(`plano da loja não confirmado, nenhuma nota nova transmitida: ${r.failure}`);
 }

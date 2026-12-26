@@ -326,6 +326,24 @@ describe('emitNfce', () => {
     }
   });
 
+  it('plano que não pôde ser lido: nota nova não é gravada nem transmitida, e o aparelho tenta de novo; a que já existe segue', async () => {
+    const repo = new MemoryRepo(source());
+    const { calls, focus } = fakeFocus([{ status: 422, body: { status: 'erro_autorizacao', mensagem_sefaz: 'NCM' } }, { status: 201, body: AUTHORIZED }]);
+    const deps = { repo, environment: 'homologacao' as const, focus, sha256Hex };
+    const read = repo.saleHasNfce;
+    const down = async () => { throw new Error('plano da loja não confirmado'); };
+    repo.saleHasNfce = down;
+    await expect(emitNfce(deps, { tenantId: TENANT, orderId: ORDER })).rejects.toThrow('plano da loja não confirmado');
+    expect(repo.doc).toBeNull();
+    expect(calls).toHaveLength(0);
+    // index.ts responde 500, que o aparelho trata como falha passageira.
+    expect(parseEmitResponse(500, JSON.stringify({ authorized: false, status: 'error', environment: 'homologacao', message: 'Falha interna na emissão.' })).kind).toBe('error');
+    repo.saleHasNfce = read;
+    expect((await emitNfce(deps, { tenantId: TENANT, orderId: ORDER })).body.status).toBe('rejected');
+    repo.saleHasNfce = down;
+    expect((await emitNfce(deps, { tenantId: TENANT, orderId: ORDER })).body.status).toBe('authorized');
+  });
+
   it('loja que mudou para um plano sem NFC-e termina a nota que já existe: consulta, processamento e reenvio da rejeitada', async () => {
     const repo = new MemoryRepo(source());
     const { calls, focus } = fakeFocus([
