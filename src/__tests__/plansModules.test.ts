@@ -15,6 +15,7 @@ import { dueNfceCalls, nfceCallNow, nfceStatusByPlan } from '../lib/sync/nfceEmi
 import { resetPullLoopForTests, syncOnce } from '../lib/sync/useCloudSync';
 import type { FetchLike } from '../lib/sync/supabaseSync';
 import { beginLocalClaim, resetClaimLedger } from '../lib/payments/claimLedger';
+import { nfceCloudLabel } from '../screens/NfceViewer';
 import { defaultServiceFeePct, hasModule, useTcheStore, type CloudSession } from '../store/useTcheStore';
 
 const st = () => useTcheStore.getState();
@@ -391,5 +392,197 @@ describe('leitura do plano na nuvem', () => {
     }) as unknown as FetchLike, { forcePull: true });
     expect(st().storePlan?.plan_id).toBe('salao-pro');
     expect(hasModule(st(), 'kds')).toBe(false);
+  });
+});
+
+describe('P1-01 (rodada 2 do PR 97): nota nova só com o plano confirmado pelo servidor', () => {
+  const reply = (body: unknown, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(body), json: async () => body }) as unknown as Response;
+  const T = '2026-12-24T12:00:00.000Z';
+  const BEFORE = '2026-12-24T11:00:00.000Z';
+  const AFTER = '2026-12-24T13:00:00.000Z';
+  const downgraded = () => planOf('bistro', undefined, [{ from: null, until: T }]);
+  const upgraded = () => planOf('salao-pro', undefined, [{ from: null, until: '2026-12-01T00:00:00Z' }, { from: T, until: null }]);
+  /** Comanda que subiu inteira e fechou nesta hora, com a situação que o aparelho deu a ela. */
+  const sell = (at: string, nfce_status = 'PENDING') => {
+    const id = closeOrder();
+    useTcheStore.setState((s) => ({ outbox: [], orders: s.orders.map((o) => (o.id === id ? { ...o, closed_at: at, nfce_status } : o)) }));
+    return id;
+  };
+  /** Nuvem falsa: `plan` null = leitura do plano fora do ar; a emissão sempre responde. `log` guarda a ordem. */
+  function cloud(plan: StorePlan | null, emit: () => Response = () => reply({ status: 'processing', authorized: false, environment: 'homologacao' }, 202)) {
+    const c = {
+      plan,
+      log: [] as string[],
+      onPlan: undefined as undefined | (() => void),
+      fetchFn: (async (url: string, init: { body?: string }) => {
+        if (String(url).endsWith('/rpc/tchefood_store_plan')) {
+          c.log.push('plano');
+          const answer = c.plan;
+          c.onPlan?.();
+          return answer ? reply(answer) : reply({ message: 'fora do ar' }, 503);
+        }
+        if (String(url).endsWith('/functions/v1/emit-nfce')) {
+          const b = JSON.parse(init.body!) as { order_id: string; mode: string };
+          c.log.push(`${b.mode} ${b.order_id}`);
+          return emit();
+        }
+        return reply([]);
+      }) as unknown as FetchLike,
+      calls: () => c.log.filter((l) => l !== 'plano'),
+    };
+    return c;
+  }
+  const settled = () => useTcheStore.setState({ pullStatus: { last_pull_at: new Date().toISOString(), last_error: null, cloud_staff_unknown: 0 } });
+  const pass = (ms: number) => vi.setSystemTime(Date.now() + ms);
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    settled();
+    return () => vi.useRealTimers();
+  });
+
+  it('descida: leitura do plano fora do ar e emissão no ar não geram nota; quando a leitura volta, só sai a da venda de antes', async () => {
+    realStore('salao-pro');
+    const before = sell(BEFORE);
+    const after = sell(AFTER);
+    const c = cloud(null);
+    for (let i = 0; i < 4; i += 1) {
+      await syncOnce(c.fetchFn);
+      pass(61_000);
+    }
+    expect(c.log.length).toBeGreaterThanOrEqual(4);
+    expect(c.calls()).toEqual([]);
+    expect([before, after].map((id) => order(id).nfce_status)).toEqual(['PENDING', 'PENDING']);
+    c.plan = downgraded();
+    await syncOnce(c.fetchFn);
+    pass(61_000);
+    await syncOnce(c.fetchFn);
+    expect(new Set(c.calls())).toEqual(new Set([`emit ${before}`]));
+  });
+
+  it('subida: a venda feita depois da troca espera a leitura e sai na mesma rodada em que ela volta; a de antes, não', async () => {
+    realStore('bistro');
+    st().setStorePlan(planOf('bistro', undefined, [{ from: null, until: '2026-12-01T00:00:00Z' }]));
+    const before = sell(BEFORE, 'DISPENSADA');
+    const after = sell(AFTER, 'DISPENSADA');
+    const c = cloud(null);
+    await syncOnce(c.fetchFn);
+    pass(61_000);
+    await syncOnce(c.fetchFn);
+    expect(c.calls()).toEqual([]);
+    c.plan = upgraded();
+    pass(61_000);
+    await syncOnce(c.fetchFn);
+    expect(c.calls()).toEqual([`emit ${after}`]);
+    expect(nfceStatusByPlan(st(), order(before))).toBe('DISPENSADA');
+  });
+
+  it('a venda que acabou de fechar não usa a leitura de antes dela, nem espera o minuto: o plano é lido na hora e só depois a nota é pedida', async () => {
+    realStore('salao-pro');
+    const c = cloud(planOf('salao-pro'));
+    await syncOnce(c.fetchFn);
+    expect(c.log).toEqual(['plano']);
+    // A loja desce de plano logo depois dessa leitura; a venda fecha a seguir, dentro do mesmo minuto.
+    c.plan = downgraded();
+    pass(5_000);
+    const after = sell(AFTER);
+    await syncOnce(c.fetchFn);
+    expect(c.log).toEqual(['plano', 'plano']);
+    expect(nfceStatusByPlan(st(), order(after))).toBe('DISPENSADA');
+    pass(5_000);
+    const before = sell(BEFORE);
+    await syncOnce(c.fetchFn);
+    expect(c.log.slice(2)).toEqual([`plano`, `emit ${before}`]);
+  });
+
+  it('venda que fecha enquanto o plano está sendo lido espera a leitura seguinte', async () => {
+    realStore('salao-pro');
+    const c = cloud(planOf('salao-pro'));
+    let late = '';
+    c.onPlan = () => {
+      late ||= sell(AFTER);
+    };
+    await syncOnce(c.fetchFn);
+    expect(c.log).toEqual(['plano']);
+    pass(5_000);
+    await syncOnce(c.fetchFn);
+    expect(c.log).toEqual(['plano', 'plano', `emit ${late}`]);
+  });
+
+  it('reaberta e fechada de novo: a confirmação do primeiro encerramento não serve para o segundo', async () => {
+    realStore('salao-pro');
+    const id = sell(BEFORE);
+    const c = cloud(planOf('salao-pro'), () => reply({ message: 'x' }, 500));
+    await syncOnce(c.fetchFn);
+    expect(c.log).toEqual(['plano', `emit ${id}`]);
+    useTcheStore.setState((s) => ({ orders: s.orders.map((o) => (o.id === id ? { ...o, closed_at: AFTER } : o)) }));
+    c.plan = null;
+    pass(30_000);
+    await syncOnce(c.fetchFn);
+    expect(c.log.slice(2)).toEqual(['plano']);
+  });
+
+  it('nota que já existe no servidor continua andando com a leitura do plano fora do ar, mesmo com várias vendas esperando', async () => {
+    realStore('salao-pro');
+    const waiting = ['2026-12-20T10:00:00Z', '2026-12-20T11:00:00Z', '2026-12-20T12:00:00Z', '2026-12-20T13:00:00Z'].map((at) => sell(at));
+    const known = sell(AFTER);
+    const c = cloud(planOf('salao-pro'));
+    st().applyNfceOutcome(known, { kind: 'document', status: 'processing', environment: 'homologacao', access_key: null, protocol: null, number: null, series: null, qrcode_url: null, danfe_path: null, issued_at: null, payload: null, issuer: null, issuer_address: null, authorized_at: null, message: null });
+    // Situação que veio de outro aparelho: consulta (só leitura), nunca nota nova.
+    const elsewhere = sell(AFTER, 'PROCESSANDO');
+    c.plan = null;
+    pass(61_000);
+    await syncOnce(c.fetchFn);
+    expect(new Set(c.calls().map((l) => l.split(' ')[1]))).toEqual(new Set([known, elsewhere]));
+    expect(c.calls()).toContain(`consult ${elsewhere}`);
+    // O botão também espera: aceita o pedido, mas a nota nova só sai com o plano confirmado.
+    expect(st().requestNfceNow(waiting[0]!).ok).toBe(true);
+    pass(11_000);
+    await syncOnce(c.fetchFn);
+    expect(c.calls().some((l) => waiting.some((id) => l.endsWith(id)))).toBe(false);
+  });
+
+  it('plano já confirmado para a venda: a nova tentativa da nota não espera outra leitura', async () => {
+    realStore('salao-pro');
+    const id = sell(BEFORE);
+    const c = cloud(planOf('salao-pro'), () => reply({ message: 'x' }, 500));
+    await syncOnce(c.fetchFn);
+    c.plan = null;
+    pass(61_000);
+    await syncOnce(c.fetchFn);
+    expect(c.log).toEqual(['plano', `emit ${id}`, 'plano', `emit ${id}`]);
+  });
+
+  it('plano apagado do aparelho depois de lido (saiu da loja e entrou de novo): a confirmação antiga não libera a nota', async () => {
+    realStore('bistro');
+    const id = sell(AFTER);
+    const c = cloud(downgraded());
+    await syncOnce(c.fetchFn);
+    expect(c.log).toEqual(['plano']);
+    useTcheStore.setState({ storePlan: null });
+    c.plan = null;
+    pass(11_000);
+    await syncOnce(c.fetchFn);
+    expect(c.log).toEqual(['plano', 'plano']);
+    c.plan = downgraded();
+    pass(11_000);
+    await syncOnce(c.fetchFn);
+    expect(c.calls()).toEqual([]);
+    expect(nfceStatusByPlan(st(), order(id))).toBe('DISPENSADA');
+  });
+
+  it('plano de outra loja na resposta não confirma nada, e a tela diz o que a nota está esperando', async () => {
+    realStore('salao-pro');
+    const id = sell(BEFORE);
+    const c = cloud(planOf('salao-pro', '99999999-9999-4999-8999-999999999999'));
+    await syncOnce(c.fetchFn);
+    expect(c.calls()).toEqual([]);
+    const label = () => nfceCloudLabel(order(id), st().nfceCloud[id], false, st().pullStatus.plan_error);
+    expect(label()).toBe('Aguardando confirmar o plano da loja na nuvem');
+    c.plan = planOf('salao-pro');
+    pass(11_000);
+    await syncOnce(c.fetchFn);
+    expect(c.calls()).toEqual([`emit ${id}`]);
+    expect(st().pullStatus.plan_error ?? null).toBeNull();
   });
 });

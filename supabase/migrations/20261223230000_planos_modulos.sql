@@ -19,6 +19,9 @@
 -- do servidor, quando cada loja teve a NFC-e. Todo aparelho compara o encerramento da venda com
 -- esses períodos, então a loja que muda de plano termina de emitir o que vendeu antes, e dois
 -- aparelhos decidem igual mesmo sincronizando em horas diferentes.
+-- Hora da troca: a que o banco registra ao fazê-la, dentro da transação. Desfeita (rollback), não deixa período. A
+-- leitura do aparelho espera a troca em andamento terminar (a mesma trava, compartilhada), então o que ela responde
+-- sobre as horas passadas não muda mais, e o aparelho só pede nota nova com uma leitura feita depois da venda.
 --
 -- A cópia da lista no aplicativo (src/lib/plans/modules.ts) só serve à loja de demonstração;
 -- src/__tests__/plansModules.test.ts confere que as duas e a página de vendas dizem o mesmo.
@@ -151,8 +154,10 @@ SELECT p.plan_id, f.module
 
 -- Leitura do aparelho: o plano da loja do token e a lista dos planos à venda (sem preço, que é
 -- negociado por loja), para a tela "Conheça os outros planos".
+-- VOLATILE de propósito: cada consulta daqui enxerga o que foi confirmado até ela, e não até a chamada, senão a
+-- espera pela trava não serviria.
 CREATE OR REPLACE FUNCTION tchefood_store_plan() RETURNS JSONB
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
     v_tenant UUID := tchefood_tenant();
     v_plan_id TEXT;
@@ -161,6 +166,7 @@ BEGIN
     IF v_tenant IS NULL THEN
         RAISE EXCEPTION 'TCHEFOOD_AUTH: token sem loja (tenant_id).' USING ERRCODE = '42501';
     END IF;
+    PERFORM pg_advisory_xact_lock_shared(hashtext('tchefood_nfce_periods'));
     SELECT p.id, p.name INTO v_plan_id, v_plan_name
       FROM store_subscriptions s JOIN platform_plans p ON p.id = s.plan_id
      WHERE s.tenant_id = v_tenant;

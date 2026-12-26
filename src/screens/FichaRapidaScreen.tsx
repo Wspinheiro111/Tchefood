@@ -139,7 +139,7 @@ function SellPanel() {
   if (!hasTickets) {
     return (
       <div>
-        <p role="status" className="rounded-xl border border-slate-200 bg-surface p-4 text-sm">A Ficha Rápida não faz mais parte do plano da loja. Termine por aqui as vendas em aberto; as fichas já vendidas continuam valendo em "Validar retirada".</p>
+        <p role="status" className="rounded-xl border border-slate-200 bg-surface p-4 text-sm">A Ficha Rápida não faz mais parte do plano da loja. Termine por aqui as vendas em aberto e valide as fichas já vendidas em "Validar retirada": esta tela sai do menu quando todas forem retiradas ou 24 horas depois da última vendida.</p>
         <PendingCounterSales onResume={setCheckoutId} />
         <RecentCounterSales />
       </div>

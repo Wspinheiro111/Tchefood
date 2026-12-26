@@ -169,6 +169,30 @@ const subscribe = (tenant: string, plan: string) =>
       sql(`INSERT INTO platform_plan_modules VALUES ('salao-pro', 'nfce')`);
     });
 
+    it('troca de plano numa transação demorada: a leitura espera ela terminar e já responde de vez; desfeita, não deixa período', async () => {
+      subscribe(C, 'salao-pro');
+      const change = (end: 'COMMIT' | 'ROLLBACK') =>
+        promisify(execFile)('psql', ['-h', target!.host, '-p', target!.port, '-U', target!.user, '-d', DB, '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-c',
+          `BEGIN; UPDATE store_subscriptions SET plan_id = 'bistro' WHERE tenant_id = '${C}'; SELECT pg_sleep(0.7); ${end}`]);
+      const duringChange = async (end: 'COMMIT' | 'ROLLBACK') => {
+        const running = change(end);
+        await new Promise((r) => setTimeout(r, 300));
+        // Venda feita e plano lido com a troca já registrada e ainda não confirmada.
+        const sold = new Date(now()).toISOString();
+        const read = await planOf(C);
+        await running;
+        expect(await planOf(C)).toEqual(read);
+        return { sold, read, nfce: nfceInPlanAt({ tenant: { id: C }, storePlan: read }, sold) };
+      };
+      const undone = await duringChange('ROLLBACK');
+      expect(undone).toMatchObject({ nfce: true, read: { plan_id: 'salao-pro', nfce_periods: null } });
+      const done = await duringChange('COMMIT');
+      expect(done).toMatchObject({ nfce: false, read: { plan_id: 'bistro' } });
+      // Vale a hora em que a troca foi registrada, antes da venda, e não a do commit.
+      expect(at(done.read.nfce_periods![0]!.until)!).toBeLessThan(Date.parse(done.sold));
+      expect(await covered(Date.parse(undone.sold))).toBe(true);
+    });
+
     it('nem o aparelho nem o servidor mexem nos períodos', async () => {
       subscribe(C, 'bistro');
       for (const claims of [device(C), { role: 'service_role' }]) {

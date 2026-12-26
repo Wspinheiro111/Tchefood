@@ -101,7 +101,54 @@ describe('fechar a conta', () => {
   });
 });
 
+/** Vende um produto em dinheiro no PDV já aberto na tela e volta para a venda; devolve a conta com senha. */
+async function sellPickup() {
+  const had = new Set(st().orders.map((o) => o.id));
+  const search = screen.getByRole('combobox', { name: 'Buscar produto' });
+  fireEvent.change(search, { target: { value: simple().code } });
+  fireEvent.keyDown(search, { key: 'Enter' });
+  fireEvent.click(within(screen.getByRole('complementary', { name: 'Conta' })).getByRole('button', { name: /Cobrar e gerar senha/ }));
+  fireEvent.click(within(screen.getByRole('complementary', { name: 'Cobrança' })).getByRole('button', { name: /^(Cobrar|Receber) R\$/ }));
+  const order = await vi.waitFor(() => {
+    const o = st().orders.find((x) => !had.has(x.id) && x.pickup_number !== null && x.status === 'CLOSED');
+    expect(o).toBeTruthy();
+    return o!;
+  });
+  fireEvent.click(await screen.findByRole('button', { name: /Novo pedido|Próximo pedido|Nova venda/ }));
+  return order;
+}
+
 describe('comanda e PDV sem a tela da cozinha', () => {
+  it('P2-01 (rodada 2 do PR 97): senha paga às 23h55 continua no PDV depois da meia-noite, até ser entregue; a já entregue sai', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-24T23:50:00-03:00') });
+    try {
+      see('bistro');
+      render(<PickupCounterScreen />);
+      const done = await sellPickup();
+      const label = (n: number | null, what: string) => new RegExp(`^Senha ${String(n).padStart(3, '0')}.*: ${what}$`);
+      fireEvent.click(screen.getByRole('button', { name: label(done.pickup_number, 'pronta') }));
+      fireEvent.click(screen.getByRole('button', { name: label(done.pickup_number, 'entregue') }));
+      vi.setSystemTime(new Date('2026-12-24T23:55:00-03:00'));
+      const late = await sellPickup();
+      expect(screen.getByText('Senhas de hoje')).toBeTruthy();
+      // Vira o dia em São Paulo, e outra venda atualiza a tela: a senha recomeça em 001.
+      vi.setSystemTime(new Date('2026-12-25T00:05:00-03:00'));
+      const next = await sellPickup();
+      expect(next.pickup_number).toBe(1);
+      expect(screen.getAllByRole('button', { name: /^Senha \d+.*: / })).toHaveLength(2);
+      expect(screen.getByText('Senhas de hoje e as de outros dias ainda não entregues')).toBeTruthy();
+      const stages = () => new Set(st().orderItems.filter((i) => i.order_id === late.id).map((i) => i.status));
+      fireEvent.click(screen.getByRole('button', { name: `Senha ${String(late.pickup_number).padStart(3, '0')} de 24/12: pronta` }));
+      expect(stages()).toEqual(new Set(['READY']));
+      fireEvent.click(screen.getByRole('button', { name: `Senha ${String(late.pickup_number).padStart(3, '0')} de 24/12: entregue` }));
+      expect(stages()).toEqual(new Set(['DELIVERED']));
+      expect(screen.queryByRole('button', { name: /de 24\/12/ })).toBeNull();
+      expect(screen.getAllByRole('button', { name: /^Senha \d+.*: / })).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('comanda: "Pronto" e depois "Entregue" no próprio item; com KDS o botão não aparece', () => {
     see('bistro');
     const id = openTab();

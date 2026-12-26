@@ -131,6 +131,9 @@ export const NFCE_PAYMENT_CODE: Readonly<Record<PaymentMethod, string>> = {
   PIX: '17',
 };
 
+/** Produto técnico da taxa de entrega (DELIVERY_FEE_CODE em src/store/useTcheStore.ts). */
+const DELIVERY_FEE_CODE = 'TAXA-ENTREGA';
+
 /** Meios em que o grupo de cartão (tipo_integracao) é obrigatório na NFC-e. */
 const CARD_GROUP_CODES = new Set(['03', '04', '17']);
 /** Meios que podem sair como integrados (cartão); Pix fica não integrado. */
@@ -372,6 +375,9 @@ export function buildNfcePayload(source: NfceSource, issuedAt: string = fiscalIs
     const cfop = digits(product.cfop);
     const icms = digits(product.csosn_cst);
     if (!/^\d{8}$/.test(ncm)) fail(`NCM inválido no item ${idx + 1} (${product.name}).`);
+    // Zeros marcam o produto cadastrado num plano sem NFC-e, com os dados fiscais por revisar (src/screens/admin/MenuAdmin.tsx).
+    // A taxa de entrega não é produto do cardápio e segue como sempre foi.
+    if (/^0+$/.test(ncm) && product.code !== DELIVERY_FEE_CODE) fail(`Falta o NCM do produto ${product.name}. Confira NCM, CFOP e CSOSN dele no cardápio e emita de novo.`);
     if (!/^\d{4}$/.test(cfop)) fail(`CFOP inválido no item ${idx + 1} (${product.name}).`);
     if (!/^\d{2,3}$/.test(icms)) fail(`CST/CSOSN inválido no item ${idx + 1} (${product.name}).`);
     const { unit, qty, total: gross } = itemCents[idx]!;

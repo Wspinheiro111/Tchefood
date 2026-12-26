@@ -466,6 +466,7 @@ export function NfceList() {
   const records = useTcheStore((s) => s.nfceCloud);
   const tenant = useTcheStore((s) => s.tenant);
   const storePlan = useTcheStore((s) => s.storePlan);
+  const planError = useTcheStore((s) => s.pullStatus?.plan_error);
   // Nuvem: toda conta fechada com valor, vendida com a NFC-e no plano, tem NFC-e real (mesmo pendente, sem chave ainda).
   const closed = orders
     .map((o) => (cloud ? { ...o, nfce_status: nfceStatusByPlan({ tenant, storePlan }, o) } : o))
@@ -486,7 +487,7 @@ export function NfceList() {
           <div className="min-w-0">
             <div className="font-bold">{title} · {tables.find((t) => t.id === o.table_id)?.label}</div>
             {key && <div className="truncate font-mono text-xs text-slate-500">{key}</div>}
-            <div className="text-xs text-slate-500">{o.closed_at ? new Date(o.closed_at).toLocaleString('pt-BR') : ''} · {cloud ? nfceCloudLabel(o, rec, false) : o.nfce_status}</div>
+            <div className="text-xs text-slate-500">{o.closed_at ? new Date(o.closed_at).toLocaleString('pt-BR') : ''} · {cloud ? nfceCloudLabel(o, rec, false, planError) : o.nfce_status}</div>
           </div>
           <div className="text-right font-black tabular-nums text-verde">{formatBRL(o.total_amount)}</div>
         </button>

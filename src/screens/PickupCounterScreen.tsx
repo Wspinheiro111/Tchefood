@@ -437,7 +437,7 @@ function nextStage(o: Order, items: readonly OrderItem[]): 'READY' | 'DELIVERED'
   return stage === 'READY' && producedItems(items, o.id).length > 0 ? 'DELIVERED' : null;
 }
 
-/** Senhas de hoje: as que esperam pagamento no caixa e o andamento das pagas. */
+/** As senhas que esperam pagamento no caixa e o andamento das pagas: as de hoje e as que ainda não foram entregues. */
 function PickupQueue({ onCharge }: { onCharge: (orderId: string) => void }) {
   const tables = useTcheStore((s) => s.tables);
   const orders = useTcheStore((s) => s.orders);
@@ -445,25 +445,35 @@ function PickupQueue({ onCharge }: { onCharge: (orderId: string) => void }) {
   const ownDeliveries = useTcheStore((s) => s.ownDeliveries);
   // Sem a tela da cozinha no plano, o caixa marca aqui o que ficou pronto e o que foi entregue.
   const hasKds = useModule('kds');
-  const { waiting, others } = useMemo(() => {
+  const { waiting, others, day } = useMemo(() => {
     const ids = kioskTableIds(tables);
     const day = brasiliaDate(new Date());
     const pickup = orders
       .filter((o) => ids.has(o.table_id) && o.pickup_number !== null)
       .sort((a, b) => (a.opened_at < b.opened_at ? 1 : -1));
-    const paid = pickup.filter((o) => o.status !== 'PAYING' && brasiliaDate(o.opened_at) === day);
-    // As 12 últimas; sem KDS, também as mais antigas que ainda esperam um toque (nenhuma some antes de entregue).
-    const open = hasKds ? [] : paid.slice(12).filter((o) => nextStage(o, items) !== null);
+    const paid = pickup.filter((o) => o.status !== 'PAYING');
+    // As 12 últimas de hoje; sem KDS, também toda senha que ainda espera um toque, seja de que dia for: como no KDS,
+    // nenhuma some antes de entregue.
+    const recent = paid.filter((o) => brasiliaDate(o.opened_at) === day).slice(0, 12);
+    const shown = new Set(recent.map((o) => o.id));
+    const inProduction = hasKds ? null : new Set(items.filter((i) => i.sector !== 'NONE' && i.status !== 'DELIVERED' && i.status !== 'CANCELED').map((i) => i.order_id));
+    const open = paid.filter((o) => inProduction?.has(o.id) && !shown.has(o.id) && nextStage(o, items) !== null);
     return {
       // Senha não paga continua na fila mesmo depois da meia-noite (ver waitingPickupOrders).
       waiting: waitingPickupOrders(tables, orders, ownDeliveries),
-      others: [...paid.slice(0, 12), ...open],
+      others: [...recent, ...open],
+      day,
     };
   }, [tables, orders, ownDeliveries, hasKds, items]);
   const mark = (o: Order, stage: 'READY' | 'DELIVERED') => {
     const r = useTcheStore.getState().setItemsStage(producedItems(items, o.id).map((i) => i.id), stage);
     if (!r.ok) return toast.error(r.error);
     toast.success(`Senha ${formatPickupNumber(o.pickup_number)} ${stage === 'READY' ? 'pronta' : 'entregue'}.`);
+  };
+  // A numeração recomeça a cada dia: senha de outro dia vai com a data.
+  const dateOf = (o: Order) => {
+    const opened = brasiliaDate(o.opened_at);
+    return opened === day ? '' : ` de ${opened.slice(8)}/${opened.slice(5, 7)}`;
   };
   if (waiting.length === 0 && others.length === 0) return null;
   return (
@@ -486,18 +496,18 @@ function PickupQueue({ onCharge }: { onCharge: (orderId: string) => void }) {
       )}
       {others.length > 0 && (
         <div className="rounded-2xl border border-slate-200 bg-surface p-3">
-          <div className="mb-2 text-sm font-black">Senhas de hoje</div>
+          <div className="mb-2 text-sm font-black">{others.some((o) => dateOf(o)) ? 'Senhas de hoje e as de outros dias ainda não entregues' : 'Senhas de hoje'}</div>
           {others.map((o) => {
             const stage = kioskStage(o, items);
             const next = hasKds ? null : nextStage(o, items);
             return (
               <div key={o.id} className="mb-1 flex items-center gap-3 rounded-xl bg-base px-3 py-2 text-sm">
                 <span className="text-xl font-black tabular-nums">{formatPickupNumber(o.pickup_number)}</span>
-                <span className="flex-1 truncate text-slate-700">{o.pickup_name ?? 'Sem nome'} · {formatBRL(o.total_amount)}</span>
+                <span className="flex-1 truncate text-slate-700">{dateOf(o) && <b className="text-brasa">{dateOf(o).trim()} · </b>}{o.pickup_name ?? 'Sem nome'} · {formatBRL(o.total_amount)}</span>
                 <OriginTag order={o} />
                 <Badge className={STAGE_BADGE[stage].className}>{STAGE_BADGE[stage].label}</Badge>
                 {next && (
-                  <Btn variant="secondary" aria-label={`Senha ${formatPickupNumber(o.pickup_number)}: ${next === 'READY' ? 'pronta' : 'entregue'}`} onClick={() => mark(o, next)}>
+                  <Btn variant="secondary" aria-label={`Senha ${formatPickupNumber(o.pickup_number)}${dateOf(o)}: ${next === 'READY' ? 'pronta' : 'entregue'}`} onClick={() => mark(o, next)}>
                     {next === 'READY' ? 'Pronto' : 'Entregue'}
                   </Btn>
                 )}

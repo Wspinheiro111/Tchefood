@@ -386,6 +386,11 @@ export interface NfceQueueState {
   /** Loja e plano: nota nova só para venda feita com a NFC-e no plano (consulta e nota já criada continuam). */
   tenant?: { id: string };
   storePlan?: StorePlan | null;
+  /**
+   * Na rodada de emissão: o plano guardado veio de uma leitura que começou depois de esta venda fechar? Só assim ele
+   * decide uma nota nova. As telas não passam: mostram o que se sabe até aqui.
+   */
+  planConfirmed?: (order: Order) => boolean;
 }
 
 /**
@@ -403,7 +408,9 @@ function plannedCall(state: NfceQueueState, order: Order, rec: NfceCloudRecord |
   // Documento que já existe no servidor segue até o fim em qualquer plano.
   const known = (rec?.status ?? null) !== null;
   const mode = nfceCall(known ? order : { ...order, nfce_status: nfceStatusByPlan(state, order) }, rec, pending, forced, nowMs);
-  if (mode !== 'emit' || known || !state.tenant || nfceInPlanAt({ tenant: state.tenant, storePlan: state.storePlan }, order.closed_at)) return mode;
+  if (mode !== 'emit' || known || !state.tenant) return mode;
+  // Nota nova: o servidor precisa ter confirmado o plano da hora da venda; sem isso ela espera a próxima leitura.
+  if ((state.planConfirmed?.(order) ?? true) && nfceInPlanAt({ tenant: state.tenant, storePlan: state.storePlan }, order.closed_at)) return mode;
   // Situação que veio de outro aparelho (processando, contingência): o documento existe, só se consulta.
   return order.nfce_status === 'PROCESSANDO' || order.nfce_status === 'CONTINGENCIA' ? 'consult' : null;
 }
@@ -486,6 +493,14 @@ export function nfceCallNow(state: NfceQueueState, orderId: string, nowMs: numbe
   if (!order) return null;
   const pending = ordersWithPendingEvents([...state.outbox, ...(state.syncRejected ?? []).map((r) => r.event)]);
   return plannedCall(state, order, state.nfceCloud?.[orderId], pending, (state.nfceForced ?? []).includes(orderId), nowMs);
+}
+
+/** Vendas cuja nota nova já seria pedida e só espera o servidor confirmar o plano (planConfirmed). */
+export function nfceAwaitingPlan(state: NfceQueueState, nowMs: number): Order[] {
+  const emits = (s: NfceQueueState) => dueNfceCalls(s, nowMs, Infinity).filter((c) => c.mode === 'emit').map((c) => c.orderId);
+  const ready = new Set(emits(state));
+  const held = new Set(emits({ ...state, planConfirmed: undefined }).filter((id) => !ready.has(id)));
+  return held.size === 0 ? [] : state.orders.filter((o) => held.has(o.id));
 }
 
 export function dueNfceOrders(state: NfceQueueState, nowMs: number, limit = 3): string[] {

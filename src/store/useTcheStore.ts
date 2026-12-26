@@ -410,6 +410,8 @@ export interface PullStatus {
    * leitura dos estornos que dá certo a limpa, não a das contas nem a dos cadastros (GPT, rodada 17 do PR #54).
    */
   refund_error?: string | null;
+  /** Nota nova parada porque o plano da loja não pôde ser lido (null: a última leitura do plano deu certo). */
+  plan_error?: string | null;
 }
 
 /** Leitura da nuvem: cadastros (cloudPull.ts) ou contas e mesas (orderPull.ts). */
@@ -809,6 +811,8 @@ interface Actions {
   setDemoPlan: (plan: PlanId | null) => void;
   /** Falha (texto) ou sucesso (null) da leitura dos estornos de outros aparelhos (pullStatus.refund_error). */
   setRefundError: (message: string | null) => void;
+  /** Falha (texto) ou sucesso (null) da leitura do plano de que uma nota nova depende (pullStatus.plan_error). */
+  setPlanError: (message: string | null) => void;
   ackSyncedEvents: (eventIds: UUID[]) => void;
   setSyncError: (message: string | null, blockedEventId: UUID | null) => void;
   /** Tira da fila os eventos recusados pela nuvem e guarda em syncRejected. */
@@ -5724,6 +5728,8 @@ export const useTcheStore = create<TcheState>()(
           set((s) => ({ pullStatus: { ...(s.pullStatus ?? EMPTY_PULL_STATUS), last_error: message, last_error_source: source } })),
         setRefundError: (message) =>
           set((s) => ((s.pullStatus?.refund_error ?? null) === message ? {} : { pullStatus: { ...(s.pullStatus ?? EMPTY_PULL_STATUS), refund_error: message } })),
+        setPlanError: (message) =>
+          set((s) => ((s.pullStatus?.plan_error ?? null) === message ? {} : { pullStatus: { ...(s.pullStatus ?? EMPTY_PULL_STATUS), plan_error: message } })),
         setRefundSeq: (seq) => set((s) => ((s.pullStatus?.refund_seq ?? 0) >= seq ? {} : { pullStatus: { ...(s.pullStatus ?? EMPTY_PULL_STATUS), refund_seq: seq } })),
 
         setStorePlan: (plan) =>
