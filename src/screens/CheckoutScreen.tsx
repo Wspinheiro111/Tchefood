@@ -26,6 +26,7 @@ import { PointReviewSheet, type PointReviewTarget } from '../components/PointRev
 import { ManagerAuthSheet } from '../components/ManagerAuthSheet';
 import { POINT_REFUND_ITEMS_PAID } from '../components/PointRefund';
 import type { PaymentOutcome } from '../store/useTcheStore';
+import { useModule } from '../lib/plans/usePlan';
 import type { CloudPointCharge } from '../lib/sync/cloudPull';
 
 /** De quanto em quanto tempo o caixa relê a reserva da Point desta conta na nuvem. */
@@ -79,6 +80,8 @@ export function resolutionLabel(c: CloudPointCharge, own = false): string {
 export const AFTER_PAYMENT_PAUSE_MS = 1500;
 
 type SplitMode = 'EQUAL' | 'FREE' | 'ITEMS';
+/** WHOLE: loja sem a divisão de conta no plano recebe o saldo inteiro de uma vez. */
+type ChargeMode = SplitMode | 'WHOLE';
 type Method = 'CREDIT' | 'DEBIT' | 'PIX' | 'CASH';
 
 const METHOD_META: Record<Method, { label: string; icon: typeof CreditCard }> = {
@@ -95,11 +98,16 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
   const table = s.tables.find((t) => t.id === order?.table_id);
   const items = useMemo(() => s.orderItems.filter((i) => i.order_id === orderId && i.status !== 'CANCELED' && i.combo_parent_item_id == null), [s.orderItems, orderId]);
 
-  const [mode, setMode] = useState<SplitMode>('EQUAL');
+  const canSplit = useModule('dividir_conta');
+  const hasTef = useModule('tef');
+  const [splitMode, setMode] = useState<SplitMode>('EQUAL');
+  const mode: ChargeMode = canSplit ? splitMode : 'WHOLE';
   const [peopleLeft, setPeopleLeft] = useState(order?.customer_count ?? 1);
   const [freeRaw, setFreeRaw] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
-  const [method, setMethod] = useState<Method>('CREDIT');
+  const [pickedMethod, setMethod] = useState<Method>('CREDIT');
+  // Sem maquininha integrada no plano, o caixa recebe em dinheiro.
+  const method: Method = hasTef ? pickedMethod : 'CASH';
   const [opMode, setOpMode] = useState<OperationMode>(s.terminals.length === 0 ? 'SMARTPOS_EMBEDDED' : s.tenant.default_mode);
   const [terminalId, setTerminalId] = useState<string>(s.terminals.find((t) => t.online)?.id ?? '');
   const [chassis, setChassis] = useState<Chassis>(deviceChassis);
@@ -203,7 +211,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
   const freeValue = freeParsed || 0;
 
   const amount =
-    mode === 'EQUAL' ? computeEqualShare(remaining, peopleLeft) : mode === 'FREE' ? freeValue : itemShare.share;
+    mode === 'WHOLE' ? remaining : mode === 'EQUAL' ? computeEqualShare(remaining, peopleLeft) : mode === 'FREE' ? freeValue : itemShare.share;
   const amountValid = amount > 0 && toCents(amount) <= toCents(remaining);
   const trayPending = s.tray.some((t) => t.order_id === orderId);
   const cashGivenValue = parseOptionalMoney(cashGiven);
@@ -211,7 +219,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
 
   const terminal = s.terminals.find((t) => t.id === terminalId) ?? null;
   const description =
-    mode === 'EQUAL' ? `Cota ${order.customer_count - peopleLeft + 1} de ${order.customer_count}` : mode === 'FREE' ? 'Valor parcial livre' : `${selected.length} item(ns) consumido(s)`;
+    mode === 'WHOLE' ? 'Conta inteira' : mode === 'EQUAL' ? `Cota ${order.customer_count - peopleLeft + 1} de ${order.customer_count}` : mode === 'FREE' ? 'Valor parcial livre' : `${selected.length} item(ns) consumido(s)`;
 
   /** Conta fechada aqui; se já tinha NFC-e (reaberta pelo estorno), avisa que não houve nota nova. */
   const closedHere = () => {
@@ -504,7 +512,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
       )}
 
       {/* Rachadinha — 3 modos */}
-      <div className="mb-3 grid grid-cols-3 gap-2">
+      {canSplit && <div className="mb-3 grid grid-cols-3 gap-2">
         {([
           ['EQUAL', 'Por pessoa', Divide],
           ['FREE', 'Valor livre', Wallet],
@@ -514,9 +522,9 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
             <Icon className="h-5 w-5" /> {label}
           </button>
         ))}
-      </div>
+      </div>}
 
-      <div className="mb-3 rounded-2xl border border-slate-200 bg-surface p-4">
+      {mode !== 'WHOLE' && <div className="mb-3 rounded-2xl border border-slate-200 bg-surface p-4">
         {mode === 'EQUAL' && (
           <div className="flex flex-col items-center gap-3">
             <p className="text-sm text-slate-500">Dividir o saldo restante entre quem ainda vai pagar</p>
@@ -568,13 +576,13 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
             </div>
           </div>
         )}
-      </div>
+      </div>}
 
       <CashbackRedeem orderId={orderId} />
 
       {/* Forma de pagamento */}
-      <div className="mb-3 grid grid-cols-4 gap-2">
-        {(Object.keys(METHOD_META) as Method[]).map((m) => {
+      <div className={`mb-3 grid gap-2 ${hasTef ? 'grid-cols-4' : 'grid-cols-1'}`}>
+        {(Object.keys(METHOD_META) as Method[]).filter((m) => hasTef || m === 'CASH').map((m) => {
           const Icon = METHOD_META[m].icon;
           return (
             <button key={m} onClick={() => setMethod(m)} className={`flex min-h-touch-lg flex-col items-center justify-center rounded-xl text-sm font-bold ${method === m ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
@@ -682,16 +690,18 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
 
 function ClosedView({ orderId, label, total, onDone }: { orderId: string; label: string; total: number; onDone: () => void }) {
   const [showNfce, setShowNfce] = useState(false);
+  const nfceModule = useModule('nfce');
+  const hasNfce = useTcheStore((s) => nfceModule || Boolean(s.orders.find((o) => o.id === orderId)?.nfce_key));
   return (
     <div className="mx-auto flex max-w-md flex-col items-center px-4 py-10 text-center">
       <CheckCircle2 className="mb-3 h-20 w-20 text-verde" />
       <h2 className="text-2xl font-black">Conta encerrada!</h2>
       <p className="mb-1 text-slate-700">{label} · {formatBRL(total)} · saldo R$ 0,00</p>
-      <p className="mb-6 text-sm text-slate-500">Mesa liberada no mapa e NFC-e modelo 65 gerada (tpIntegra = 1).</p>
+      <p className="mb-6 text-sm text-slate-500">{hasNfce ? 'Mesa liberada no mapa e NFC-e modelo 65 gerada (tpIntegra = 1).' : 'Mesa liberada no mapa.'}</p>
       <div className="grid w-full gap-2">
         <CashbackCapture orderId={orderId} />
         <ReviewCapture orderId={orderId} source="TABLE" />
-        <Btn variant="gold" size="lg" onClick={() => setShowNfce(true)}>Ver NFC-e / Imprimir DANFE</Btn>
+        {hasNfce && <Btn variant="gold" size="lg" onClick={() => setShowNfce(true)}>Ver NFC-e / Imprimir DANFE</Btn>}
         <Btn size="lg" onClick={onDone}>Voltar ao mapa de mesas</Btn>
       </div>
       {showNfce && <NfceViewer orderId={orderId} onClose={() => setShowNfce(false)} />}

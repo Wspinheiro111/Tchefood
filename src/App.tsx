@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BarChart3, Beer, Bike, ChefHat, CloudOff, HelpCircle, LayoutGrid, LogOut, MonitorPlay, QrCode as QrIcon, RefreshCw, ShoppingBag, Smartphone, Ticket, Wallet } from 'lucide-react';
+import { Ban, BarChart3, Beer, Bike, ChefHat, CloudOff, HelpCircle, LayoutGrid, LogOut, MonitorPlay, QrCode as QrIcon, RefreshCw, ShoppingBag, Smartphone, Ticket, Wallet } from 'lucide-react';
 import { BrandLogo, BrandMark } from './components/Brand';
 import { awaitPersisted, isDemoStore, selectCurrentUser, useTcheStore } from './store/useTcheStore';
 import { useOnline } from './lib/useOnline';
@@ -14,6 +14,7 @@ import { TableMap } from './screens/TableMap';
 import { OrderScreen } from './screens/OrderScreen';
 import { CheckoutScreen } from './screens/CheckoutScreen';
 import { KdsScreen } from './screens/KdsScreen';
+import { SoldOutScreen } from './screens/SoldOutScreen';
 import { QrMenuScreen } from './screens/QrMenuScreen';
 import { BackOffice, useBackOfficeTabs } from './screens/BackOffice';
 import { FichaRapidaScreen } from './screens/FichaRapidaScreen';
@@ -34,12 +35,14 @@ import { ToastHost, toast } from './components/ui';
 import { CloudStaleBanner } from './components/CloudStaleBanner';
 import type { UserRole } from './types';
 import { NAV_ACCESS, type NavKey } from './lib/navAccess';
+import { useNavKeys } from './lib/plans/usePlan';
 
 type View =
   | { name: 'map' }
   | { name: 'order'; orderId: string }
   | { name: 'checkout'; orderId: string }
   | { name: 'kds' }
+  | { name: 'soldout' }
   | { name: 'qr' }
   | { name: 'pickup' }
   | { name: 'ficha' }
@@ -50,7 +53,7 @@ type View =
   | { name: 'backoffice' };
 
 const NAV_ICON: Record<NavKey, typeof LayoutGrid> = {
-  map: LayoutGrid, kds: ChefHat, caixa: Wallet, pickup: ShoppingBag, ficha: Ticket, chopp: Beer, qr: QrIcon, delivery: Bike, board: MonitorPlay, backoffice: BarChart3,
+  map: LayoutGrid, kds: ChefHat, soldout: Ban, caixa: Wallet, pickup: ShoppingBag, ficha: Ticket, chopp: Beer, qr: QrIcon, delivery: Bike, board: MonitorPlay, backoffice: BarChart3,
 };
 const NAV: Array<{ key: NavKey; label: string; icon: typeof LayoutGrid; roles: ReadonlyArray<UserRole> }> = NAV_ACCESS.map((n) => ({ ...n, icon: NAV_ICON[n.key] }));
 
@@ -92,7 +95,17 @@ function AppBody() {
   const logout = useTcheStore((s) => s.logout);
   const outbox = useTcheStore((s) => s.outbox.length);
   const online = useOnline();
-  const [view, setView] = useState<View>({ name: 'map' });
+  const [picked, setView] = useState<View>({ name: 'map' });
+  // Botões que o plano da loja libera. A tela aberta cuja função saiu do plano volta para o início (serviço em
+  // aberto segura a tela: ver navKeysOf); a que entrou aparece sozinha, sem reiniciar o app.
+  const planKeys = useNavKeys();
+  // Perfil Cozinha entra direto no KDS; sem ele no plano, na lista de esgotados.
+  const home: View = user?.role === 'KITCHEN' ? { name: planKeys.has('kds') ? 'kds' : 'soldout' } : { name: 'map' };
+  const inPlan = picked.name === 'order' || picked.name === 'checkout' || planKeys.has(picked.name);
+  const view = inPlan ? picked : home;
+  useEffect(() => {
+    if (!inPlan) setView(home);
+  }, [inPlan]); // eslint-disable-line react-hooks/exhaustive-deps
   // Central de Ajuda aberta por cima da tela atual (a tela e o estado dela ficam como estavam).
   const [helpOpen, setHelpOpen] = useState(false);
   const backOfficeTabs = useBackOfficeTabs();
@@ -151,10 +164,9 @@ function AppBody() {
     return () => clearInterval(t);
   }, [hydrated]);
 
-  // Perfil Cozinha entra direto no KDS.
+  // Quem entra começa na tela inicial do seu perfil.
   useEffect(() => {
-    if (user?.role === 'KITCHEN') setView({ name: 'kds' });
-    else if (user) setView({ name: 'map' });
+    if (user) setView(home);
   }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Voltar do Android (APK): fecha a ajuda ou volta uma tela. Na tela inicial de quem entrou e no login, quem decide é o
@@ -165,7 +177,6 @@ function AppBody() {
       return true;
     }
     if (!hydrated || !user) return false;
-    const home: View = user.role === 'KITCHEN' ? { name: 'kds' } : { name: 'map' };
     if (view.name === home.name) return false;
     setView(home);
     return true;
@@ -201,7 +212,7 @@ function AppBody() {
     );
   }
 
-  const nav = NAV.filter((n) => (n.key === 'backoffice' ? backOfficeTabs.length > 0 : n.roles.includes(user.role)));
+  const nav = NAV.filter((n) => (n.key === 'backoffice' ? backOfficeTabs.length > 0 : planKeys.has(n.key) && n.roles.includes(user.role)));
   const activeKey: NavKey = view.name === 'order' || view.name === 'checkout' ? 'map' : view.name;
 
   return (
@@ -255,6 +266,7 @@ function AppBody() {
           <CheckoutScreen orderId={view.orderId} onBack={() => setView({ name: 'order', orderId: view.orderId })} onClosed={() => setView({ name: 'map' })} />
         )}
         {view.name === 'kds' && <KdsScreen />}
+        {view.name === 'soldout' && <SoldOutScreen />}
         {view.name === 'qr' && <QrMenuScreen />}
         {view.name === 'caixa' && <CashRegisterScreen />}
         {view.name === 'pickup' && <PickupCounterScreen />}

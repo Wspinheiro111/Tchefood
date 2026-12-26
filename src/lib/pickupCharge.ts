@@ -1,4 +1,4 @@
-import { awaitPersisted, isDemoStore, useTcheStore } from '../store/useTcheStore';
+import { awaitPersisted, hasModule, isDemoStore, useTcheStore } from '../store/useTcheStore';
 import type { PaymentMethod } from '../types';
 import { round2, toCents } from './money';
 import { uuid } from './ids';
@@ -177,7 +177,7 @@ export function printPickupReceipt(orderId: string, chassis: Chassis) {
   const s = useTcheStore.getState();
   const order = s.orders.find((o) => o.id === orderId);
   if (!order) return;
-  const r = pickupReceipt({ tenant: s.tenant, order, items: s.orderItems, productName: (id) => s.products.find((p) => p.id === id)?.name ?? 'Item' });
+  const r = pickupReceipt({ tenant: s.tenant, order, items: s.orderItems, productName: (id) => s.products.find((p) => p.id === id)?.name ?? 'Item', hasBoard: hasModule(s, 'painel_senhas') });
   useTerminalBus.getState().enqueuePrint({ title: `Senha ${r.headline}`, headline: r.headline, lines: r.lines, footer: r.footer, chassis });
 }
 

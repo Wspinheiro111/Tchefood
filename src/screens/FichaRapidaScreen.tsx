@@ -21,6 +21,7 @@ import { CashbackCapture } from '../components/CashbackPanel';
 import { Badge, Btn, toast, useCheckoutBack } from '../components/ui';
 import { CategoryIcon } from './OrderScreen';
 import { declineMessage } from '../lib/payments/pointTexts';
+import { useModule } from '../lib/plans/usePlan';
 
 interface CartLine extends CounterLine {
   key: string;
@@ -65,6 +66,8 @@ export function FichaRapidaScreen() {
 }
 
 function SellPanel() {
+  // Saiu do plano com ficha em aberto: termina o que já foi vendido, sem venda nova.
+  const hasTickets = useModule('ficha_rapida');
   const categories = useTcheStore((s) => s.categories);
   const products = useTcheStore((s) => s.products);
   const links = useTcheStore((s) => s.productModifierGroups);
@@ -133,6 +136,15 @@ function SellPanel() {
   };
 
   if (checkoutId) return <CounterCheckout orderId={checkoutId} onDone={() => setCheckoutId(null)} />;
+  if (!hasTickets) {
+    return (
+      <div>
+        <p role="status" className="rounded-xl border border-slate-200 bg-surface p-4 text-sm">A Ficha Rápida não faz mais parte do plano da loja. Termine por aqui as vendas em aberto e valide as fichas já vendidas em "Validar retirada": esta tela sai do menu quando todas forem retiradas ou 24 horas depois da última vendida.</p>
+        <PendingCounterSales onResume={setCheckoutId} />
+        <RecentCounterSales />
+      </div>
+    );
+  }
 
   return (
     <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_340px]">
@@ -195,7 +207,11 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
   const items = s.orderItems.filter((i) => i.order_id === orderId);
   // Combo: sai uma ficha por item do combo (cada um é retirado na praça dele), não do combo.
   const ticketItems = items.filter((i) => !items.some((c) => c.combo_parent_item_id === i.id));
-  const [method, setMethod] = useState<PaymentMethod>('CREDIT');
+  // Sem maquininha integrada no plano, recebe em dinheiro.
+  const hasTef = useModule('tef');
+  const [pickedMethod, setMethod] = useState<PaymentMethod>('CREDIT');
+  const method: PaymentMethod = hasTef ? pickedMethod : 'CASH';
+  const methods = METHODS.filter((m) => hasTef || m.key === 'CASH');
   const [chassis, setChassis] = useState<Chassis>(deviceChassis);
   const [cashGiven, setCashGiven] = useState('');
   const [busy, setBusy] = useState(false);
@@ -362,8 +378,8 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
 
       <StuckClaimsPanel claims={claims} excludeKeys={[hold?.idempotency_key]} label="Balcão" onReleased={refreshClaims} />
       <StoneRetainedPanel orderId={orderId} label="Balcão" onReleased={refreshClaims} />
-      <div className="mb-3 grid grid-cols-4 gap-2">
-        {METHODS.map((m) => (
+      <div className={`mb-3 grid gap-2 ${methods.length > 1 ? 'grid-cols-4' : 'grid-cols-1'}`}>
+        {methods.map((m) => (
           <button key={m.key} onClick={() => setMethod(m.key)} className={`flex min-h-touch-lg flex-col items-center justify-center gap-1 rounded-xl text-sm font-bold ${method === m.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}><m.icon className="h-5 w-5" /> {m.label}</button>
         ))}
       </div>
@@ -402,7 +418,7 @@ function CounterCheckout({ orderId, onDone }: { orderId: string; onDone: () => v
           />
         </div>
       ) : (
-        <Btn block size="lg" variant="success" disabled={busy} onClick={() => void charge()}>{busy ? 'Aguardando a maquininha…' : `Cobrar ${formatBRL(order.remaining_balance)}`}</Btn>
+        <Btn block size="lg" variant="success" disabled={busy} onClick={() => void charge()}>{busy ? (method === 'CASH' ? 'Registrando…' : 'Aguardando a maquininha…') : `Cobrar ${formatBRL(order.remaining_balance)}`}</Btn>
       )}
       <div className="mt-3 grid grid-cols-2 gap-2">
         <Btn variant="secondary" onClick={onDone}>Voltar (fica pendente)</Btn>

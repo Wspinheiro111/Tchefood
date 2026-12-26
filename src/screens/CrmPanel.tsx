@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Gift, MessageCircle, Search } from 'lucide-react';
 import { useTcheStore } from '../store/useTcheStore';
 import { formatBRL } from '../lib/money';
@@ -16,12 +16,21 @@ import {
 import { Badge } from '../components/ui';
 import { SettingsGate } from '../components/SettingsGate';
 import { useOwnerSettings } from '../store/useOwnerSettings';
+import { useModule } from '../lib/plans/usePlan';
 import { WinbackPanel } from './WinbackPanel';
 
 const ENTRY_LABEL = { EARN: 'Crédito', REDEEM: 'Resgate', EXPIRE: 'Vencido', REFUND: 'Devolvido', HOLD: 'A devolver (retido para conciliação)', SETTLE: 'Baixa conciliada' } as const;
 
-/** Retaguarda · CRM: clientes do programa, saldo de cashback e extrato. */
+/** Retaguarda · CRM: cashback e campanha para cliente sumido, cada um quando o plano da loja tem. */
 export function CrmPanel() {
+  const hasCashback = useModule('cashback');
+  const hasWinback = useModule('cliente_sumido');
+  const winback = hasWinback && <SettingsGate store={useOwnerSettings} what="a campanha e quem já foi chamado"><WinbackPanel /></SettingsGate>;
+  return hasCashback ? <CashbackAdmin>{winback}</CashbackAdmin> : <div className="space-y-4">{winback}</div>;
+}
+
+/** Clientes do programa, saldo de cashback e extrato. `children`: a campanha, entre as regras e a busca. */
+function CashbackAdmin({ children }: { children: ReactNode }) {
   const customers = useTcheStore((s) => s.loyaltyCustomers);
   const ledger = useTcheStore((s) => s.cashbackLedger);
   const [q, setQ] = useState('');
@@ -58,7 +67,7 @@ export function CrmPanel() {
       <p className="text-sm text-slate-500">
         Regras: {CASHBACK_PCT}% sobre o consumo sem os 10%, liberado a partir do dia seguinte, válido por {CASHBACK_VALIDITY_DAYS} dias, resgate de {CASHBACK_DAYS_LABEL} em até {CASHBACK_MAX_USAGE_PCT}% da conta. Hoje {isCashbackDay(now) ? 'é' : 'não é'} dia de resgate.
       </p>
-      <SettingsGate store={useOwnerSettings} what="a campanha e quem já foi chamado"><WinbackPanel /></SettingsGate>
+      {children}
       <div className="relative">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-500" />
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por nome ou WhatsApp" className="min-h-touch w-full rounded-xl border border-slate-200 bg-surface pl-11 pr-3 outline-none focus:border-ouro" />

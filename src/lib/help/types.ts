@@ -1,5 +1,6 @@
 /** Central de ajuda: formato dos artigos. O texto fica em articles*.ts; a tela em screens/HelpCenter.tsx. */
 import type { UserRole } from '../../types';
+import type { ModuleId } from '../plans/modules';
 
 /** Para quem o artigo serve. COURIER (entregador) não entra no app: o artigo é para quem o cadastra. */
 export type Audience = Exclude<UserRole, 'KIOSK'> | 'COURIER';
@@ -54,6 +55,8 @@ export interface HelpArticle {
   category: HelpCategory;
   /** Quem procura este artigo; 'ALL' aparece para todos. */
   audience: ReadonlyArray<Audience> | 'ALL';
+  /** Só aparece quando o plano da loja tem ao menos um destes módulos. */
+  modules?: ReadonlyArray<ModuleId>;
   blocks: HelpBlock[];
   related?: string[];
 }

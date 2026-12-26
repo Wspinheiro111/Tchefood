@@ -15,6 +15,7 @@ import { printDispatchedItems } from '../components/PrintSimulator';
 import { BrandLogo } from '../components/Brand';
 import { ArProductViewer } from '../components/ar/ArProductViewer';
 import { selectActiveArModel, useArStore } from '../store/useArStore';
+import { useModule } from '../lib/plans/usePlan';
 
 interface CartLine extends ProductDraft {
   key: string;
@@ -27,18 +28,20 @@ export function QrMenuScreen() {
   const sorted = useMemo(() => tables.filter((t) => t.active && t.kind === 'TABLE').sort((a, b) => a.number - b.number), [tables]);
   const [tableId, setTableId] = useState<string>(sorted.find((t) => t.number === 4)?.id ?? sorted[0]?.id ?? '');
   const table = tables.find((t) => t.id === tableId);
+  const byArea = useModule('mapa_ambientes');
+  const hasKds = useModule('kds');
 
   return (
     <div className="mx-auto grid max-w-5xl gap-6 px-3 pb-10 pt-3 lg:grid-cols-[1fr_380px]">
       <div className="order-2 lg:order-1">
         <h2 className="mb-2 text-xl font-black">Cardápio Digital QR Code na Mesa</h2>
         <p className="mb-3 text-sm text-slate-500">
-          Cada mesa tem um QR Code único (<code>qr_code_token</code>). Escolha qual QR o cliente está lendo. Os pedidos caem direto no KDS e na comanda do garçom com <code>origin = 'QRCODE_TABLE'</code>.
+          Cada mesa tem um QR Code único (<code>qr_code_token</code>). Escolha qual QR o cliente está lendo. Os pedidos caem direto {hasKds ? 'no KDS e na comanda' : 'na comanda'} do garçom com <code>origin = 'QRCODE_TABLE'</code>.
         </p>
         <label className="mb-1 block text-sm font-semibold">QR Code lido</label>
         <select value={tableId} onChange={(e) => setTableId(e.target.value)} className="mb-4 min-h-touch w-full rounded-xl border border-slate-300 bg-surface px-3 text-lg">
           {sorted.map((t) => (
-            <option key={t.id} value={t.id}>{t.label} · {t.area}</option>
+            <option key={t.id} value={t.id}>{t.label}{byArea && ` · ${t.area}`}</option>
           ))}
         </select>
         {table?.qr_code_token && (
@@ -77,12 +80,16 @@ function CustomerPhone({ tableId }: { tableId: string }) {
   const [cart, setCart] = useState<CartLine[]>([]);
   // Cardápio em realidade aumentada: prato aberto em 3D e os já vistos nesta visita.
   const arModels = useArStore((a) => a.arModels);
+  const ar3d = useModule('cardapio_3d');
+  const hasTef = useModule('tef');
   const ensureDemoModel = useArStore((a) => a.ensureDemoModel);
   const recordArEvent = useArStore((a) => a.recordArEvent);
   const [viewing, setViewing] = useState<Product | null>(null);
   const [seenIn3d, setSeenIn3d] = useState<string[]>([]);
-  useEffect(() => ensureDemoModel(), [ensureDemoModel]);
-  const viewingModel = viewing ? selectActiveArModel({ arModels }, viewing.id) : undefined;
+  useEffect(() => {
+    if (ar3d) ensureDemoModel();
+  }, [ar3d, ensureDemoModel]);
+  const viewingModel = ar3d && viewing ? selectActiveArModel({ arModels }, viewing.id) : undefined;
 
   // Buffet a quilo é pesado no balcão, não pedido pelo celular.
   const products = s.products.filter((p) => p.active && p.category_id === cat && !p.sold_by_weight);
@@ -130,7 +137,7 @@ function CustomerPhone({ tableId }: { tableId: string }) {
   const callBill = () => {
     const r = s.qrRequestBill(tableId);
     if (!r.ok) return toast.error(r.error);
-    toast.alert(`${table.label} pediu a conta / maquininha. Garçom avisado no mapa.`);
+    toast.alert(`${table.label} pediu a conta${hasTef ? ' / maquininha' : ''}. Garçom avisado no mapa.`);
   };
 
   return (
@@ -160,7 +167,7 @@ function CustomerPhone({ tableId }: { tableId: string }) {
           <div className="flex-1 space-y-2 overflow-y-auto px-3 pb-3">
             {products.map((p) => {
               const catIcon = s.categories.find((c) => c.id === p.category_id)?.icon_name ?? null;
-              const has3d = Boolean(selectActiveArModel({ arModels }, p.id));
+              const has3d = ar3d && Boolean(selectActiveArModel({ arModels }, p.id));
               const open = () => {
                 if (!has3d) return setSelected(p);
                 setSeenIn3d((v) => (v.includes(p.id) ? v : [...v, p.id]));
@@ -235,10 +242,10 @@ function CustomerPhone({ tableId }: { tableId: string }) {
               {order.paid_amount > 0 && <div className="flex justify-between text-emerald-700"><span>Já pago</span><span>{formatBRL(order.paid_amount)}</span></div>}
               <div className="mt-1 flex justify-between text-lg font-black"><span>Total a pagar</span><span>{formatBRL(order.remaining_balance)}</span></div>
               {table.status === 'WAITING_BILL' ? (
-                <div className="mt-2 flex min-h-touch-lg items-center justify-center gap-2 rounded-xl bg-amber-100 font-bold text-amber-800"><BellRing className="h-5 w-5" /> Garçom a caminho com a maquininha</div>
+                <div className="mt-2 flex min-h-touch-lg items-center justify-center gap-2 rounded-xl bg-amber-100 font-bold text-amber-800"><BellRing className="h-5 w-5" /> {hasTef ? 'Garçom a caminho com a maquininha' : 'Garçom a caminho com a conta'}</div>
               ) : (
                 <button onClick={callBill} disabled={table.status !== 'OCCUPIED'} className="mt-2 flex min-h-touch-lg w-full items-center justify-center gap-2 rounded-xl bg-verde font-black text-white disabled:opacity-40">
-                  <Receipt className="h-5 w-5" /> Pedir a Conta / Chamar Maquininha
+                  <Receipt className="h-5 w-5" /> {hasTef ? 'Pedir a Conta / Chamar Maquininha' : 'Pedir a Conta'}
                 </button>
               )}
             </div>

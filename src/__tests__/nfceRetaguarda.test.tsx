@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { NfceList } from '../screens/BackOffice';
 import { NFCE_REFUNDED_WARNING, NFCE_REFUNDED_WARNING_REAL, NfceViewer } from '../screens/NfceViewer';
 import { DEMO_TENANT_ID } from '../data/seed';
+import { PLAN_PULL_ERROR } from '../lib/sync/useCloudSync';
 import { useTcheStore } from '../store/useTcheStore';
 import type { NfceCloudRecord, Order } from '../types';
 
@@ -39,6 +40,33 @@ describe('Retaguarda › NFC-e na loja real', () => {
     render(<NfceList />);
     expect(screen.getByText(/NFC-e nº 42/)).toBeTruthy();
     expect(screen.getByText(REAL_KEY)).toBeTruthy();
+  });
+
+  it('loja que desceu para um plano sem NFC-e: a venda de antes da troca continua na fila; a de depois não entra na lista (P1-97-01)', () => {
+    const sale = (id: string, closed_at: string, nfce_status: string) => ({ ...order, id, closed_at, nfce_status, nfce_key: null });
+    act(() => {
+      useTcheStore.setState({
+        cloud: null, cloudTenantId: 't1', tenant: { ...useTcheStore.getState().tenant, id: 't1' }, tables: [], nfceCloud: {},
+        storePlan: { tenant_id: 't1', plan_id: 'bistro', plan_name: 'Bistrô', modules: ['pdv_senha'], plans: [], nfce_periods: [{ from: null, until: '2026-11-19T12:00:00Z' }] },
+        // O que cada aparelho sabia na hora não decide: a de antes está como dispensada e a de depois como pendente.
+        orders: [sale('antes', '2026-11-19T10:00:00Z', 'DISPENSADA'), sale('depois', '2026-11-19T13:00:00Z', 'PENDING')],
+      } as never);
+    });
+    render(<NfceList />);
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByRole('button').textContent).toMatch(/Na fila para emissão/);
+    // Leitura do plano fora do ar: a lista e a nota dizem o que ela está esperando.
+    act(() => useTcheStore.getState().setPlanError(PLAN_PULL_ERROR));
+    expect(screen.getByRole('button').textContent).toMatch(/Aguardando confirmar o plano da loja na nuvem/);
+    cleanup();
+    render(<NfceViewer orderId="antes" onClose={() => undefined} />);
+    expect(document.body.textContent).toMatch(/Situação: Aguardando confirmar o plano da loja na nuvem/);
+    act(() => useTcheStore.getState().setPlanError(null));
+    expect(document.body.textContent).toMatch(/Situação: Na fila para emissão/);
+    cleanup();
+    render(<NfceViewer orderId="depois" onClose={() => undefined} />);
+    expect(document.body.textContent).toMatch(/Situação: DISPENSADA/);
+    act(() => useTcheStore.setState({ storePlan: null }));
   });
 
   it('demonstração continua mostrando a nota simulada', () => {

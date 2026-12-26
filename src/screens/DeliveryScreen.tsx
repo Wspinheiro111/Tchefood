@@ -15,6 +15,7 @@ import {
   type DeliveryOrderStatus,
 } from '../../server/delivery/marketplace';
 import type { Product } from '../types';
+import { useModule, useOpenAppOrders, hasOpenOwnDeliveries } from '../lib/plans/usePlan';
 import { OwnDeliveryBoard } from './OwnDeliveryBoard';
 
 const STATUS_LABEL: Record<DeliveryOrderStatus, string> = {
@@ -78,18 +79,26 @@ type DeliveryTab = 'ifood' | 'own';
 
 /** Delivery: pedidos do iFood e a entrega própria (motoboy da casa). */
 export function DeliveryScreen() {
-  const [tab, setTab] = useState<DeliveryTab>('own');
+  const [picked, setTab] = useState<DeliveryTab>('own');
+  // Cada parte aparece quando o plano tem a função, ou enquanto houver entrega dela em aberto.
+  const ownModule = useModule('entrega_propria');
+  const ownOpen = useTcheStore(hasOpenOwnDeliveries);
+  const appsModule = useModule('delivery_apps');
+  const appsOpen = useOpenAppOrders();
+  const hasApps = appsModule || appsOpen;
+  const tabs = ([['own', 'Entrega própria'], ['ifood', 'iFood']] as const).filter(([key]) => (key === 'own' ? ownModule || ownOpen : hasApps));
+  const tab = tabs.some(([key]) => key === picked) ? picked : tabs[0]?.[0];
   return (
     <div>
       <div className="mx-auto flex max-w-5xl gap-2 px-3 pt-3" role="tablist">
-        {([['own', 'Entrega própria'], ['ifood', 'iFood']] as const).map(([key, label]) => (
+        {tabs.length > 1 && tabs.map(([key, label]) => (
           <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key)} className={`min-h-touch rounded-xl px-4 text-sm font-black ${tab === key ? 'bg-brasa text-white' : 'bg-base text-slate-700'}`}>
             {label}
           </button>
         ))}
       </div>
       {/* O iFood continua montado (escondido) para não parar de buscar pedidos novos. */}
-      <div hidden={tab !== 'ifood'}><IfoodDeliveryPanel /></div>
+      {hasApps && <div hidden={tab !== 'ifood'}><IfoodDeliveryPanel /></div>}
       {tab === 'own' && <OwnDeliveryBoard />}
     </div>
   );

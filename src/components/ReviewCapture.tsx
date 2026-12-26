@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Star } from 'lucide-react';
 import { useTcheStore } from '../store/useTcheStore';
 import { MAX_REVIEW_COMMENT } from '../lib/reviews';
+import { useModule } from '../lib/plans/usePlan';
 import { Btn, toast } from './ui';
 import type { ReviewSource } from '../types';
 
@@ -10,6 +11,7 @@ const SCORE_LABEL = ['', 'Ruim', 'Fraco', 'Regular', 'Bom', 'Ótimo'];
 /** Depois de pagar: o cliente toca na nota (1 a 5) e, se quiser, escreve o que achou. */
 export function ReviewCapture({ orderId, source }: { orderId: string; source: ReviewSource }) {
   const existing = useTcheStore((s) => s.reviews.find((r) => r.order_id === orderId));
+  const hasReviews = useModule('avaliacao');
   const [score, setScore] = useState(0);
   const [comment, setComment] = useState('');
 
@@ -20,6 +22,7 @@ export function ReviewCapture({ orderId, source }: { orderId: string; source: Re
       </div>
     );
   }
+  if (!hasReviews) return null;
   const send = () => {
     const r = useTcheStore.getState().addReview(orderId, score, comment, source);
     if (!r.ok) return toast.error(r.error);

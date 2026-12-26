@@ -59,8 +59,9 @@ export async function refreshDeliveryOrders(): Promise<void> {
 }
 
 // Mantém o polling ligado enquanto a tela que chamou estiver montada.
-export function useDeliveryPolling(onCycle?: (reports: DeliveryCycleReport[]) => void): void {
+export function useDeliveryPolling(onCycle?: (reports: DeliveryCycleReport[]) => void, enabled = true): void {
   useEffect(() => {
+    if (!enabled) return;
     let alive = true;
     const run = () =>
       void syncDeliveryOrders().then((reports) => {
@@ -72,5 +73,5 @@ export function useDeliveryPolling(onCycle?: (reports: DeliveryCycleReport[]) =>
       alive = false;
       window.clearInterval(timer);
     };
-  }, [onCycle]);
+  }, [onCycle, enabled]);
 }

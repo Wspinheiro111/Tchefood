@@ -88,6 +88,11 @@ function closeOrder(): string {
 }
 
 const order = (id: string) => st().orders.find((o) => o.id === id)!;
+/** A nuvem também responde o plano da loja (sem assinatura: tudo liberado): sem ele, nenhuma nota nova é pedida. */
+const withPlan = (f: FetchLike): FetchLike => async (url, init) =>
+  url.endsWith('/rpc/tchefood_store_plan')
+    ? { ok: true, status: 200, text: async () => JSON.stringify({ tenant_id: st().tenant.id, plan_id: null, plan_name: null, modules: null, plans: [] }) }
+    : f(url, init);
 // HTTP que a emit-nfce devolve para cada situação (processamento 202, rejeitada 422, demais 200).
 const HTTP_OF: Record<string, number> = { processing: 202, rejected: 422 };
 const doc = (body: unknown): NfceEmitOutcome => parseEmitResponse(HTTP_OF[(body as { status?: string }).status ?? ''] ?? 200, JSON.stringify(body));
@@ -274,11 +279,11 @@ describe('fechamento da conta com a loja na nuvem', () => {
       urls.push(url);
       return { ok: true, status: 200, text: async () => JSON.stringify(authorizedBody()) };
     };
-    await syncOnce(f);
+    await syncOnce(withPlan(f));
     expect(urls).toEqual(['https://proj.supabase.co/functions/v1/emit-nfce']);
     expect(order(id)).toMatchObject({ nfce_status: 'AUTORIZADA', nfce_key: KEY });
     // Autorizada: nada mais a pedir.
-    await syncOnce(f);
+    await syncOnce(withPlan(f));
     expect(urls).toHaveLength(1);
   });
 });
@@ -368,7 +373,7 @@ describe('DANFE da nota real', () => {
       url.includes('/functions/v1/emit-nfce')
         ? { ok: true, status: 200, text: async () => JSON.stringify(authorizedBody()) }
         : { ok: true, status: 200, text: async () => '[]' };
-    await syncOnce(f);
+    await syncOnce(withPlan(f));
     const before = danfeLines({ tenant: st().tenant, doc: serverNfceDocument(st().nfceCloud[id]!)!, environment: 'homologacao', showTributos: false }).top.join('\n');
     expect(before).toContain('FLIP LTDA');
     expect(before).not.toContain('RAZAO DESATUALIZADA');
@@ -429,7 +434,7 @@ describe('achados da auditoria (rodada 8b171a7)', () => {
       modes.push(JSON.parse(init.body!).mode);
       return { ok: true, status: 200, text: async () => JSON.stringify(bodies.shift()) };
     };
-    await syncOnce(f);
+    await syncOnce(withPlan(f));
     const rec = st().nfceCloud[id]!;
     expect(rec).toMatchObject({ status: 'authorized', qrcode_url: null });
     expect(serverNfceDocument(rec)).toBeNull();
@@ -437,7 +442,7 @@ describe('achados da auditoria (rodada 8b171a7)', () => {
     expect(dueNfceCalls(st(), Date.parse(rec.next_attempt_at!) + 1)).toEqual([{ orderId: id, mode: 'consult' }]);
     // Botão: consulta já, sem nova emissão.
     expect(st().requestNfceNow(id).ok).toBe(true);
-    await syncOnce(f);
+    await syncOnce(withPlan(f));
     expect(modes).toEqual(['emit', 'consult']);
     expect(serverNfceDocument(st().nfceCloud[id]!)).not.toBeNull();
     expect(dueNfceCalls(st(), Date.now() + 3_600_000)).toEqual([]);
@@ -457,11 +462,11 @@ describe('achados da auditoria (rodada 8b171a7)', () => {
       modes.push(JSON.parse(init.body!).mode);
       return { ok: reply === null, status: 404, text: async () => JSON.stringify(reply) };
     };
-    await syncOnce(f);
+    await syncOnce(withPlan(f));
     expect(st().nfceCloud[id]).toMatchObject({ problem: 'none', next_attempt_at: null });
     // Nada automático depois disso.
     expect(dueNfceCalls(st(), Date.now() + 3_600_000)).toEqual([]);
-    await syncOnce(f);
+    await syncOnce(withPlan(f));
     expect(modes).toEqual(['consult']);
     // O gerente pede a nota real: aí sim vai em modo emit.
     expect(st().requestNfceNow(id).ok).toBe(true);
@@ -471,7 +476,7 @@ describe('achados da auditoria (rodada 8b171a7)', () => {
       modes.push(JSON.parse(init.body!).mode);
       return { ok: true, status: 200, text: async () => JSON.stringify(reply) };
     };
-    await syncOnce(ok);
+    await syncOnce(withPlan(ok));
     expect(modes).toEqual(['consult', 'emit']);
     expect(order(id)).toMatchObject({ nfce_status: 'AUTORIZADA', nfce_key: KEY });
     expect(st().nfceCloud[id]!.status).toBe('authorized');
@@ -486,7 +491,7 @@ describe('achados da auditoria (rodada 8b171a7)', () => {
       modes.push(JSON.parse(init.body!).mode);
       return { ok: true, status: 200, text: async () => JSON.stringify(authorizedBody()) };
     };
-    await syncOnce(f);
+    await syncOnce(withPlan(f));
     expect(modes).toEqual(['consult']);
     expect(order(id)).toMatchObject({ nfce_key: KEY });
   });
@@ -503,7 +508,7 @@ describe('achados da auditoria (rodada 8b171a7)', () => {
       useTcheStore.setState({ tenant: { ...st().tenant, id: 'tenant-b' }, cloud: { ...session('tenant-b'), access_token: 'jwt-b' } });
       return { ok: true, status: 200, text: async () => JSON.stringify(authorizedBody()) };
     };
-    await syncOnce(f);
+    await syncOnce(withPlan(f));
     expect(urls).toHaveLength(1);
     expect(st().nfceCloud[a]).toBeUndefined();
     expect(order(a).nfce_status).toBe('PENDING');
@@ -533,7 +538,7 @@ describe('achados da auditoria (rodada 68cf69a)', () => {
       useTcheStore.setState({ outbox: [ev] });
       return { ok: true, status: 202, text: async () => JSON.stringify(authorizedBody({ status: 'processing', authorized: false, protocol: null, qrcode_url: null, payload: null, issuer: null })) };
     };
-    await syncOnce(f);
+    await syncOnce(withPlan(f));
     expect(asked).toHaveLength(1);
     const skipped = asked[0] === a ? b : a;
     expect(st().nfceCloud[skipped]).toBeUndefined();

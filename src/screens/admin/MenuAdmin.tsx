@@ -14,6 +14,7 @@ import { PHOTO_ACCEPT, deletePhoto, hasPhotoConflict, photoSeenOf, preparePhoto,
 import { discardPhoto, pendingPhotos, photoConflicts, sendProductPhoto } from '../../lib/productPhotoSync';
 import { SettingsGate } from '../../components/SettingsGate';
 import { useArStore } from '../../store/useArStore';
+import { useModule } from '../../lib/plans/usePlan';
 import { Field, FormError, Panel, Select, TextInput, Toggle, moneyToInput, parseIntInput, parseMoneyInput } from './fields';
 import { ArAdmin } from './ArAdmin';
 
@@ -21,7 +22,8 @@ type Sub = 'products' | 'categories' | 'modifiers' | 'schedules' | 'ar';
 
 export function MenuAdmin() {
   const canManage = useTcheStore((s) => selectCan(s, 'MENU_MANAGE'));
-  const [sub, setSub] = useState<Sub>('products');
+  const has3d = useModule('cardapio_3d');
+  const [picked, setSub] = useState<Sub>('products');
   const subs: Array<{ key: Sub; label: string }> = [
     { key: 'products', label: 'Produtos' },
     ...(canManage
@@ -29,10 +31,11 @@ export function MenuAdmin() {
           { key: 'categories', label: 'Categorias' },
           { key: 'modifiers', label: 'Adicionais' },
           { key: 'schedules', label: 'Preço por horário' },
-          { key: 'ar', label: '3D / Realidade aumentada' },
+          ...(has3d ? ([{ key: 'ar', label: '3D / Realidade aumentada' }] as const) : []),
         ] as const)
       : []),
   ];
+  const sub = subs.some((s) => s.key === picked) ? picked : 'products';
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
@@ -55,6 +58,7 @@ export function MenuAdmin() {
 // PRODUTOS
 // ---------------------------------------------------------------------------
 function ProductsPanel({ canManage }: { canManage: boolean }) {
+  const hasNfce = useModule('nfce');
   const products = useTcheStore((s) => s.products);
   const categories = useTcheStore((s) => s.categories);
   const schedules = useTcheStore((s) => s.priceSchedules);
@@ -141,6 +145,7 @@ function ProductsPanel({ canManage }: { canManage: boolean }) {
                       {p.name}
                       {!p.active && <Badge className="ml-2 bg-neutral-500 text-white">desativado</Badge>}
                       {!p.available && p.active && <Badge className="ml-2 bg-brasa text-white">esgotado</Badge>}
+                      {hasNfce && canManage && p.active && p.ncm === NO_NCM && <Badge className="ml-2 bg-amarelo text-slate-950">falta o NCM</Badge>}
                     </div>
                     <div className="text-xs text-slate-500">
                       {SECTOR_NAME[p.sector]} · {formatBRL(p.price)}
@@ -300,7 +305,12 @@ function PhotoField({ current, state, choice, onChange, busy, setBusy }: PhotoFi
   );
 }
 
+/** NCM de produto cadastrado sem dados fiscais. */
+const NO_NCM = '00000000';
+
 function ProductEditor({ product, onClose }: { product: Product | null; onClose: () => void }) {
+  const hasNfce = useModule('nfce');
+  const hasKds = useModule('kds');
   const categories = useTcheStore((s) => s.categories);
   const groups = useTcheStore((s) => s.modifierGroups);
   const links = useTcheStore((s) => s.productModifierGroups);
@@ -368,9 +378,10 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
       requires_meat_doneness: f.requires_meat_doneness,
       allows_half_and_half: f.allows_half_and_half,
       is_combo: f.is_combo,
-      ncm: f.ncm,
-      cfop: f.cfop,
-      csosn_cst: f.csosn_cst,
+      // Loja sem NFC-e não preenche dados fiscais; se um dia tiver, a lista mostra "falta o NCM".
+      ncm: f.ncm || (hasNfce ? '' : NO_NCM),
+      cfop: f.cfop || (hasNfce ? '' : '5102'),
+      csosn_cst: f.csosn_cst || (hasNfce ? '' : '102'),
       unit: f.unit,
       ...(photo.kind === 'keep' ? {} : { photo_path: newRef, photo_seen: seenPhoto }),
     });
@@ -410,7 +421,7 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
           <Select value={f.category_id} onChange={(v) => up('category_id', v)} options={sortedCats.map((c) => ({ value: c.id, label: c.active ? c.name : `${c.name} (desativada)` }))} />
         </Field>
         <Field label="Preço (R$)"><TextInput inputMode="decimal" value={f.price} onChange={(e) => up('price', e.target.value)} placeholder="49,90" /></Field>
-        <Field label="Setor de produção" hint="Define em qual tela do KDS e impressora o item sai.">
+        <Field label="Setor de produção" hint={hasKds ? 'Define em qual tela do KDS e impressora o item sai.' : 'Define em qual impressora o item sai.'}>
           <Select value={f.sector} onChange={(v) => up('sector', v)} options={SECTORS.map((s) => ({ value: s, label: SECTOR_NAME[s] }))} />
         </Field>
         <Field label="Unidade"><TextInput value={f.unit} maxLength={6} onChange={(e) => up('unit', e.target.value)} /></Field>
@@ -427,16 +438,16 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
       </div>
       {f.is_combo && (
         <p className="mb-2 rounded-xl bg-base p-3 text-xs text-slate-500">
-          O preço acima é o do combo. Os itens saem dos grupos marcados abaixo: cada opção que aponta para um produto vira um item na praça dele (KDS e impressora), sem valor próprio. Grupo obrigatório com uma opção só é item fixo; com várias, o cliente escolhe. Na NFC-e e no cupom sai uma linha só, a do combo. Use o setor &quot;Sem produção&quot; para o combo.
+          O preço acima é o do combo. Os itens saem dos grupos marcados abaixo: cada opção que aponta para um produto vira um item na praça dele {hasKds ? '(KDS e impressora)' : '(impressora)'}, sem valor próprio. Grupo obrigatório com uma opção só é item fixo; com várias, o cliente escolhe. {hasNfce ? 'Na NFC-e e no cupom' : 'No cupom'} sai uma linha só, a do combo. Use o setor &quot;Sem produção&quot; para o combo.
         </p>
       )}
 
-      <h4 className="mb-2 mt-2 text-sm font-bold text-slate-700">Fiscal (NFC-e)</h4>
-      <div className="grid grid-cols-3 gap-x-3">
+      {hasNfce && <h4 className="mb-2 mt-2 text-sm font-bold text-slate-700">Fiscal (NFC-e)</h4>}
+      {hasNfce && <div className="grid grid-cols-3 gap-x-3">
         <Field label="NCM" hint="8 dígitos"><TextInput inputMode="numeric" value={f.ncm} maxLength={8} onChange={(e) => up('ncm', e.target.value.replace(/\D/g, ''))} /></Field>
         <Field label="CFOP" hint="4 dígitos"><TextInput inputMode="numeric" value={f.cfop} maxLength={4} onChange={(e) => up('cfop', e.target.value.replace(/\D/g, ''))} /></Field>
         <Field label="CSOSN/CST"><TextInput inputMode="numeric" value={f.csosn_cst} maxLength={4} onChange={(e) => up('csosn_cst', e.target.value.replace(/\D/g, ''))} /></Field>
-      </div>
+      </div>}
 
       <h4 className="mb-2 mt-2 text-sm font-bold text-slate-700">Adicionais deste produto (na ordem em que aparecem)</h4>
       {groups.length === 0 && <p className="text-sm text-slate-500">Nenhum grupo de adicionais cadastrado.</p>}

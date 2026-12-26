@@ -9,7 +9,8 @@ import tailwind from 'tailwindcss';
  * KDS compacto com mouse, mas com alvos de toque de 48/56 px em aparelho de toque
  * (ponteiro grosso). Auditoria PR #79 r2, P2-79-02.
  */
-const src = readFileSync('src/screens/KdsScreen.tsx', 'utf8');
+// A lista de esgotados do KDS também é a tela da cozinha nos planos sem KDS (SoldOutScreen).
+const src = ['KdsScreen', 'SoldOutScreen'].map((f) => readFileSync(`src/screens/${f}.tsx`, 'utf8')).join('\n');
 const require_ = createRequire(import.meta.url);
 
 describe('KDS: alvos de toque', () => {

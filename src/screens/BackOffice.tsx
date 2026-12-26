@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { AlertTriangle, BarChart3, CalendarCheck, Bike, CreditCard, Gauge, Beer, Cloud, FileText, Gift, LayoutGrid, MessageCircle, PackageOpen, Printer, Receipt, Settings, ShieldAlert, Smartphone, Store, UserCog, Users, UtensilsCrossed, Wallet } from 'lucide-react';
+import { AlertTriangle, BarChart3, CalendarCheck, Bike, CreditCard, Gauge, Beer, Cloud, FileText, Gift, Layers, LayoutGrid, MessageCircle, PackageOpen, Printer, Receipt, Settings, ShieldAlert, Smartphone, Store, Undo2, UserCog, Users, UtensilsCrossed, Wallet } from 'lucide-react';
 import { isDemoStore, isManagerRole, isRealFiscalStore, selectCan, selectCurrentUser, useTcheStore } from '../store/useTcheStore';
 import { ReportHeader } from '../components/Brand';
 import { formatBRL, toCents } from '../lib/money';
@@ -13,6 +13,7 @@ import { Badge, Btn, toast } from '../components/ui';
 import { SettingsGate } from '../components/SettingsGate';
 import { useOwnerSettings } from '../store/useOwnerSettings';
 import { NfceViewer, nfceCloudLabel } from './NfceViewer';
+import { nfceStatusByPlan } from '../lib/sync/nfceEmission';
 import { PrinterSettings } from './PrinterSettings';
 import { CrmPanel } from './CrmPanel';
 import { PurchaseImport } from './PurchaseImport';
@@ -27,15 +28,19 @@ import { CardsAdmin, StaffAdmin, TablesAdmin } from './admin/TablesStaffAdmin';
 import { CloudAdmin, StoreAdmin } from './admin/StoreCloudAdmin';
 import { PointAdmin } from './admin/PointAdmin';
 import { StoneAdmin } from './admin/StoneAdmin';
+import { PlansScreen } from './PlansScreen';
+import { usePlanTabs, type BackOfficeTab } from '../lib/plans/backofficeTabs';
+import { PLANS } from '../lib/plans/modules';
+import { useModule, useNavKeys } from '../lib/plans/usePlan';
 import type { Payment, Permission } from '../types';
 
-type Tab = 'owner' | 'financeiro' | 'annual' | 'fees' | 'entrega' | 'dash' | 'recon' | 'waiters' | 'audit' | 'chopp' | 'crm' | 'nfce' | 'purchases' | 'menu' | 'tables' | 'staff' | 'store' | 'point' | 'stone' | 'cloud' | 'printers' | 'config';
 
 /**
  * Abas da retaguarda. As de relatório seguem o perfil (gerente, proprietário, caixa);
- * as de cadastro (Etapa 0) seguem a permissão configurável do perfil.
+ * as de cadastro (Etapa 0) seguem a permissão configurável do perfil. O plano da loja também conta
+ * (src/lib/plans/backofficeTabs.ts).
  */
-const TABS: Array<{ key: Tab; label: string; icon: typeof BarChart3; needs: 'reports' | 'managers' | Permission | Permission[] }> = [
+const TABS: Array<{ key: BackOfficeTab; label: string; icon: typeof BarChart3; needs: 'reports' | 'managers' | Permission | Permission[] }> = [
   { key: 'owner', label: 'Painel do dono', icon: Gauge, needs: 'reports' },
   { key: 'fees', label: 'Taxas e recebíveis', icon: CreditCard, needs: 'reports' },
   { key: 'financeiro', label: 'Financeiro', icon: Wallet, needs: 'managers' },
@@ -43,6 +48,7 @@ const TABS: Array<{ key: Tab; label: string; icon: typeof BarChart3; needs: 'rep
   { key: 'entrega', label: 'Entrega própria', icon: Bike, needs: 'reports' },
   { key: 'dash', label: 'Turno', icon: BarChart3, needs: 'reports' },
   { key: 'recon', label: 'Conciliação', icon: Receipt, needs: 'reports' },
+  { key: 'refunds', label: 'Estornos', icon: Undo2, needs: 'reports' },
   { key: 'waiters', label: 'Rateio 10%', icon: Users, needs: 'reports' },
   { key: 'audit', label: 'Anti-Fraude', icon: ShieldAlert, needs: 'reports' },
   { key: 'chopp', label: 'Barris de chopp', icon: Beer, needs: 'reports' },
@@ -58,11 +64,13 @@ const TABS: Array<{ key: Tab; label: string; icon: typeof BarChart3; needs: 'rep
   { key: 'cloud', label: 'Nuvem', icon: Cloud, needs: 'SYNC_MANAGE' },
   { key: 'printers', label: 'Impressoras', icon: Printer, needs: 'reports' },
   { key: 'config', label: 'Ajustes', icon: Settings, needs: 'reports' },
+  { key: 'plans', label: 'Conheça os outros planos', icon: Layers, needs: 'managers' },
 ];
 
 /** Abas que o usuário logado enxerga. Exportada para o App decidir se mostra a Retaguarda. */
 export function useBackOfficeTabs(): typeof TABS {
   const user = useTcheStore(selectCurrentUser);
+  const inPlan = usePlanTabs();
   const perms = useTcheStore(useShallow((s) => ({
     MENU_MANAGE: selectCan(s, 'MENU_MANAGE'),
     MENU_AVAILABILITY: selectCan(s, 'MENU_AVAILABILITY'),
@@ -73,6 +81,7 @@ export function useBackOfficeTabs(): typeof TABS {
   })));
   const reports = isManagerRole(user?.role) || user?.role === 'CASHIER';
   return TABS.filter((t) => {
+    if (!inPlan.has(t.key)) return false;
     if (t.needs === 'reports') return reports;
     // Fechamento anual (faturamento do ano inteiro): só proprietário e gerente.
     if (t.needs === 'managers') return isManagerRole(user?.role);
@@ -89,16 +98,23 @@ export type BackOfficeExit = 'delivery' | 'pickup' | 'map' | 'caixa';
 
 export function BackOffice({ onExit, onOpenCheckout }: { onExit?: (view: BackOfficeExit) => void; onOpenCheckout?: (orderId: string) => void } = {}) {
   const tabs = useBackOfficeTabs();
-  const [picked, setTab] = useState<Tab>('owner');
+  const [picked, setTab] = useState<BackOfficeTab>('owner');
+  const planTabs = usePlanTabs();
+  const navKeys = useNavKeys();
   const navigate = (target: DashboardNavTarget) => {
     if (target === 'delivery' || target === 'pickup' || target === 'map' || target === 'caixa') onExit?.(target);
     else setTab(target);
   };
-  const tab: Tab | undefined = tabs.some((t) => t.key === picked) ? picked : tabs[0]?.key;
+  // Aviso cujo destino não faz parte do plano fica sem botão.
+  const canOpen = (target: DashboardNavTarget) => (target === 'delivery' || target === 'pickup' || target === 'map' || target === 'caixa' ? navKeys.has(target) : planTabs.has(target));
+  // Plano sem o Painel do dono: a Retaguarda abre no Turno.
+  const first = !planTabs.has('owner') && tabs.some((t) => t.key === 'dash') ? 'dash' : tabs[0]?.key;
+  const tab: BackOfficeTab | undefined = tabs.some((t) => t.key === picked) ? picked : first;
   const alerts = useTcheStore((s) => s.auditLogs.filter((l) => l.whatsapp_alert_sent).length);
   const kegTaps = useTcheStore((s) => s.kegTaps);
   const kegAlerts = useMemo(() => kegTaps.filter((t) => t.active && kegStatus(t).alert === 'CRITICAL').length, [kegTaps]);
   const tenant = useTcheStore((s) => s.tenant);
+  const hasCards = useModule('cartao_numerado');
   if (!tab) return <p className="p-6">Acesso restrito.</p>;
   return (
     <div className="mx-auto max-w-6xl px-3 pb-10 pt-3">
@@ -112,13 +128,14 @@ export function BackOffice({ onExit, onOpenCheckout }: { onExit?: (view: BackOff
           </button>
         ))}
       </div>
-      {tab === 'owner' && <OwnerDashboard onNavigate={navigate} />}
+      {tab === 'owner' && <OwnerDashboard onNavigate={navigate} canOpen={canOpen} />}
       {tab === 'fees' && <SettingsGate store={useOwnerSettings} what="as taxas e comissões salvas"><FeesReceivables /></SettingsGate>}
       {tab === 'financeiro' && <Financeiro />}
-      {tab === 'annual' && <SettingsGate store={useOwnerSettings} what="as taxas e comissões salvas, que entram nos relatórios"><AnnualClose onReviewFees={() => setTab('fees')} /></SettingsGate>}
+      {tab === 'annual' && <SettingsGate store={useOwnerSettings} what="as taxas e comissões salvas, que entram nos relatórios"><AnnualClose {...(planTabs.has('fees') ? { onReviewFees: () => setTab('fees') } : {})} /></SettingsGate>}
       {tab === 'entrega' && <OwnDeliveryAdmin />}
       {tab === 'dash' && <Dashboard />}
       {tab === 'recon' && <Reconciliation {...(onOpenCheckout ? { onOpenCheckout } : {})} />}
+      {tab === 'refunds' && <Refunds {...(onOpenCheckout ? { onOpenCheckout } : {})} />}
       {tab === 'waiters' && <WaiterSplit />}
       {tab === 'audit' && <AuditCenter />}
       {tab === 'chopp' && <KegMonitorScreen compact />}
@@ -129,7 +146,7 @@ export function BackOffice({ onExit, onOpenCheckout }: { onExit?: (view: BackOff
       {tab === 'tables' && (
         <>
           <TablesAdmin />
-          <CardsAdmin />
+          {hasCards && <CardsAdmin />}
         </>
       )}
       {tab === 'staff' && <StaffAdmin />}
@@ -139,6 +156,7 @@ export function BackOffice({ onExit, onOpenCheckout }: { onExit?: (view: BackOff
       {tab === 'cloud' && <CloudAdmin />}
       {tab === 'printers' && <PrinterSettings />}
       {tab === 'config' && <Config />}
+      {tab === 'plans' && <PlansScreen />}
     </div>
   );
 }
@@ -344,6 +362,17 @@ export function Reconciliation({ onOpenCheckout }: { onOpenCheckout?: (orderId: 
   );
 }
 
+/** Loja sem a Conciliação no plano, mas com venda na maquininha Point: só a parte de devolver. */
+function Refunds({ onOpenCheckout }: { onOpenCheckout?: (orderId: string) => void }) {
+  const payments = useTcheStore((s) => s.payments);
+  return (
+    <div className="space-y-4">
+      <RefundReopenedOrders {...(onOpenCheckout ? { onOpenCheckout } : {})} />
+      <PointRefunds payments={payments} />
+    </div>
+  );
+}
+
 export function WaiterSplit() {
   const orders = useTcheStore((s) => s.orders);
   const items = useTcheStore((s) => s.orderItems);
@@ -435,8 +464,12 @@ export function NfceList() {
   const tables = useTcheStore((s) => s.tables);
   const cloud = useTcheStore(isRealFiscalStore);
   const records = useTcheStore((s) => s.nfceCloud);
-  // Nuvem: toda conta fechada com valor tem NFC-e real (mesmo pendente, sem chave ainda).
+  const tenant = useTcheStore((s) => s.tenant);
+  const storePlan = useTcheStore((s) => s.storePlan);
+  const planError = useTcheStore((s) => s.pullStatus?.plan_error);
+  // Nuvem: toda conta fechada com valor, vendida com a NFC-e no plano, tem NFC-e real (mesmo pendente, sem chave ainda).
   const closed = orders
+    .map((o) => (cloud ? { ...o, nfce_status: nfceStatusByPlan({ tenant, storePlan }, o) } : o))
     .filter((o) => o.status === 'CLOSED' && (o.nfce_key || (cloud && toCents(o.total_amount) > 0 && o.nfce_status !== 'DISPENSADA')))
     .sort((a, b) => (b.closed_at ?? '').localeCompare(a.closed_at ?? ''));
   const [open, setOpen] = useState<string | null>(null);
@@ -454,7 +487,7 @@ export function NfceList() {
           <div className="min-w-0">
             <div className="font-bold">{title} · {tables.find((t) => t.id === o.table_id)?.label}</div>
             {key && <div className="truncate font-mono text-xs text-slate-500">{key}</div>}
-            <div className="text-xs text-slate-500">{o.closed_at ? new Date(o.closed_at).toLocaleString('pt-BR') : ''} · {cloud ? nfceCloudLabel(o, rec, false) : o.nfce_status}</div>
+            <div className="text-xs text-slate-500">{o.closed_at ? new Date(o.closed_at).toLocaleString('pt-BR') : ''} · {cloud ? nfceCloudLabel(o, rec, false, planError) : o.nfce_status}</div>
           </div>
           <div className="text-right font-black tabular-nums text-verde">{formatBRL(o.total_amount)}</div>
         </button>
@@ -498,6 +531,14 @@ function Config() {
             if (r.ok) toast.info('Dados de demonstração restaurados.');
             else toast.error(r.error);
           }}>Restaurar seed</Btn>
+          <h4 className="mb-1 mt-4 font-bold">Ver como cada plano</h4>
+          <p className="mb-2 text-sm text-slate-500">Mostra o sistema como a loja daquele plano enxerga. Nada é apagado.</p>
+          <div role="group" aria-label="Ver como cada plano" className="grid gap-2 sm:grid-cols-2">
+            <Btn variant={!s.demoPlan ? 'gold' : 'secondary'} aria-pressed={!s.demoPlan} onClick={() => s.setDemoPlan(null)}>Tudo liberado</Btn>
+            {PLANS.map((p) => (
+              <Btn key={p.id} variant={s.demoPlan === p.id ? 'gold' : 'secondary'} aria-pressed={s.demoPlan === p.id} onClick={() => s.setDemoPlan(p.id)}>{p.name}</Btn>
+            ))}
+          </div>
         </div>
       )}
     </div>

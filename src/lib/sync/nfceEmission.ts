@@ -18,6 +18,7 @@
  */
 import type { NfceCallProblem, NfceCloudRecord, NfceCloudStatus, NfceDanfePayload, NfceIssuer, NfceIssuerAddress, Order, SyncEvent } from '../../types';
 import { toCents } from '../money';
+import { nfceInPlanAt, type StorePlan } from '../plans/modules';
 import { isValidAccessKey, isValidNfceQrCodeContent, serverNfceDocument, type ServerNfceFields } from '../nfce';
 import { recordKeys, type FetchLike, type SyncConfig } from './supabaseSync';
 
@@ -382,6 +383,36 @@ export interface NfceQueueState {
   nfceCloud?: Readonly<Record<string, NfceCloudRecord>>;
   /** Pedidos do botão "emitir/consultar agora" (ids de comanda). */
   nfceForced?: ReadonlyArray<string>;
+  /** Loja e plano: nota nova só para venda feita com a NFC-e no plano (consulta e nota já criada continuam). */
+  tenant?: { id: string };
+  storePlan?: StorePlan | null;
+  /**
+   * Na rodada de emissão: o plano guardado veio de uma leitura que começou depois de esta venda fechar? Só assim ele
+   * decide uma nota nova. As telas não passam: mostram o que se sabe até aqui.
+   */
+  planConfirmed?: (order: Order) => boolean;
+}
+
+/**
+ * Situação fiscal da venda encerrada que ainda não tem nota, pelo plano da hora em que ela fechou (nfceInPlanAt), e não
+ * pelo que este aparelho sabia naquela hora: PENDING = a nota sai; DISPENSADA = vendida num plano sem NFC-e. Assim o
+ * aparelho que estava sem internet na troca de plano e o que já sabia dela decidem igual.
+ */
+export function nfceStatusByPlan(state: Pick<NfceQueueState, 'tenant' | 'storePlan'>, order: Order): string | null {
+  if (!state.tenant || order.status !== 'CLOSED' || order.nfce_key || (order.nfce_status !== 'PENDING' && order.nfce_status !== 'DISPENSADA')) return order.nfce_status;
+  return nfceInPlanAt({ tenant: state.tenant, storePlan: state.storePlan }, order.closed_at) ? 'PENDING' : 'DISPENSADA';
+}
+
+/** A chamada da comanda (nfceCall) dentro do que o plano da loja permitia na hora da venda. */
+function plannedCall(state: NfceQueueState, order: Order, rec: NfceCloudRecord | undefined, pending: ReadonlySet<string>, forced: boolean, nowMs: number): NfceCallMode | null {
+  // Documento que já existe no servidor segue até o fim em qualquer plano.
+  const known = (rec?.status ?? null) !== null;
+  const mode = nfceCall(known ? order : { ...order, nfce_status: nfceStatusByPlan(state, order) }, rec, pending, forced, nowMs);
+  if (mode !== 'emit' || known || !state.tenant) return mode;
+  // Nota nova: o servidor precisa ter confirmado o plano da hora da venda; sem isso ela espera a próxima leitura.
+  if ((state.planConfirmed?.(order) ?? true) && nfceInPlanAt({ tenant: state.tenant, storePlan: state.storePlan }, order.closed_at)) return mode;
+  // Situação que veio de outro aparelho (processando, contingência): o documento existe, só se consulta.
+  return order.nfce_status === 'PROCESSANDO' || order.nfce_status === 'CONTINGENCIA' ? 'consult' : null;
 }
 
 /** A comanda já está pronta para a emissão real: fechada, com valor e com tudo na nuvem. */
@@ -436,11 +467,6 @@ export function nfceCall(
   return due ? 'consult' : null;
 }
 
-/** Compatível com a regra antiga: há chamada a fazer, se pedida já? */
-export function nfceEligible(order: Order, pending: ReadonlySet<string>, rec?: NfceCloudRecord): boolean {
-  return nfceCall(order, rec, pending, true, Date.now()) !== null;
-}
-
 /** Comandas a pedir/consultar agora, das mais antigas para as mais novas. */
 export function dueNfceCalls(state: NfceQueueState, nowMs: number, limit = 3): Array<{ orderId: string; mode: NfceCallMode }> {
   const pending = ordersWithPendingEvents([...state.outbox, ...(state.syncRejected ?? []).map((r) => r.event)]);
@@ -448,7 +474,7 @@ export function dueNfceCalls(state: NfceQueueState, nowMs: number, limit = 3): A
   const forced = new Set(state.nfceForced ?? []);
   const out: Array<{ orderId: string; mode: NfceCallMode; closed: string }> = [];
   for (const o of state.orders) {
-    const mode = nfceCall(o, records[o.id], pending, forced.has(o.id), nowMs);
+    const mode = plannedCall(state, o, records[o.id], pending, forced.has(o.id), nowMs);
     if (mode) out.push({ orderId: o.id, mode, closed: o.closed_at ?? '' });
   }
   return out
@@ -466,7 +492,15 @@ export function nfceCallNow(state: NfceQueueState, orderId: string, nowMs: numbe
   const order = state.orders.find((o) => o.id === orderId);
   if (!order) return null;
   const pending = ordersWithPendingEvents([...state.outbox, ...(state.syncRejected ?? []).map((r) => r.event)]);
-  return nfceCall(order, state.nfceCloud?.[orderId], pending, (state.nfceForced ?? []).includes(orderId), nowMs);
+  return plannedCall(state, order, state.nfceCloud?.[orderId], pending, (state.nfceForced ?? []).includes(orderId), nowMs);
+}
+
+/** Vendas cuja nota nova já seria pedida e só espera o servidor confirmar o plano (planConfirmed). */
+export function nfceAwaitingPlan(state: NfceQueueState, nowMs: number): Order[] {
+  const emits = (s: NfceQueueState) => dueNfceCalls(s, nowMs, Infinity).filter((c) => c.mode === 'emit').map((c) => c.orderId);
+  const ready = new Set(emits(state));
+  const held = new Set(emits({ ...state, planConfirmed: undefined }).filter((id) => !ready.has(id)));
+  return held.size === 0 ? [] : state.orders.filter((o) => held.has(o.id));
 }
 
 export function dueNfceOrders(state: NfceQueueState, nowMs: number, limit = 3): string[] {

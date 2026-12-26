@@ -72,6 +72,7 @@ export const ARTICLES_OPERACAO: HelpArticle[] = [
   },
   {
     id: 'qr-painel-tv',
+    modules: ['qr_mesa', 'painel_senhas'],
     title: 'QR Cliente e Painel TV',
     summary: 'O cardápio no celular do cliente e a TV de senhas.',
     category: 'Salão e atendimento',
@@ -109,6 +110,7 @@ export const ARTICLES_OPERACAO: HelpArticle[] = [
   },
   {
     id: 'pdv-ficha',
+    modules: ['pdv_senha', 'ficha_rapida'],
     title: 'PDV / Caixa e Ficha Rápida',
     summary: 'Vender no balcão, gerar senha, entrega e fichas.',
     category: 'Balcão, caixa e entrega',
@@ -128,6 +130,7 @@ export const ARTICLES_OPERACAO: HelpArticle[] = [
   },
   {
     id: 'entrega-propria',
+    modules: ['entrega_propria'],
     title: 'Entrega própria e acerto com o entregador',
     summary: 'Do pedido ao acerto do dinheiro com o entregador.',
     category: 'Balcão, caixa e entrega',
@@ -150,6 +153,7 @@ export const ARTICLES_OPERACAO: HelpArticle[] = [
   // ---- Cozinha e chopp ----
   {
     id: 'kds',
+    modules: ['kds'],
     title: 'KDS: a tela de pedidos da cozinha',
     summary: 'Filtros por praça, tempo em cores e avanço de status.',
     category: 'Cozinha e chopp',
@@ -168,6 +172,7 @@ export const ARTICLES_OPERACAO: HelpArticle[] = [
   },
   {
     id: 'chopp',
+    modules: ['chopp'],
     title: 'Barris de chopp',
     summary: 'Controle de aproveitamento, desperdício e troca de barril.',
     category: 'Cozinha e chopp',
@@ -220,6 +225,7 @@ export const ARTICLES_OPERACAO: HelpArticle[] = [
   },
   {
     id: 'auditoria-antifraude',
+    modules: ['antifraude'],
     title: 'Anti-Fraude: cancelamentos, descontos e PIN errado',
     summary: 'O registro que o dono confere para saber o que foi alterado.',
     category: 'Gestão (Retaguarda)',
@@ -254,6 +260,7 @@ export const ARTICLES_OPERACAO: HelpArticle[] = [
   },
   {
     id: 'clientes-nfce-compras',
+    modules: ['cashback', 'cliente_sumido', 'nfce', 'compras_estoque'],
     title: 'Clientes e cashback, NFC-e e Compras / Estoque',
     summary: 'Fidelidade, nota fiscal e entrada de notas de compra.',
     category: 'Gestão (Retaguarda)',
@@ -272,6 +279,7 @@ export const ARTICLES_OPERACAO: HelpArticle[] = [
   // ---- Problemas ----
   {
     id: 'problemas-cobranca',
+    modules: ['tef'],
     title: 'Problemas na cobrança com a maquininha',
     summary: 'Cobrança sem resposta, recusada ou em dúvida.',
     category: 'Problemas comuns',

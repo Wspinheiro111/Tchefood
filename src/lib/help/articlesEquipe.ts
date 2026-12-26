@@ -26,7 +26,7 @@ export const ARTICLES_EQUIPE: HelpArticle[] = [
     audience: 'ALL',
     related: ['perfis-e-acessos', 'retaguarda-abas'],
     blocks: [
-      { t: 'p', text: 'O menu principal mostra só as telas do seu perfil. Se um botão não aparece para você, é porque o seu perfil não usa essa tela, não é defeito do aparelho.' },
+      { t: 'p', text: 'O menu principal mostra só as telas do seu perfil e do plano da loja. Se um botão não aparece para você, é porque o seu perfil não usa essa tela ou porque ela não faz parte do plano, não é defeito do aparelho.' },
       { t: 'img', src: 'menus-por-perfil.jpg', alt: 'Cinco telas lado a lado mostrando o menu de rodapé do garçom, da cozinha, do caixa, do gerente e do dono', caption: 'Da esquerda para a direita: Garçom, Cozinha, Caixa, Gerente e Dono.', wide: true },
       { t: 'menuMatrix' },
       { t: 'p', text: 'A Retaguarda (relatórios e cadastros) aparece para quem tem ao menos uma aba liberada. Veja quais abas cada perfil enxerga em "Retaguarda: o que cada aba faz e quem vê".' },
@@ -214,6 +214,7 @@ export const ARTICLES_EQUIPE: HelpArticle[] = [
   },
   {
     id: 'cadastrar-entregador',
+    modules: ['entrega_propria'],
     title: 'Cadastrar entregador (e bairros)',
     summary: 'O entregador não tem PIN nem acesso ao app. Quem cadastra é o gerente ou o dono.',
     category: 'Equipe, PIN e permissões',
@@ -233,6 +234,7 @@ export const ARTICLES_EQUIPE: HelpArticle[] = [
   },
   {
     id: 'totem-aparelho',
+    modules: ['totem'],
     title: 'Aparelho de totem (autoatendimento)',
     summary: 'Como configurar o aparelho que o cliente usa sozinho e como sair dele.',
     category: 'Equipe, PIN e permissões',

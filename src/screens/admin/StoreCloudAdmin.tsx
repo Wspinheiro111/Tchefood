@@ -15,6 +15,7 @@ import { useOnline } from '../../lib/useOnline';
 import { Btn, Sheet, toast } from '../../components/ui';
 import { ManagerAuthSheet } from '../../components/ManagerAuthSheet';
 import { isRecoverableRejectedPayment, isRecoveredRejectedPayment, recoveryInFlight, resendRejected, withdrawRejectedPayment, type RecoveryResult } from '../../lib/payments/claimRecovery';
+import { useModule } from '../../lib/plans/usePlan';
 import { Field, FormError, Panel, Select, TextInput, parseDecimalInput } from './fields';
 
 // ---------------------------------------------------------------------------
@@ -69,6 +70,8 @@ function formToDraft(f: TenantFormState): TenantDraft | string {
 }
 
 function TenantFields({ f, set }: { f: TenantFormState; set: (f: TenantFormState) => void }) {
+  // Taxa configurável é do plano a partir do R$ 199; antes disso, 10% ou desligada.
+  const freeFee = useModule('taxa_servico');
   const up = (k: keyof TenantFormState, v: string) => set({ ...f, [k]: v });
   return (
     <div className="grid gap-x-3 sm:grid-cols-2">
@@ -78,7 +81,13 @@ function TenantFields({ f, set }: { f: TenantFormState; set: (f: TenantFormState
       <Field label="Inscrição estadual"><TextInput value={f.state_registration} maxLength={20} onChange={(e) => up('state_registration', e.target.value)} /></Field>
       <Field label="Cidade"><TextInput value={f.city} maxLength={100} onChange={(e) => up('city', e.target.value)} /></Field>
       <Field label="UF"><TextInput value={f.state} maxLength={2} onChange={(e) => up('state', e.target.value.toUpperCase())} /></Field>
-      <Field label="Taxa de serviço padrão (%)" hint="Vale para contas abertas daqui em diante."><TextInput inputMode="decimal" value={f.fee} onChange={(e) => up('fee', e.target.value)} /></Field>
+      {freeFee ? (
+        <Field label="Taxa de serviço padrão (%)" hint="Vale para contas abertas daqui em diante."><TextInput inputMode="decimal" value={f.fee} onChange={(e) => up('fee', e.target.value)} /></Field>
+      ) : (
+        <Field label="Taxa de serviço" hint="Vale para contas abertas daqui em diante.">
+          <Select value={parseDecimalInput(f.fee) === 0 ? '0' : '10'} onChange={(v) => up('fee', v)} options={[{ value: '10', label: '10%' }, { value: '0', label: 'Desligada' }]} />
+        </Field>
+      )}
     </div>
   );
 }

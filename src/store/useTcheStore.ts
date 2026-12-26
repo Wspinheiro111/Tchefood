@@ -86,6 +86,7 @@ import {
 } from '../lib/catalog';
 import { hasPhotoConflict, isNewPhotoRef, photoSeenOf, reconcilePhoto } from '../lib/productPhoto';
 import { can, PERMISSION_LABEL } from '../lib/permissions';
+import { planHas, type ModuleId, type PlanId, type StorePlan } from '../lib/plans/modules';
 import { nowISO, stableUuid, uuid } from '../lib/ids';
 import { MAX_REVIEW_COMMENT } from '../lib/reviews';
 import { clearLoadFailed, confirmNewDevice, getStorageStatus, idbPersistStorage, markLoadFailed, storedOnlyInMemory } from '../lib/idbStorage';
@@ -101,7 +102,7 @@ import { normalizeStoneSerial, STONE_ACTIVATION_BLOCKED, STONE_CLOUD_DRIVER_READ
 import { stoneVersionOf } from '../lib/payments/stoneHoldRelease';
 import { MP_TERMINAL_ID, PAIRING_TEXT, pairingState, type PointListing } from '../lib/payments/pointTerminals';
 import { buildAccessKey } from '../lib/nfce';
-import { NFCE_ORDER_STATUS, missingPrintData, nextNfceRecord, nfceEligible, ordersWithPendingEvents, type NfceEmitOutcome } from '../lib/sync/nfceEmission';
+import { NFCE_ORDER_STATUS, missingPrintData, nextNfceRecord, nfceCallNow, nfceStatusByPlan, ordersWithPendingEvents, type NfceEmitOutcome } from '../lib/sync/nfceEmission';
 import type { PrinterConfig } from '../services/printer/escposBuilder';
 import { NfeImportError, parsePurchaseNfeXml } from '../lib/nfeImport';
 import { nextPurchaseProductCode, planPurchaseImport, type PurchaseImportPlan, type PurchaseItemDecision } from '../lib/purchaseImport';
@@ -409,6 +410,8 @@ export interface PullStatus {
    * leitura dos estornos que dá certo a limpa, não a das contas nem a dos cadastros (GPT, rodada 17 do PR #54).
    */
   refund_error?: string | null;
+  /** Nota nova parada porque o plano da loja não pôde ser lido (null: a última leitura do plano deu certo). */
+  plan_error?: string | null;
 }
 
 /** Leitura da nuvem: cadastros (cloudPull.ts) ou contas e mesas (orderPull.ts). */
@@ -485,6 +488,10 @@ interface DeviceSlice {
    * à conta da mesa (auditoria interna, rodada 8 do PR #54). Opcional: aparelho antigo não tem.
    */
   lateItemsOrderIds?: UUID[];
+  /** Último plano lido da nuvem (vale sem internet). Opcional: aparelho antigo, ou que nunca leu, tem tudo liberado. */
+  storePlan?: StorePlan | null;
+  /** Loja de demonstração: "ver como" o plano escolhido na Retaguarda (null = tudo). */
+  demoPlan?: PlanId | null;
   managerPinFailures: number;
   managerPinLockedUntil: number | null;
   /**
@@ -589,6 +596,8 @@ interface Actions {
   clearTray: (orderId: UUID) => void;
   dispatchTray: (orderId: UUID) => ActionResult<DispatchSummary>;
   markItemDelivered: (itemId: UUID) => ActionResult;
+  /** Loja sem a tela da cozinha: o salão e o caixa marcam de uma vez o que ficou pronto ou foi entregue. */
+  setItemsStage: (itemIds: UUID[], stage: 'READY' | 'DELIVERED') => ActionResult<OrderItem[]>;
 
   cancelOrderItem: (itemId: UUID, auth: ManagerAuthInput) => ActionResult<AuditLog>;
   removeServiceFee: (orderId: UUID, auth: ManagerAuthInput) => ActionResult<AuditLog>;
@@ -796,8 +805,14 @@ interface Actions {
   requestNfceNow: (orderId: UUID) => ActionResult;
   /** Guarda até onde os estornos de outros aparelhos já foram aplicados aqui (só anda para a frente). */
   setRefundSeq: (seq: number) => void;
+  /** Plano lido da nuvem: só vale para a loja deste aparelho. */
+  setStorePlan: (plan: StorePlan) => void;
+  /** Loja de demonstração: escolhe o plano a mostrar (null = tudo). Em loja real não faz nada. */
+  setDemoPlan: (plan: PlanId | null) => void;
   /** Falha (texto) ou sucesso (null) da leitura dos estornos de outros aparelhos (pullStatus.refund_error). */
   setRefundError: (message: string | null) => void;
+  /** Falha (texto) ou sucesso (null) da leitura do plano de que uma nota nova depende (pullStatus.plan_error). */
+  setPlanError: (message: string | null) => void;
   ackSyncedEvents: (eventIds: UUID[]) => void;
   setSyncError: (message: string | null, blockedEventId: UUID | null) => void;
   /** Tira da fila os eventos recusados pela nuvem e guarda em syncRejected. */
@@ -1005,6 +1020,8 @@ function initialDevice(): DeviceSlice {
     courierSettlePending: [],
     courierSettleFollowUps: [],
     courierSettledRecently: [],
+    storePlan: null,
+    demoPlan: null,
     managerPinFailures: 0,
     managerPinLockedUntil: null,
     loginFailures: 0,
@@ -1532,6 +1549,18 @@ export function isRealFiscalStore(s: { cloud: CloudSession | null; cloudTenantId
  */
 export function isDemoStore(s: { cloud: CloudSession | null; cloudTenantId?: UUID | null; tenant: { id: UUID } }): boolean {
   return !isRealFiscalStore(s);
+}
+
+/** A loja deste aparelho tem este módulo no plano? (src/lib/plans/modules.ts) */
+export function hasModule(s: Parameters<typeof isDemoStore>[0] & { storePlan?: StorePlan | null; demoPlan?: PlanId | null }, id: ModuleId): boolean {
+  return planHas(s, isDemoStore(s), id);
+}
+
+/** Taxa de serviço das contas novas: sem o módulo, os 10% de costume ou desligada (0). */
+export function defaultServiceFeePct(s: Parameters<typeof hasModule>[0] & { tenant: { default_service_fee_pct: number } }): number {
+  const pct = s.tenant.default_service_fee_pct;
+  if (hasModule(s, 'taxa_servico')) return pct;
+  return pct > 0 ? 10 : 0;
 }
 
 /**
@@ -2127,15 +2156,18 @@ export const useTcheStore = create<TcheState>()(
         // Loja na nuvem (mesmo desconectada): a NFC-e é real e sai do servidor (emit-nfce)
         // depois que a conta sobe; até lá fica pendente, sem chave. Demonstração: simulada.
         const real = isRealFiscalStore(s);
-        const nfceSeq = real ? s.nfceSeq : s.nfceSeq + 1;
+        // Plano sem NFC-e: a venda fecha sem nota. Na loja real isto é o que o aparelho sabe agora; quem decide é o plano da
+        // hora da venda, pelo relógio do servidor (nfceStatusByPlan).
+        const noNfce = !recalculated.nfce_key && !hasModule(s, 'nfce');
+        const nfceSeq = real || noNfce ? s.nfceSeq : s.nfceSeq + 1;
         return {
           order: {
             ...recalculated,
             status: 'CLOSED',
             closed_at: ts,
             // Nuvem: uma nota do servidor que já tem chave (ex.: contingência) continua a mesma; o servidor é idempotente por comanda.
-            nfce_status: real ? (recalculated.nfce_key ? recalculated.nfce_status : 'PENDING') : 'AUTORIZADA',
-            nfce_key: real ? recalculated.nfce_key ?? null : buildAccessKey({ cnpj: s.tenant.cnpj, issuedAt: new Date(ts), number: nfceSeq }),
+            nfce_status: noNfce ? 'DISPENSADA' : real ? (recalculated.nfce_key ? recalculated.nfce_status : 'PENDING') : 'AUTORIZADA',
+            nfce_key: real || noNfce ? recalculated.nfce_key ?? null : buildAccessKey({ cnpj: s.tenant.cnpj, issuedAt: new Date(ts), number: nfceSeq }),
           },
           orderItems: paidItems,
           nfceSeq,
@@ -2405,7 +2437,7 @@ export const useTcheStore = create<TcheState>()(
             customer_cpf: cpf,
             subtotal_items: 0,
             charge_service_fee: true,
-            service_fee_pct: tenant.default_service_fee_pct,
+            service_fee_pct: defaultServiceFeePct(get()),
             service_fee_amount: 0,
             discount_amount: 0,
             total_amount: 0,
@@ -2674,6 +2706,19 @@ export const useTcheStore = create<TcheState>()(
             outbox: [...s.outbox, itemEvent('UPDATE', updated, s.kegTapProducts)],
           }));
           return { ok: true, data: undefined };
+        },
+
+        setItemsStage: (itemIds, stage) => {
+          const ts = nowISO();
+          const from: OrderItem['status'][] = stage === 'READY' ? ['PENDING', 'PREPARING'] : ['READY'];
+          const updated = get().orderItems.filter((i) => itemIds.includes(i.id) && from.includes(i.status)).map((i) => ({ ...i, status: stage, prepared_at: stage === 'READY' ? ts : i.prepared_at }));
+          if (updated.length === 0) return fail(stage === 'READY' ? 'Nada em preparo neste pedido.' : 'Só itens prontos podem ser entregues.');
+          const byId = new Map(updated.map((u) => [u.id, u]));
+          set((s) => ({
+            orderItems: s.orderItems.map((i) => byId.get(i.id) ?? i),
+            outbox: [...s.outbox, ...updated.map((u) => itemEvent('UPDATE', u, s.kegTapProducts))],
+          }));
+          return { ok: true, data: updated };
         },
 
         cancelOrderItem: (itemId, auth) => {
@@ -3098,7 +3143,7 @@ export const useTcheStore = create<TcheState>()(
           // Nada consumido: conta cancelada, sem NFC-e. Consumo com 100% de desconto
           // (já autorizado por gerente): conta fechada, NFC-e fica pendente para o fiscal.
           const closed: Order = hasItems
-            ? { ...order, status: 'CLOSED', closed_at: ts, nfce_status: 'PENDING' }
+            ? { ...order, status: 'CLOSED', closed_at: ts, nfce_status: hasModule(get(), 'nfce') ? 'PENDING' : 'DISPENSADA' }
             : { ...order, status: 'CANCELED', closed_at: ts, nfce_status: 'DISPENSADA' };
           const table = get().tables.find((t) => t.id === order.table_id);
           const freed: DiningTable | null = table && table.current_order_id === orderId ? { ...table, status: 'FREE', current_order_id: null, updated_at: ts } : null;
@@ -3548,7 +3593,7 @@ export const useTcheStore = create<TcheState>()(
               customer_cpf: null,
               subtotal_items: 0,
               charge_service_fee: true,
-              service_fee_pct: s0.tenant.default_service_fee_pct,
+              service_fee_pct: defaultServiceFeePct(s0),
               service_fee_amount: 0,
               discount_amount: 0,
               total_amount: 0,
@@ -3743,7 +3788,7 @@ export const useTcheStore = create<TcheState>()(
             subtotal_items: 0,
             // Balcão / evento não cobra os 10% do garçom.
             charge_service_fee: false,
-            service_fee_pct: s0.tenant.default_service_fee_pct,
+            service_fee_pct: defaultServiceFeePct(s0),
             service_fee_amount: 0,
             discount_amount: 0,
             total_amount: 0,
@@ -3955,7 +4000,7 @@ export const useTcheStore = create<TcheState>()(
             subtotal_items: 0,
             // Autoatendimento e retirada no balcão não cobram os 10% do garçom.
             charge_service_fee: false,
-            service_fee_pct: s0.tenant.default_service_fee_pct,
+            service_fee_pct: defaultServiceFeePct(s0),
             service_fee_amount: 0,
             discount_amount: 0,
             total_amount: 0,
@@ -5683,7 +5728,17 @@ export const useTcheStore = create<TcheState>()(
           set((s) => ({ pullStatus: { ...(s.pullStatus ?? EMPTY_PULL_STATUS), last_error: message, last_error_source: source } })),
         setRefundError: (message) =>
           set((s) => ((s.pullStatus?.refund_error ?? null) === message ? {} : { pullStatus: { ...(s.pullStatus ?? EMPTY_PULL_STATUS), refund_error: message } })),
+        setPlanError: (message) =>
+          set((s) => ((s.pullStatus?.plan_error ?? null) === message ? {} : { pullStatus: { ...(s.pullStatus ?? EMPTY_PULL_STATUS), plan_error: message } })),
         setRefundSeq: (seq) => set((s) => ((s.pullStatus?.refund_seq ?? 0) >= seq ? {} : { pullStatus: { ...(s.pullStatus ?? EMPTY_PULL_STATUS), refund_seq: seq } })),
+
+        setStorePlan: (plan) =>
+          set((s) => {
+            if (plan.tenant_id !== s.tenant.id) return {};
+            // Mesmo plano: nada é gravado de novo (a leitura é de minuto em minuto).
+            return JSON.stringify(plan) === JSON.stringify(s.storePlan) ? {} : { storePlan: plan };
+          }),
+        setDemoPlan: (plan) => set((s) => (isDemoStore(s) ? { demoPlan: plan } : {})),
 
         applyNfceOutcome: (orderId, outcome, nowMs = Date.now()) => {
           const state = get();
@@ -5717,9 +5772,11 @@ export const useTcheStore = create<TcheState>()(
           if (!order) return fail('Comanda não encontrada.');
           const rec = (state.nfceCloud ?? {})[orderId];
           if (rec?.status === 'cancelled' || (rec?.status === 'authorized' && !missingPrintData(rec))) return fail('Esta NFC-e já tem situação final no servidor.');
+          // Nota nova só para venda feita com a NFC-e no plano; a que já existe no servidor continua podendo ser consultada e reenviada.
+          if (!rec?.status && nfceStatusByPlan(state, order) === 'DISPENSADA') return fail('Esta venda foi feita num plano sem NFC-e.');
           const pending = ordersWithPendingEvents([...state.outbox, ...(state.syncRejected ?? []).map((r) => r.event)]);
           if (pending.has(orderId)) return fail('A conta ainda não terminou de subir para a nuvem (ou tem evento recusado). A NFC-e sai depois disso.');
-          if (!nfceEligible(order, pending, rec)) return fail('Esta comanda não tem NFC-e a emitir.');
+          if (nfceCallNow({ ...state, nfceForced: [orderId] }, orderId, Date.now()) === null) return fail('Esta comanda não tem NFC-e a emitir.');
           set((s) => ({ nfceForced: [...(s.nfceForced ?? []).filter((id) => id !== orderId), orderId] }));
           return { ok: true, data: undefined };
         },

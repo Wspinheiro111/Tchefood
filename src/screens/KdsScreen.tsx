@@ -4,8 +4,9 @@ import { selectCan, useTcheStore } from '../store/useTcheStore';
 import type { ItemStatus, OrderItem, ProductionSector } from '../types';
 import { playDispatchChime } from '../lib/sound';
 import { useNow } from '../lib/useOnline';
-import { Badge, Btn, Sheet, toast } from '../components/ui';
+import { Badge, Sheet, toast } from '../components/ui';
 import { FULFILLMENT_LABEL, formatPickupNumber } from '../lib/kiosk';
+import { SoldOutList } from './SoldOutScreen';
 
 type Filter = 'ALL' | 'GRILL' | 'KITCHEN' | 'BAR';
 const FILTERS: Array<{ key: Filter; label: string; icon: typeof Flame }> = [
@@ -268,34 +269,9 @@ export function KdsScreen() {
 
 /** Etapa 0 — a cozinha marca o que acabou; some do pedido do garçom e do cardápio QR. */
 function SoldOutSheet({ filter, onClose }: { filter: Filter; onClose: () => void }) {
-  const products = useTcheStore((s) => s.products);
-  const setAvailable = useTcheStore((s) => s.setProductAvailable);
-  const [q, setQ] = useState('');
-  const term = q.trim().toLowerCase();
-  const list = products
-    .filter((p) => p.active && p.sector !== 'NONE' && matchFilter(p.sector, filter))
-    .filter((p) => !term || p.name.toLowerCase().includes(term) || p.code.toLowerCase().includes(term))
-    .sort((a, b) => Number(a.available) - Number(b.available) || a.name.localeCompare(b.name, 'pt-BR'));
   return (
     <Sheet open onClose={onClose} title="Marcar esgotado">
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar produto" className="mb-3 min-h-[36px] touch:min-h-touch w-full rounded-xl border border-slate-300 bg-base px-3 text-[1rem] text-slate-900 outline-none focus:border-ouro" />
-      <div className="divide-y divide-slate-200 rounded-xl bg-base">
-        {list.map((p) => (
-          <div key={p.id} className="flex items-center gap-3 p-3">
-            <div className="flex-1 font-bold">{p.name}{!p.available && <Badge className="ml-2 bg-brasa text-white">esgotado</Badge>}</div>
-            <Btn
-              variant={p.available ? 'secondary' : 'success'}
-              onClick={() => {
-                const r = setAvailable(p.id, !p.available);
-                if (!r.ok) toast.error(r.error);
-              }}
-            >
-              {p.available ? 'Esgotar' : 'Voltou'}
-            </Btn>
-          </div>
-        ))}
-        {list.length === 0 && <p className="p-4 text-center text-[0.65rem] text-slate-500">Nenhum produto neste setor.</p>}
-      </div>
+      <SoldOutList sector={(x) => matchFilter(x, filter)} />
     </Sheet>
   );
 }

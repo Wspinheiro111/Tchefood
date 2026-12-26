@@ -5,7 +5,7 @@ import { buildNfce, formatAccessKey, isValidNfceQrCodeContent, serverNfceDocumen
 import { danfeLines, type DanfeDoc } from '../lib/receipts';
 import { printDocument } from '../lib/payments/drivers';
 import { syncOnce } from '../lib/sync/useCloudSync';
-import { ordersWithPendingEvents } from '../lib/sync/nfceEmission';
+import { nfceStatusByPlan, ordersWithPendingEvents } from '../lib/sync/nfceEmission';
 import { Btn, Sheet, toast } from '../components/ui';
 import { ThermalPaper } from '../components/SmartPosSimulator';
 import type { NfceCloudRecord, Order } from '../types';
@@ -15,8 +15,8 @@ const FOCUS_HOST: Record<'homologacao' | 'producao', string> = {
   producao: 'https://api.focusnfe.com.br',
 };
 
-/** Texto da situação da NFC-e real para a tela. */
-export function nfceCloudLabel(order: Order, rec: NfceCloudRecord | undefined, waitingSync: boolean): string {
+/** Texto da situação da NFC-e real para a tela. planError: a nota nova espera a leitura do plano (pullStatus.plan_error). */
+export function nfceCloudLabel(order: Order, rec: NfceCloudRecord | undefined, waitingSync: boolean, planError?: string | null): string {
   if (rec?.status === 'authorized') return 'Autorizada pela SEFAZ';
   if (rec?.problem === 'none') return 'Nota simulada antes da emissão real: não há NFC-e desta conta no servidor';
   if (!rec && order.nfce_status === 'AUTORIZADA') return 'Nota simulada antes da emissão real: conferindo no servidor';
@@ -26,7 +26,7 @@ export function nfceCloudLabel(order: Order, rec: NfceCloudRecord | undefined, w
   if (rec?.status === 'processing') return 'Em processamento na SEFAZ';
   if (waitingSync) return 'Aguardando a conta subir para a nuvem';
   if (rec?.problem) return 'Não emitida ainda';
-  return order.nfce_status === 'PENDING' ? 'Na fila para emissão' : order.nfce_status ?? '—';
+  return order.nfce_status === 'PENDING' ? planError ?? 'Na fila para emissão' : order.nfce_status ?? '—';
 }
 
 /**
@@ -99,7 +99,7 @@ export function NfceViewer({ orderId, onClose }: { orderId: string; onClose: () 
         }
       >
         <div className="space-y-2 text-sm">
-          <div><b>Situação:</b> {order.status === 'CLOSED' ? nfceCloudLabel(order, rec, waiting) : 'A NFC-e é emitida quando a conta é totalmente liquidada.'}</div>
+          <div><b>Situação:</b> {order.status === 'CLOSED' ? nfceCloudLabel({ ...order, nfce_status: nfceStatusByPlan(s, order) }, rec, waiting, s.pullStatus?.plan_error) : 'A NFC-e é emitida quando a conta é totalmente liquidada.'}</div>
           {rec?.environment && <div><b>Ambiente:</b> {rec.environment === 'producao' ? 'produção' : 'homologação (sem valor fiscal)'}</div>}
           {rec?.access_key && <div><b>Chave:</b> <span className="font-mono text-xs">{formatAccessKey(rec.access_key)}</span></div>}
           {rec?.message && <div className="rounded-xl bg-amber-50 p-2 text-amber-900">{rec.message}</div>}

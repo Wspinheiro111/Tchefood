@@ -148,6 +148,16 @@ describe('payload NFC-e', () => {
     expect(() => buildNfcePayload({ ...s, products })).toThrow(/não encontrado/);
   });
 
+  it('produto cadastrado sem os dados fiscais (NCM zerado) não vira nota: diz qual produto falta; a taxa de entrega segue como antes', () => {
+    const s = source();
+    const products = (code: string) => s.products.map((p) => (p.id === 'p2' ? { ...p, code, ncm: '00000000' } : p));
+    expect(() => buildNfcePayload({ ...s, products: products('CHP01') })).toThrow('Falta o NCM do produto Chopp Pilsen. Confira NCM, CFOP e CSOSN dele no cardápio e emita de novo.');
+    expect(() => buildNfcePayload({ ...s, products: products('CHP01') })).toThrow(NfceValidationError);
+    expect(buildNfcePayload({ ...s, products: products('TAXA-ENTREGA') }).items[1]!.codigo_ncm).toBe('00000000');
+    // Item cancelado não vai na nota: o produto dele não segura as outras.
+    expect(buildNfcePayload({ ...s, items: s.items.map((i) => (i.id === 'i2' ? { ...i, product_id: 'p1' } : i)), products: products('CHP01') }).items).toHaveLength(2);
+  });
+
   it('CPF do consumidor validado', () => {
     const s = source();
     expect(() => buildNfcePayload({ ...s, order: { ...s.order, customer_cpf: '111.111.111-11' } })).toThrow(/CPF/);

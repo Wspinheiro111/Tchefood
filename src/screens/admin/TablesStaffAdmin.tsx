@@ -7,6 +7,7 @@ import { MAX_CARDS_PER_BATCH, ROLES, ROLE_LABEL } from '../../lib/catalog';
 import { Badge, Btn, Sheet, toast } from '../../components/ui';
 import { ManagerAuthSheet } from '../../components/ManagerAuthSheet';
 import { isQrSelfService } from '../../data/seed';
+import { useModule } from '../../lib/plans/usePlan';
 import { Field, FormError, Panel, Select, TextInput, Toggle, parseIntInput } from './fields';
 
 // ---------------------------------------------------------------------------
@@ -18,16 +19,20 @@ export function TablesAdmin() {
   const tables = allTables.filter((t) => t.kind === 'TABLE');
   const [editing, setEditing] = useState<DiningTable | 'new' | null>(null);
   const areas = Array.from(new Set(tables.map((t) => t.area)));
+  // Sem o mapa por ambiente no plano: uma lista só (a área gravada na mesa não se perde).
+  const byArea = useModule('mapa_ambientes');
+  const groups: Array<{ area: string | null; list: DiningTable[] }> = byArea
+    ? areas.map((area) => ({ area, list: tables.filter((t) => t.area === area) }))
+    : [{ area: null, list: tables }];
   const nextNumber = Math.max(0, ...tables.map((t) => t.number)) + 1;
   return (
     <Panel title={`Mesas (${tables.filter((t) => t.active).length} ativas)`} action={<Btn variant="gold" onClick={() => setEditing('new')}><Plus className="h-4 w-4" /> Nova mesa</Btn>}>
       <p className="mb-3 text-xs text-slate-500">Mesa com conta aberta não pode ser desativada. Mesa nunca é apagada, para não quebrar o histórico de vendas.</p>
-      {areas.map((area) => (
-        <div key={area} className="mb-4">
-          <div className="mb-1 text-xs font-bold uppercase tracking-wide text-slate-500">{area}</div>
+      {groups.map(({ area, list }) => (
+        <div key={area ?? 'todas'} className="mb-4">
+          {area !== null && <div className="mb-1 text-xs font-bold uppercase tracking-wide text-slate-500">{area}</div>}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
-            {tables
-              .filter((t) => t.area === area)
+            {[...list]
               .sort((a, b) => a.number - b.number)
               .map((t) => (
                 <button key={t.id} onClick={() => setEditing(t)} className={`rounded-xl bg-base p-3 text-left ${t.active ? '' : 'opacity-50'}`}>
@@ -110,6 +115,7 @@ export function CardsAdmin() {
 
 function TableEditor({ table, areas, nextNumber, onClose }: { table: DiningTable | null; areas: string[]; nextNumber: number; onClose: () => void }) {
   const save = useTcheStore((s) => s.saveTable);
+  const byArea = useModule('mapa_ambientes');
   const [number, setNumber] = useState(String(table?.number ?? nextNumber));
   const [label, setLabel] = useState(table?.label ?? `Mesa ${nextNumber}`);
   const [area, setArea] = useState(table?.area ?? areas[0] ?? 'Salão');
@@ -133,10 +139,10 @@ function TableEditor({ table, areas, nextNumber, onClose }: { table: DiningTable
         <Field label="Lugares"><TextInput inputMode="numeric" value={capacity} onChange={(e) => setCapacity(e.target.value)} /></Field>
       </div>
       <Field label="Nome na tela"><TextInput value={label} maxLength={50} onChange={(e) => setLabel(e.target.value)} /></Field>
-      <Field label="Área" hint="Escolha uma existente ou digite uma nova (ex.: Varanda).">
+      {byArea && <Field label="Área" hint="Escolha uma existente ou digite uma nova (ex.: Varanda).">
         <TextInput value={area} list="tchefood-areas" maxLength={50} onChange={(e) => setArea(e.target.value)} />
         <datalist id="tchefood-areas">{areas.map((a) => <option key={a} value={a} />)}</datalist>
-      </Field>
+      </Field>}
       <Toggle label="Ativa no mapa" checked={active} onChange={setActive} />
       {table?.qr_code_token && <p className="mt-2 break-all text-xs text-slate-500">QR da mesa: {table.qr_code_token}</p>}
     </Sheet>
@@ -177,6 +183,7 @@ const STAFF_REASONS = ['Esqueceu o PIN', 'PIN exposto para outra pessoa', 'Mudou
 
 function StaffEditor({ person, me, onClose }: { person: StaffUser | null; me: StaffUser; onClose: () => void }) {
   const save = useTcheStore((s) => s.saveStaff);
+  const hasTotem = useModule('totem');
   const [name, setName] = useState(person?.name ?? '');
   const [role, setRole] = useState<UserRole>(person?.role ?? 'WAITER');
   const [pin, setPin] = useState('');
@@ -185,7 +192,9 @@ function StaffEditor({ person, me, onClose }: { person: StaffUser | null; me: St
   const [needAuth, setNeedAuth] = useState(false);
 
   // O que o próprio usuário pode atribuir (o store confere de novo).
-  const roleOptions = ROLES.filter((r) => me.role === 'OWNER' || (r !== 'OWNER' && r !== 'MANAGER') || r === person?.role);
+  const roleOptions = ROLES.filter((r) => (me.role === 'OWNER' || (r !== 'OWNER' && r !== 'MANAGER') || r === person?.role)
+    // Perfil de totem só com o autoatendimento no plano (quem já é totem continua como está).
+    && (r !== 'KIOSK' || hasTotem || r === person?.role));
   const isSelf = person?.id === me.id;
 
   const draft = () => ({
