@@ -12,9 +12,14 @@ export default function StoreDetail({ client, tenantId, today, onBack }: { clien
   const { data, error, reload } = useLoad<Detail>(() => client.store(tenantId), [client, tenantId, today]);
   const plans = useLoad<Plan[]>(() => client.plans(), [client]);
   const modules = useLoad<PlanModulesMap>(() => client.planModules(), [client]);
+  // A lista de funções de cada plano também pode mudar com a tela aberta: é relida junto com a loja.
+  const reloadStore = () => {
+    reload();
+    modules.reload();
+  };
   // Aba que volta a ficar visível relê a loja: o que outra aba ou outra pessoa mudou aparece
   // (formulários abertos não são apagados; cada um trata a loja relida).
-  useOnVisible(reload);
+  useOnVisible(reloadStore);
 
   return (
     <div className="space-y-4">
@@ -43,15 +48,15 @@ export default function StoreDetail({ client, tenantId, today, onBack }: { clien
             <Numero titulo="Pedidos em 30 dias" valor={String(data.orders_30d)} />
             <Numero titulo="Equipe ativa" valor={String(data.staff_active)} />
           </div>
-          <SubscriptionForm client={client} detail={data} plans={plans.data ?? []} modules={modules.data} today={today} onChanged={reload} />
+          <SubscriptionForm client={client} detail={data} plans={plans.data ?? []} modules={modules.data} today={today} onChanged={reloadStore} />
           <PlanModules
             map={modules.data}
             error={modules.error}
             planId={data.subscription?.plan_id ?? null}
             planName={plans.data?.find((p) => p.id === data.subscription?.plan_id)?.name ?? null}
           />
-          {data.subscription && <DeviceAccount client={client} detail={data} onChanged={reload} />}
-          {data.subscription && <ChargesSection client={client} detail={data} today={today} onChanged={reload} />}
+          {data.subscription && <DeviceAccount client={client} detail={data} onChanged={reloadStore} />}
+          {data.subscription && <ChargesSection client={client} detail={data} today={today} onChanged={reloadStore} />}
           <section className="card space-y-2">
             <h2 className="font-bold text-slate-900">Histórico</h2>
             {data.audit.length === 0 ? (

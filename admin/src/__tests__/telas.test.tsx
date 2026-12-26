@@ -100,6 +100,40 @@ describe('detalhe da loja', () => {
     expect(screen.queryByText('A loja perde:')).toBeNull();
   });
 
+  it('a lista de funções muda com a tela aberta: voltar à aba relê, sem apagar a edição (GPT PR 98)', async () => {
+    let map: Record<string, string[]> = MODULES_MAP;
+    const planModules = vi.fn(async () => map);
+    render(<StoreDetail client={fakeClient({ planModules })} tenantId="t1" today="2026-11-14" onBack={() => {}} />);
+    const box = await screen.findByLabelText('Funções da loja');
+    fireEvent.click(screen.getByText('Alterar'));
+    fireEvent.change(screen.getByLabelText('Plano'), { target: { value: 'balcao' } });
+    fireEvent.change(input('Motivo'), { target: { value: 'troca' } });
+    const notice = () => screen.getByText('A loja perde:').closest('p')!.textContent;
+    expect(notice()).toContain('Maquininha integrada, NFC-e, funcao_nova.');
+
+    // Outra pessoa muda o que cada plano tem.
+    map = { balcao: ['qr_mesa', 'pdv_senha', 'nfce'], 'salao-pro': ['qr_mesa', 'pdv_senha', 'nfce', 'kds'] };
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => expect(box.textContent).toContain('4 de 28 funções, pelo plano Salão Pro'));
+    expect(notice()).toContain('A loja perde: Tela da cozinha (KDS).');
+    expect((screen.getByLabelText('Plano') as HTMLSelectElement).value).toBe('balcao');
+    expect(input('Motivo').value).toBe('troca');
+  });
+
+  it('salvar a assinatura relê a lista de funções junto com a loja', async () => {
+    const planModules = vi.fn(async () => MODULES_MAP);
+    render(<StoreDetail client={fakeClient({ planModules, saveSubscription: async () => SUB })} tenantId="t1" today="2026-11-14" onBack={() => {}} />);
+    await screen.findByLabelText('Funções da loja');
+    expect(planModules).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('Alterar'));
+    fireEvent.change(input('Motivo'), { target: { value: 'troca' } });
+    fireEvent.click(screen.getByText('Salvar'));
+    await waitFor(() => expect(planModules).toHaveBeenCalledTimes(2));
+  });
+
   it('subir de plano mostra o que a loja ganha; plano sem lista é tudo liberado', async () => {
     render(<StoreDetail client={fakeClient({ store: async () => detail({ subscription: { ...SUB, plan_id: 'balcao' } }) })} tenantId="t1" today="2026-11-14" onBack={() => {}} />);
     fireEvent.click(await screen.findByText('Alterar'));

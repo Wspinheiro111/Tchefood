@@ -10,13 +10,13 @@
  */
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { PaymentTerminalProviderError, type PaymentTerminalChargeResult, type PaymentTerminalProvider } from '../../server/shared/paymentTerminal';
 import { handleStoneCharge } from '../../supabase/functions/stone-charge/handler';
 import { CANCEL_SETTLE_MS, UNKNOWN_GRACE_MS } from '../../supabase/functions/stone-charge/charge';
 import { createSupabaseLikeDb, pgTargetFromEnv, psql, psqlFile } from './postgrestEmulator';
 import { serviceDb } from './serviceDb';
-import { supabaseStoneStore } from '../../supabase/functions/stone-charge/repository';
+import { supabaseStoneStore, type SupabaseLike } from '../../supabase/functions/stone-charge/repository';
 
 const target = pgTargetFromEnv();
 const DB = 'tchefood_stone_handler_' + process.pid;
@@ -115,12 +115,26 @@ function hooked<T extends { from: (t: string) => any }>(db: T): T {
   return db;
 }
 
+/** Corrida controlada entre dois pedidos: envolve a PRÓXIMA chamada de uma função do banco (uma vez). */
+type RpcRun = () => ReturnType<SupabaseLike['rpc']>;
+const rpcHooks = new Map<string, (run: RpcRun) => ReturnType<SupabaseLike['rpc']>>();
+function hookedRpc(db: SupabaseLike): SupabaseLike {
+  const rpc = db.rpc.bind(db);
+  db.rpc = (fn, args) => {
+    const hook = rpcHooks.get(fn);
+    if (!hook) return rpc(fn, args);
+    rpcHooks.delete(fn);
+    return hook(() => rpc(fn, args));
+  };
+  return db;
+}
+
 async function call(auth: string, body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
   const res = await handleStoneCharge(
     new Request('http://cloud.test/functions/v1/stone-charge', { method: 'POST', headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
     {
       callerDb: (h) => hooked(serviceDb(target!, DB, { role: 'authenticated', claims: SESSIONS[h.replace(/^Bearer\s+/, '')] ?? { role: 'authenticated', sub: 'x' } })),
-      adminDb: () => hooked(serviceDb(target!, DB)),
+      adminDb: () => hookedRpc(hooked(serviceDb(target!, DB))),
       provider,
       nowMs: () => Date.now() + fake.offset,
     },
@@ -473,7 +487,8 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
       expect(res).toMatchObject({ status: 409, body: { error: 'plan_without_terminal' } });
       expect(res.body.message).toContain('Nada foi cobrado');
       expect(fake.creates.length).toBe(before);
-      expect(sql(`SELECT count(*) FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('0');
+      // A chave fica bloqueada no banco (nunca enviada): é o que sustenta o "nada foi cobrado" diante de um segundo pedido.
+      expect(sql(`SELECT status || '|' || raw_status || '|' || (dispatched_at IS NULL) FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('cancelled|voided_before_send|true');
       expect(sql(`SELECT tchefood_release_payment_claim('${c.k}', '${STAFF}', '${token(c.k)}', 'recusada')`, { tenant: A })).not.toBe('');
       // A cobrança aberta antes da troca: a repetição não manda outra, e o pagamento do cliente é aprovado.
       expect(await call('Bearer jwt-a', open.create)).toMatchObject({ status: 200, body: { status: 'PENDING' } });
@@ -483,6 +498,76 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
     } finally {
       sql(`DELETE FROM store_subscriptions WHERE tenant_id = '${A}'`);
     }
+  });
+
+  describe('dois pedidos da mesma chave com o plano trocado no meio (GPT PR 98)', () => {
+    const plan = (id: string) => sql(`INSERT INTO store_subscriptions (tenant_id, plan_id, monthly_price, status, billing_day, contact_name, contact_phone)
+      VALUES ('${A}', '${id}', 99, 'ACTIVE', 10, 'Contato', '5532210000') ON CONFLICT (tenant_id) DO UPDATE SET plan_id = EXCLUDED.plan_id`);
+    const sent = (k: string) => fake.creates.filter((x) => x.externalReference === k).length;
+    const release = (k: string) => sql(`SELECT tchefood_release_payment_claim('${k}', '${STAFF}', '${token(k)}', 'recusada')`, { tenant: A });
+    afterEach(() => {
+      rpcHooks.clear();
+      sql(`DELETE FROM store_subscriptions WHERE tenant_id = '${A}'`);
+    });
+
+    it('um leu o plano com maquininha e ainda não gravou: depois do "nada foi cobrado" do outro, nada é enviado', async () => {
+      plan('salao-pro');
+      const c = setup(1000);
+      let refused: Awaited<ReturnType<typeof call>> | null = null;
+      rpcHooks.set('tchefood_tenant_modules', async (run) => {
+        const withTerminal = await run();
+        plan('bistro');
+        refused = await call('Bearer jwt-a', c.create);
+        return withTerminal;
+      });
+      const first = await call('Bearer jwt-a', c.create);
+      expect(refused).toMatchObject({ status: 409, body: { error: 'plan_without_terminal' } });
+      expect(first).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+      expect(sent(c.k)).toBe(0);
+      expect(release(c.k)).not.toBe('');
+      expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+      expect(sent(c.k)).toBe(0);
+    });
+
+    it('um gravou e ainda não enviou: a recusa do outro impede o envio', async () => {
+      plan('salao-pro');
+      const c = setup(1000);
+      let openGate = () => {};
+      const gate = new Promise<void>((resolve) => { openGate = resolve; });
+      let reached = () => {};
+      const atDispatch = new Promise<void>((resolve) => { reached = resolve; });
+      let first: ReturnType<typeof call> | null = null;
+      rpcHooks.set('tchefood_tenant_modules', async (run) => {
+        rpcHooks.set('tchefood_begin_stone_dispatch', async (dispatch) => {
+          reached();
+          await gate;
+          return dispatch();
+        });
+        first = call('Bearer jwt-a', c.create);
+        await atDispatch;
+        plan('bistro');
+        return run();
+      });
+      expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 409, body: { error: 'plan_without_terminal' } });
+      openGate();
+      expect(await first!).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+      expect(sent(c.k)).toBe(0);
+      expect(release(c.k)).not.toBe('');
+    });
+
+    it('um já enviou: o outro devolve o estado da cobrança, nunca "nada foi cobrado", e não a encerra', async () => {
+      plan('salao-pro');
+      const c = setup(1000);
+      rpcHooks.set('tchefood_tenant_modules', async (run) => {
+        expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+        plan('bistro');
+        return run();
+      });
+      expect(await call('Bearer jwt-a', c.create)).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+      expect(sent(c.k)).toBe(1);
+      expect(sql(`SELECT cancel_requested_at IS NULL FROM stone_charges WHERE idempotency_key = '${c.k}'`)).toBe('t');
+      expect(() => release(c.k)).toThrow();
+    });
   });
 
   it('NSU maior que a coluna nunca é cortado: vai para a conferência (GPT P2-76-05)', async () => {

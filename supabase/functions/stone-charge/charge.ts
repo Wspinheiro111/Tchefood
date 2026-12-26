@@ -78,6 +78,8 @@ export interface UpdateOptions {
   noCancelRequest?: boolean;
   /** Só grava se o fechamento do pedido ainda não foi visto (closed_at vazio): decisão por leitura velha não atropela um fechamento visto entretanto. */
   noClosed?: boolean;
+  /** Só grava se o envio não saiu (dispatched_at e external_order_id vazios): disputa a linha com tchefood_begin_stone_dispatch. */
+  neverSent?: boolean;
   /** Só grava se `raw_status_detail` ainda for exatamente o lido (null = vazio): a marca da primeira falha não é reescrita por leitura velha. */
   ifDetail?: string | null;
 }
@@ -292,19 +294,40 @@ export async function startCharge(ctx: ChargeContext, terminal: TerminalRecord, 
   }
   if (!req.staff_id) throw new ChargeInputError('invalid_staff', 'Informe quem está cobrando.', 403);
   if (terminal.online !== true) throw new ChargeInputError('terminal_inactive', 'Esta maquininha está desativada na loja. Nada foi cobrado: ative na Retaguarda ou use outra.', 409);
-  // Plano sem maquininha integrada: recusa comercial, antes de gravar ou enviar. O que já foi criado (ramo acima), consulta,
-  // encerramento e conferência seguem em qualquer plano.
-  if (!(await ctx.planHasTerminal())) throw new ChargeInputError('plan_without_terminal', 'O plano desta loja não inclui a maquininha integrada. Nada foi cobrado: receba de outra forma.', 409);
-  let inserted: StoneChargeRow;
+  // Plano sem maquininha integrada: recusa comercial, sem envio. O que já foi criado (ramo acima), consulta, encerramento e
+  // conferência seguem em qualquer plano.
+  if (!(await ctx.planHasTerminal())) return refuseForPlan(ctx, terminal, req, req.staff_id);
+  const inserted = await openCharge(ctx, terminal, req.idempotency_key, req.staff_id);
+  // A cobrança é a da reserva: se o aparelho pediu outra conta, valor ou forma, nada vai à maquininha por este pedido.
+  if (!sameRequest(inserted, req, terminal)) throw new ChargeInputError('idempotency_conflict', 'A cobrança não confere com a reserva desta chave (conta, valor ou forma).', 409);
+  return replyFor(await resume(ctx, inserted, true));
+}
+
+/** Grava a cobrança da reserva da chave (ou devolve a que já está gravada). */
+async function openCharge(ctx: ChargeContext, terminal: TerminalRecord, key: string, staffId: string): Promise<StoneChargeRow> {
   try {
-    inserted = await ctx.store.open({ idempotency_key: req.idempotency_key, terminal_id: terminal.id, staff_id: req.staff_id });
+    return await ctx.store.open({ idempotency_key: key, terminal_id: terminal.id, staff_id: staffId });
   } catch (error) {
     if (error instanceof ChargeRefusedError) throw new ChargeInputError(error.code, error.message, error.code === 'invalid_staff' ? 403 : 409);
     throw error;
   }
-  // A cobrança é a da reserva: se o aparelho pediu outra conta, valor ou forma, nada vai à maquininha por este pedido.
-  if (!sameRequest(inserted, req, terminal)) throw new ChargeInputError('idempotency_conflict', 'A cobrança não confere com a reserva desta chave (conta, valor ou forma).', 409);
-  return replyFor(await resume(ctx, inserted, true));
+}
+
+/**
+ * Recusa pelo plano. Outro pedido da mesma chave pode ter lido o plano antes da troca e estar a caminho de enviar, então
+ * "nada foi cobrado" só vale com a chave bloqueada no banco: grava a cobrança e a encerra num UPDATE que só pega linha
+ * nunca enviada (o envio exige o mesmo, e dos dois só um vence). Se a cobrança já saiu, a resposta é o estado dela.
+ */
+async function refuseForPlan(ctx: ChargeContext, terminal: TerminalRecord, req: ReturnType<typeof validateCharge>, staffId: string): Promise<ChargeReply> {
+  let row = await openCharge(ctx, terminal, req.idempotency_key, staffId);
+  if (row.status === 'creating' && !row.dispatched_at && !row.external_order_id) {
+    row = await ctx.store.update(row, { status: 'cancelled', raw_status: 'voided_before_send' }, { neverSent: true });
+  }
+  if (!sameRequest(row, req, terminal)) throw new ChargeInputError('idempotency_conflict', 'A cobrança não confere com a reserva desta chave (conta, valor ou forma).', 409);
+  if (row.status === 'cancelled' && row.raw_status === 'voided_before_send') {
+    throw new ChargeInputError('plan_without_terminal', 'O plano desta loja não inclui a maquininha integrada. Nada foi cobrado: receba de outra forma.', 409);
+  }
+  return replyFor(row);
 }
 
 /** Consulta: reconsulta a cobrança na Stone. Nunca inicia a cobrança: sem envio gravado, não manda nada. */

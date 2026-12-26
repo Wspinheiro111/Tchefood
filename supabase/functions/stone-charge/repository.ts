@@ -77,6 +77,7 @@ export function supabaseStoneStore(db: SupabaseLike, tenantId: string): StoneCha
         .not('status', 'in', FINAL_LIST);
       if (opts?.noCancelRequest) query = query.is('cancel_requested_at', null);
       if (opts?.noClosed) query = query.is('closed_at', null);
+      if (opts?.neverSent) query = query.is('dispatched_at', null).is('external_order_id', null);
       if (opts && opts.ifDetail !== undefined) query = opts.ifDetail === null ? query.is('raw_status_detail', null) : query.eq('raw_status_detail', opts.ifDetail);
       // O fechamento visto grava UMA vez (o primeiro vale): duas consultas ao mesmo tempo não se atropelam; a que perde relê.
       if (patch.closed_at !== undefined) query = query.is('closed_at', null);
