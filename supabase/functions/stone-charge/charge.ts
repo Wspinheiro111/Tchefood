@@ -320,10 +320,11 @@ async function openCharge(ctx: ChargeContext, terminal: TerminalRecord, key: str
  */
 async function refuseForPlan(ctx: ChargeContext, terminal: TerminalRecord, req: ReturnType<typeof validateCharge>, staffId: string): Promise<ChargeReply> {
   let row = await openCharge(ctx, terminal, req.idempotency_key, staffId);
+  // Antes de mexer na linha: um pedido que não confere com a reserva não encerra a cobrança de outro pedido.
+  if (!sameRequest(row, req, terminal)) throw new ChargeInputError('idempotency_conflict', 'A cobrança não confere com a reserva desta chave (conta, valor ou forma).', 409);
   if (row.status === 'creating' && !row.dispatched_at && !row.external_order_id) {
     row = await ctx.store.update(row, { status: 'cancelled', raw_status: 'voided_before_send' }, { neverSent: true });
   }
-  if (!sameRequest(row, req, terminal)) throw new ChargeInputError('idempotency_conflict', 'A cobrança não confere com a reserva desta chave (conta, valor ou forma).', 409);
   if (row.status === 'cancelled' && row.raw_status === 'voided_before_send') {
     throw new ChargeInputError('plan_without_terminal', 'O plano desta loja não inclui a maquininha integrada. Nada foi cobrado: receba de outra forma.', 409);
   }

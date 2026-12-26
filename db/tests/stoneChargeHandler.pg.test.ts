@@ -555,6 +555,31 @@ describe.skipIf(!target)('stone-charge no banco real com Pagar.me falso', () => 
       expect(release(c.k)).not.toBe('');
     });
 
+    it('pedido que não confere com a reserva não encerra a cobrança certa que está para sair (Codex PR 98)', async () => {
+      plan('salao-pro');
+      const c = setup(1000);
+      let openGate = () => {};
+      const gate = new Promise<void>((resolve) => { openGate = resolve; });
+      let reached = () => {};
+      const atDispatch = new Promise<void>((resolve) => { reached = resolve; });
+      let first: ReturnType<typeof call> | null = null;
+      rpcHooks.set('tchefood_tenant_modules', async (run) => {
+        rpcHooks.set('tchefood_begin_stone_dispatch', async (dispatch) => {
+          reached();
+          await gate;
+          return dispatch();
+        });
+        first = call('Bearer jwt-a', c.create);
+        await atDispatch;
+        plan('bistro');
+        return run();
+      });
+      expect(await call('Bearer jwt-a', { ...c.create, amount_cents: 2000 })).toMatchObject({ status: 409, body: { error: 'idempotency_conflict' } });
+      openGate();
+      expect(await first!).toMatchObject({ status: 200, body: { status: 'PENDING' } });
+      expect(sent(c.k)).toBe(1);
+    });
+
     it('um já enviou: o outro devolve o estado da cobrança, nunca "nada foi cobrado", e não a encerra', async () => {
       plan('salao-pro');
       const c = setup(1000);
