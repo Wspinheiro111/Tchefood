@@ -7,16 +7,32 @@
 import { create } from 'zustand';
 import type { OperationMode } from '../../types';
 import type { ChargeRequest, IPaymentTerminalDriver, TerminalResult } from './drivers';
+import { clearReviewHold, reviewHoldSaved, setReviewHold } from './reviewHolds';
 
 export const EXTERNAL_DECLINED = 'não passou na maquininha';
 export const EXTERNAL_NO_RECEIPT_CODE = 'EXTERNAL_APPROVED_NO_RECEIPT';
 export const EXTERNAL_NO_RECEIPT =
   'A maquininha aprovou, mas o número do comprovante não foi informado. Reimprima o comprovante na maquininha; o gerente registra sem cobrar de novo.';
+export const EXTERNAL_INTERRUPTED_CODE = 'EXTERNAL_INTERRUPTED';
+export const EXTERNAL_INTERRUPTED = 'A cobrança na maquininha da loja foi interrompida antes de o resultado ser registrado. Confira o relatório da maquininha.';
+export const EXTERNAL_HOLD_NOT_STORED = 'Não foi possível gravar no aparelho (armazenamento cheio ou bloqueado): nada foi cobrado. Libere espaço e tente de novo.';
 /** Na tela de cobrança, no lugar da escolha da maquininha. */
 export const EXTERNAL_HINT = 'Você cobra na maquininha da loja e registra aqui os números do comprovante.';
 export const EXTERNAL_BUSY = 'já há uma cobrança aberta neste aparelho; nada foi cobrado agora';
 
 const BASE = { acquirer: 'EXTERNAL', terminal_serial: null, terminal_id: null } as const;
+
+/**
+ * A janela da cobrança e a resposta do operador ficam só na memória, e o cartão pode passar antes de qualquer resposta. Por
+ * isso a trava de conferência é gravada ANTES de a janela abrir: recarregar o app não perde o que foi pago. Sai quando o
+ * desfecho já está gravado (pagamento ou recusa). false = o aparelho não gravou a trava: não cobra.
+ */
+export function holdExternalCharge(c: { order_id: string; amount: number; method: ChargeRequest['method']; idempotency_key: string; item_ids?: string[] }): boolean {
+  setReviewHold({ ...c, acquirer: 'EXTERNAL', code: EXTERNAL_INTERRUPTED_CODE, reason: EXTERNAL_INTERRUPTED });
+  if (reviewHoldSaved(c.idempotency_key)) return true;
+  clearReviewHold(c.order_id, c.idempotency_key);
+  return false;
+}
 
 interface ExternalChargeState {
   pending: { request: ChargeRequest; mode: OperationMode; resolve: (r: TerminalResult) => void } | null;

@@ -3,7 +3,8 @@ import type { PaymentMethod } from '../types';
 import { round2, toCents } from './money';
 import { uuid } from './ids';
 import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, stoneAckProceeds, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, useTerminalBus, type Chassis, type ChargeRequest } from './payments/drivers';
-import { getReviewHold, setReviewHold, holdAcquirer } from './payments/reviewHolds';
+import { clearReviewHold, getReviewHold, setReviewHold, holdAcquirer } from './payments/reviewHolds';
+import { EXTERNAL_HOLD_NOT_STORED, holdExternalCharge } from './payments/externalTerminal';
 import { claimAcquirerOf, requirePaymentClaim } from './payments/paymentClaim';
 import { startPaymentClaim, type ClaimHandle } from './payments/claimFlow';
 import { cardReceiptLines } from './receipts';
@@ -89,6 +90,10 @@ export async function chargePickupOrder(params: {
     const c = await startPaymentClaim(needsClaim, { orderId: order.id, key: idempotency_key, method: params.method, acquirer: claimAcquirerOf(driver.acquirer), amount });
     if (!c.ok) return { status: 'ERROR', reason: c.error };
     claim = c.handle;
+    if (external && !holdExternalCharge({ order_id: order.id, amount, method: params.method, idempotency_key })) {
+      claim.noCharge(EXTERNAL_HOLD_NOT_STORED);
+      return { status: 'ERROR', reason: EXTERNAL_HOLD_NOT_STORED };
+    }
     const result = await driver.charge(req);
     const check = result.status === 'APPROVED' ? await claim.beforeRegister(result.acquirer) : null;
     if (result.status === 'APPROVED' && check && !check.ok) {
@@ -129,6 +134,7 @@ export async function chargePickupOrder(params: {
         return { status: 'MANUAL_REVIEW', reason: STONE_RESULT_CHANGED_MESSAGE };
       }
       claim.noCharge(`Maquininha recusou: ${result.reason}`);
+      if (external) clearReviewHold(order.id, idempotency_key);
       return { status: 'DECLINED', reason: result.reason };
     }
     const r = st.registerPayment({
@@ -155,6 +161,8 @@ export async function chargePickupOrder(params: {
       });
       return { status: 'MANUAL_REVIEW', reason: STONE_RESULT_CHANGED_MESSAGE };
     }
+    // A trava só sai com o pagamento já gravado no aparelho.
+    if (external && (await awaitPersisted())) clearReviewHold(order.id, idempotency_key);
     finishPaidPickup(order.id, params.chassis, result.masked_pan, r.data.payment.id, preview);
     return { status: 'APPROVED', change: 0 };
   } finally {

@@ -5,12 +5,12 @@
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useTcheStore } from '../store/useTcheStore';
+import { PENDING_CHARGE_TTL_MS, useTcheStore } from '../store/useTcheStore';
 import { modulesOfPlan, type PlanId } from '../lib/plans/modules';
 import { clearReviewHold, getReviewHold, setReviewHold } from '../lib/payments/reviewHolds';
 import { resetClaimLedger } from '../lib/payments/claimLedger';
 import { useTerminalBus } from '../lib/payments/drivers';
-import { EXTERNAL_NO_RECEIPT_CODE, useExternalCharge } from '../lib/payments/externalTerminal';
+import { EXTERNAL_INTERRUPTED_CODE, EXTERNAL_NO_RECEIPT_CODE, useExternalCharge } from '../lib/payments/externalTerminal';
 import { cashSummary, closingReceiptLines } from '../lib/cashRegister';
 import { receivables } from '../lib/cardFees';
 import { buildNfce } from '../lib/nfce';
@@ -146,6 +146,7 @@ describe('caixa da mesa', () => {
     expect(order(id).status).toBe('CLOSED');
     expect(screen.queryByRole('dialog', { name: /Registre o comprovante/ })).toBeNull();
     expect(releaseClaim).not.toHaveBeenCalled();
+    await waitFor(() => expect(getReviewHold(id)).toBeNull());
   });
 
   it('Pix: um número só', async () => {
@@ -286,6 +287,41 @@ describe('caixa da mesa', () => {
     expect(payments(id)).toHaveLength(0);
     fireEvent.click(await screen.findByRole('button', { name: 'Maquininha aprovou: registrar comprovante' }));
     expect((within(screen.getByRole('dialog')).getByLabelText(/NSU/) as HTMLInputElement).value).toBe('001234');
+  });
+
+  it.each([['antes da resposta', false], ['depois do "Aprovou"', true]])('app recarregado %s: a conta fica travada e o gerente registra o comprovante, sem cobrar de novo', async (_quando, approved) => {
+    const id = openTable();
+    cloudStore();
+    const view = await chargeTable(id);
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+    if (approved) await press('Aprovou');
+    // Recarregar: a janela e o que o operador respondeu somem com a memória.
+    view.unmount();
+    act(() => useExternalCharge.setState({ pending: null }));
+    // A trava de cobrança em andamento (5 min, de toda maquininha) segue no aparelho: o registro vale depois dela.
+    act(() => useTcheStore.setState((x) => ({ pendingCharges: x.pendingCharges.map((c) => ({ ...c, started_at: c.started_at - PENDING_CHARGE_TTL_MS })) })));
+    expect(getReviewHold(id)).toMatchObject({ code: EXTERNAL_INTERRUPTED_CODE, acquirer: 'EXTERNAL', method: 'CREDIT', amount: order(id).remaining_balance, idempotency_key: (claimPayment.mock.calls[0]![0] as { key: string }).key });
+    render(<><CheckoutScreen orderId={id} onBack={noop} onClosed={noop} /><ExternalChargeSheet /></>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Maquininha aprovou: registrar comprovante' }));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/NSU/), { target: { value: '001234' } });
+    fireEvent.change(within(dialog).getByLabelText(/autorização/), { target: { value: 'a1b2c3' } });
+    pin(dialog);
+    await waitFor(() => expect(payments(id)).toHaveLength(1));
+    expect(payments(id)[0]).toMatchObject({ acquirer: 'EXTERNAL', nsu: '001234', status: 'APPROVED' });
+    expect(claimPayment).toHaveBeenCalledTimes(1);
+    expect(getReviewHold(id)).toBeNull();
+  });
+
+  it('PDV com senha recarregado no meio da cobrança: nem dinheiro entra antes da conferência', async () => {
+    const o = pickupOrder();
+    cloudStore();
+    render(<ExternalChargeSheet />);
+    act(() => { void chargePickupOrder({ orderId: o.id, method: 'CREDIT', chassis: 'STONE', kitchenPreview: false }); });
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+    act(() => useExternalCharge.setState({ pending: null }));
+    expect(getReviewHold(o.id)).toMatchObject({ code: EXTERNAL_INTERRUPTED_CODE, acquirer: 'EXTERNAL' });
+    expect((await chargePickupOrder({ orderId: o.id, method: 'CASH', chassis: 'STONE', kitchenPreview: false })).status).toBe('MANUAL_REVIEW');
   });
 
   it('plano com a maquininha integrada: nada de maquininha separada', () => {

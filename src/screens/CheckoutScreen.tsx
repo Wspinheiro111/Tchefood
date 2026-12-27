@@ -7,7 +7,7 @@ import { MONEY_NOT_UNDERSTOOD, parseOptionalMoney } from '../lib/moneyInput';
 import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, stoneAckProceeds, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, deviceChassis, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
 import { cardReceiptLines, conferenceLines } from '../lib/receipts';
 import { uuid } from '../lib/ids';
-import { getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
+import { clearReviewHold, getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
 import { Btn, Stepper, toast, useCheckoutBack } from '../components/ui';
 import { NfceViewer } from './NfceViewer';
 import { ReviewCapture } from '../components/ReviewCapture';
@@ -20,7 +20,7 @@ import { declineMessage, pointCodeText } from '../lib/payments/pointTexts';
 import { forgetPointChargeHere, isPointChargeHere, rememberPointChargeHere } from '../lib/payments/pointChargesHere';
 import { claimAcquirerOf, requirePaymentClaim, type ClaimAcquirer, type ClaimMethod } from '../lib/payments/paymentClaim';
 import { startPaymentClaim, type ClaimHandle } from '../lib/payments/claimFlow';
-import { EXTERNAL_HINT } from '../lib/payments/externalTerminal';
+import { EXTERNAL_HINT, EXTERNAL_HOLD_NOT_STORED, holdExternalCharge } from '../lib/payments/externalTerminal';
 import { HOLD_BLOCKS_ALL, holdBlocksCash, HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StoneRetainedPanel, StuckClaimsPanel } from '../components/StuckClaims';
 import type { CloudPaymentClaim } from '../lib/sync/cloudPull';
 import { PointReviewSheet, type PointReviewTarget } from '../components/PointReviewSheet';
@@ -321,6 +321,10 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         rememberPointChargeHere(idempotency_key, orderId);
         setPointCharge({ driver, requestId: req.request_id, idempotencyKey: idempotency_key });
       }
+      if (external && !holdExternalCharge({ order_id: orderId, amount, method, idempotency_key, item_ids: itemIds })) {
+        noCharge(EXTERNAL_HOLD_NOT_STORED);
+        return toast.error(EXTERNAL_HOLD_NOT_STORED);
+      }
       const result = await driver.charge(req);
       if (result.status === 'MANUAL_REVIEW') {
         // Não registra pagamento nem recusa: o resultado é desconhecido e não pode ser repetido sozinho.
@@ -358,6 +362,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         }
         // Nada cobrado: a reserva sai.
         noCharge(`Maquininha recusou: ${result.reason}`);
+        if (external) clearReviewHold(orderId, idempotency_key);
         toast.error(`${declineMessage(result.reason).text}`);
         return;
       }
@@ -403,6 +408,8 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         toast.alert(`${STONE_RESULT_CHANGED_MESSAGE}`);
         return;
       }
+      // A trava só sai com o pagamento já gravado no aparelho.
+      if (external && (await awaitPersisted())) clearReviewHold(orderId, idempotency_key);
       afterApproved(r.data.payment, r.data.closed, result.masked_pan, driver);
     } catch (e) {
       // Fim desconhecido: a reserva (se houver) fica no servidor e aparece na lista de reservas presas.
