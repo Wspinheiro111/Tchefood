@@ -82,6 +82,8 @@ export interface NfceRepository {
   /** Comanda + itens + produtos + pagamentos + emitente, sempre filtrados pelo tenant. */
   loadSource(tenantId: string, orderId: string): Promise<NfceSource | null>;
   getDocument(tenantId: string, orderId: string): Promise<NfceDocumentRow | null>;
+  /** A venda foi feita com a NFC-e no plano da loja? Perguntado só para nota que ainda não existe. */
+  saleHasNfce(tenantId: string, orderId: string): Promise<boolean>;
   /** INSERT em status processing; null se já existe documento da comanda (UNIQUE order_id). */
   insertProcessing(doc: NewNfceDocument): Promise<NfceDocumentRow | null>;
   /**
@@ -341,6 +343,11 @@ export async function emitNfce(deps: EmitDeps, input: { tenantId: string; orderI
   if (input.consultOnly) {
     if (doc) return respond(doc);
     return failure(404, 'none', env, 'Esta comanda não tem NFC-e no servidor. Nada foi transmitido.', reference);
+  }
+  // Nota nova só de venda feita com a NFC-e no plano, mesmo que a loja já tenha trocado de plano. A que já existe no
+  // servidor (rejeitada, em processamento, autorizada) segue sempre: a loja termina o que começou.
+  if (!doc && !(await deps.repo.saleHasNfce(input.tenantId, input.orderId))) {
+    return failure(422, 'invalid', env, 'Esta venda foi feita num plano sem NFC-e. Nenhuma nota foi emitida.', reference);
   }
   if (!token) return noToken();
 

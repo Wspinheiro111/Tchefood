@@ -199,6 +199,27 @@ function sql(q: string): string {
     sql(`UPDATE pos_terminals SET online = false WHERE id = '${TERMINAL_A_OFF}'`);
   });
 
+  it('plano da loja sem maquininha (R$ 99): a função recusa a cobrança nova, pelo plano lido no banco; com o R$ 199 ela passa', async () => {
+    const plan = (id: string) => sql(`INSERT INTO store_subscriptions (tenant_id, plan_id, monthly_price, status, billing_day, contact_name, contact_phone)
+      VALUES ('${A}', '${id}', 99, 'ACTIVE', 10, 'Contato', '5532210000') ON CONFLICT (tenant_id) DO UPDATE SET plan_id = EXCLUDED.plan_id`);
+    const body = (key: string) => ({ action: 'create', terminal_id: TERMINAL_A, idempotency_key: key, order_id: ORDER_R1, amount_cents: 1000, expected_balance_cents: 1000, method: 'CREDIT', staff_id: STAFF_A });
+    try {
+      plan('bistro');
+      const res = await call('Bearer jwt-a', body('chave-plano-1'));
+      expect(res).toMatchObject({ status: 409, body: { error: 'plan_without_terminal' } });
+      expect(res.body.message).toContain('Nada foi cobrado');
+      expect(sql(`SELECT status || '/' || raw_status FROM terminal_charges WHERE idempotency_key = 'chave-plano-1'`)).toBe('cancelled/voided_before_send');
+      expect(mp.creates.filter((c) => c.idempotencyKey === 'chave-plano-1')).toEqual([]);
+      // O resto da função segue: a lista das maquininhas e a consulta da chave.
+      expect((await call('Bearer jwt-a', { action: 'terminals' })).status).toBe(200);
+      expect(await call('Bearer jwt-a', { action: 'status', idempotency_key: 'chave-plano-1' })).toMatchObject({ status: 200, body: { status: 'DECLINED' } });
+      plan('salao-pro');
+      expect((await call('Bearer jwt-a', { ...body('chave-plano-2'), terminal_id: TERMINAL_A_OFF })).body.error).toBe('terminal_inactive');
+    } finally {
+      sql(`DELETE FROM store_subscriptions WHERE tenant_id = '${A}'`);
+    }
+  });
+
   /** Segura a próxima lista do Mercado Pago e devolve: quando ela entrou, e como soltar. */
   function holdNextList(opts: { failAfter?: boolean } = {}): { entered: Promise<void>; release: () => void } {
     let release!: () => void;

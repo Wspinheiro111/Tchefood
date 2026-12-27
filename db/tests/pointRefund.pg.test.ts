@@ -129,7 +129,7 @@ function context(get: () => PaymentTerminalChargeResult, payment: (id: string) =
     listTerminals: async () => [], createCharge: async () => { throw new Error('não cria'); }, getCharge: async () => get(),
     cancelCharge: async () => ({ outcome: 'cancellation_pending', charge: null }), findChargeByReference: async () => null,
   };
-  return { store: supabaseChargeStore(serviceDb(), TENANT), provider, payments: { getPayment: async (id) => payment(id) } };
+  return { store: supabaseChargeStore(serviceDb(), TENANT), provider, payments: { getPayment: async (id) => payment(id) }, planHasTerminal: async () => true };
 }
 
 const approvedPayment = (over: Partial<PointPaymentDetails> = {}): PointPaymentDetails => ({

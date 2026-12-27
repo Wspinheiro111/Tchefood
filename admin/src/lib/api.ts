@@ -151,6 +151,9 @@ export interface Plan {
   active: boolean;
 }
 
+/** Funções de cada plano (códigos de src/lib/plans/modules.ts). Plano que não está aqui: tudo liberado. */
+export type PlanModulesMap = Record<string, string[]>;
+
 export interface Subscription {
   plan_id: string;
   monthly_price: number;
@@ -296,6 +299,7 @@ export interface DeviceAccountResult {
 export interface AdminClient {
   me(): Promise<Me>;
   plans(): Promise<Plan[]>;
+  planModules(): Promise<PlanModulesMap>;
   overview(): Promise<Overview>;
   stores(): Promise<StoreRow[]>;
   store(tenantId: string): Promise<StoreDetail>;
@@ -347,6 +351,7 @@ export function createAdminClient(cfg: AdminConfig, getToken: () => Promise<stri
   return {
     me: () => rpc<Me>('tchefood_admin_me'),
     plans: () => rpc<Plan[]>('tchefood_admin_plans'),
+    planModules: () => rpc<PlanModulesMap>('tchefood_admin_plan_modules'),
     overview: () => rpc<Overview>('tchefood_admin_overview'),
     stores: () => rpc<StoreRow[]>('tchefood_admin_stores'),
     store: (tenantId) => rpc<StoreDetail>('tchefood_admin_store', { p_tenant: tenantId }),

@@ -26,6 +26,8 @@ const PLANS: Plan[] = [
   { id: 'balcao', name: 'Balcão', monthly_price: 99, active: true },
 ];
 
+const MODULES_MAP = { balcao: ['qr_mesa', 'pdv_senha'], 'salao-pro': ['qr_mesa', 'pdv_senha', 'nfce', 'tef', 'funcao_nova'] };
+
 const SUB: Subscription = {
   plan_id: 'salao-pro', monthly_price: 179.9, status: 'ACTIVE', billing_day: 10, trial_ends_on: null, contact_name: 'Maria', contact_phone: '55996538255',
   contact_email: null, notes: null, device_email: 'loja-x@aparelho.tchefood.com.br', device_status: 'READY', created_at: '', updated_at: '',
@@ -49,6 +51,7 @@ function fakeClient(over: Partial<AdminClient> = {}): AdminClient {
     me: no, overview: no, stores: no, chargesDue: no, createStore: no, saveSubscription: no, createCharge: no, generateMonth: no, recordPayment: no,
     cancelCharge: no, deviceAccount: no,
     plans: async () => PLANS,
+    planModules: async () => MODULES_MAP,
     store: async () => detail(),
     ...over,
   } as AdminClient;
@@ -75,6 +78,84 @@ describe('detalhe da loja', () => {
     expect(input('Mensalidade').value).toBe('99,00');
     fireEvent.change(input('Mensalidade'), { target: { value: '89,90' } });
     expect(input('Mensalidade').value).toBe('89,90');
+  });
+
+  it('funções da loja pelo plano, e o que ela ganha ou perde antes de salvar a troca', async () => {
+    render(<StoreDetail client={fakeClient()} tenantId="t1" today="2026-11-14" onBack={() => {}} />);
+    const box = await screen.findByLabelText('Funções da loja');
+    expect(box.textContent).toContain('5 de 29 funções, pelo plano Salão Pro');
+    const has = (name: string) => within(within(box).getByText(name)).queryByLabelText('Tem') !== null;
+    expect([has('NFC-e'), has('Maquininha integrada'), has('funcao_nova'), has('Tela da cozinha (KDS)')]).toEqual([true, true, true, false]);
+
+    fireEvent.click(screen.getByText('Alterar'));
+    expect(screen.queryByText('A loja perde:')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Plano'), { target: { value: 'balcao' } });
+    const notice = screen.getByText('A loja perde:').closest('p')!;
+    expect(notice.textContent).toContain('A loja perde: Maquininha integrada, NFC-e, funcao_nova.');
+    expect(notice.textContent).toContain('A venda feita até a troca ainda sai com NFC-e; a feita depois, não.');
+    expect(notice.textContent).not.toContain('A loja ganha');
+    // O quadro continua mostrando o plano gravado, não o que está sendo digitado.
+    expect(box.textContent).toContain('pelo plano Salão Pro');
+    fireEvent.change(screen.getByLabelText('Plano'), { target: { value: 'salao-pro' } });
+    expect(screen.queryByText('A loja perde:')).toBeNull();
+  });
+
+  it('a lista de funções muda com a tela aberta: voltar à aba relê, sem apagar a edição (GPT PR 98)', async () => {
+    let map: Record<string, string[]> = MODULES_MAP;
+    const planModules = vi.fn(async () => map);
+    render(<StoreDetail client={fakeClient({ planModules })} tenantId="t1" today="2026-11-14" onBack={() => {}} />);
+    const box = await screen.findByLabelText('Funções da loja');
+    fireEvent.click(screen.getByText('Alterar'));
+    fireEvent.change(screen.getByLabelText('Plano'), { target: { value: 'balcao' } });
+    fireEvent.change(input('Motivo'), { target: { value: 'troca' } });
+    const notice = () => screen.getByText('A loja perde:').closest('p')!.textContent;
+    expect(notice()).toContain('Maquininha integrada, NFC-e, funcao_nova.');
+
+    // Outra pessoa muda o que cada plano tem.
+    map = { balcao: ['qr_mesa', 'pdv_senha', 'nfce'], 'salao-pro': ['qr_mesa', 'pdv_senha', 'nfce', 'kds'] };
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitFor(() => expect(box.textContent).toContain('4 de 28 funções, pelo plano Salão Pro'));
+    expect(notice()).toContain('A loja perde: Tela da cozinha (KDS).');
+    expect((screen.getByLabelText('Plano') as HTMLSelectElement).value).toBe('balcao');
+    expect(input('Motivo').value).toBe('troca');
+  });
+
+  it('salvar a assinatura relê a lista de funções junto com a loja', async () => {
+    const planModules = vi.fn(async () => MODULES_MAP);
+    render(<StoreDetail client={fakeClient({ planModules, saveSubscription: async () => SUB })} tenantId="t1" today="2026-11-14" onBack={() => {}} />);
+    await screen.findByLabelText('Funções da loja');
+    expect(planModules).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('Alterar'));
+    fireEvent.change(input('Motivo'), { target: { value: 'troca' } });
+    fireEvent.click(screen.getByText('Salvar'));
+    await waitFor(() => expect(planModules).toHaveBeenCalledTimes(2));
+  });
+
+  it('subir de plano mostra o que a loja ganha; plano sem lista é tudo liberado', async () => {
+    render(<StoreDetail client={fakeClient({ store: async () => detail({ subscription: { ...SUB, plan_id: 'balcao' } }) })} tenantId="t1" today="2026-11-14" onBack={() => {}} />);
+    fireEvent.click(await screen.findByText('Alterar'));
+    fireEvent.change(await screen.findByLabelText('Plano'), { target: { value: 'salao-pro' } });
+    const notice = (await screen.findByText('A loja ganha:')).closest('p')!;
+    expect(notice.textContent).toBe('A loja ganha: Maquininha integrada, NFC-e, funcao_nova.');
+    cleanup();
+
+    render(<StoreDetail client={fakeClient({ planModules: async () => ({ 'salao-pro': ['qr_mesa'] }), store: async () => detail({ subscription: { ...SUB, plan_id: 'balcao' } }) })} tenantId="t1" today="2026-11-14" onBack={() => {}} />);
+    expect((await screen.findByLabelText('Funções da loja')).textContent).toContain('O plano Balcão não tem lista de funções: o aparelho fica com tudo liberado.');
+  });
+
+  it('loja sem assinatura: tudo liberado; leitura das funções com erro não derruba o resto da tela', async () => {
+    render(<StoreDetail client={fakeClient({ store: async () => detail({ subscription: null }) })} tenantId="t1" today="2026-11-14" onBack={() => {}} />);
+    await waitFor(() => expect(screen.getByLabelText('Funções da loja').textContent).toContain('Loja sem assinatura: o aparelho fica com tudo liberado.'));
+    cleanup();
+
+    render(<StoreDetail client={fakeClient({ planModules: () => Promise.reject(new AdminApiError('função não encontrada', 404)) })} tenantId="t1" today="2026-11-14" onBack={() => {}} />);
+    expect(await screen.findByText('Não foi possível ler as funções dos planos: função não encontrada')).toBeTruthy();
+    fireEvent.click(screen.getByText('Alterar'));
+    fireEvent.change(screen.getByLabelText('Plano'), { target: { value: 'balcao' } });
+    expect(input('Mensalidade').value).toBe('99,00');
   });
 
   it('telefone inválido na assinatura: erro claro e nenhuma chamada', async () => {
