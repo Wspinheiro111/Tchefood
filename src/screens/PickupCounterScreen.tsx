@@ -8,7 +8,7 @@ import { MONEY_NOT_UNDERSTOOD, parseMoneyInput, parseOptionalMoney } from '../li
 import { FULFILLMENT_LABEL, formatPickupNumber, kioskStage, kioskTableIds, producedItems, brasiliaDate, type KioskStage } from '../lib/kiosk';
 import { chargePickupOrder, finishPaidPickup, printPickupKitchen, printPickupReceipt } from '../lib/pickupCharge';
 import { useTerminalBus, type Chassis } from '../lib/payments/drivers';
-import { EXTERNAL_HINT } from '../lib/payments/externalTerminal';
+import { EXTERNAL_HINT, EXTERNAL_OTHER_AMOUNT_CODE } from '../lib/payments/externalTerminal';
 import { getReviewHold, subscribeReviewHolds } from '../lib/payments/reviewHolds';
 import { HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StoneRetainedPanel, StuckClaimsPanel, useOrderClaims } from '../components/StuckClaims';
 import { ProductSheet } from '../components/ProductSheet';
@@ -674,7 +674,7 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
       {hold ? (
         <div className="mb-3 rounded-2xl border-2 border-ouro bg-ouro/10 p-3 text-sm">
           <p className="mb-2 font-bold text-brasa">{hold.reason}</p>
-          <p className="mb-2">Confira no extrato da maquininha se {formatBRL(hold.amount)} foi cobrado antes de receber de novo, em qualquer forma de pagamento. Se a maquininha mostra a transação aprovada, não cobre de novo: guarde o comprovante e chame o gerente.</p>
+          {hold.code !== EXTERNAL_OTHER_AMOUNT_CODE && <p className="mb-2">Confira no extrato da maquininha se {formatBRL(hold.amount)} foi cobrado antes de receber de novo, em qualquer forma de pagamento. Se a maquininha mostra a transação aprovada, não cobre de novo: guarde o comprovante e chame o gerente.</p>}
           {isRefundHold(hold) ? (
             <RefundedAtTerminalButton hold={hold} label={`Senha ${number}`} size="md" onCleared={() => setHold(getReviewHold(orderId))} />
           ) : (

@@ -79,7 +79,7 @@ export interface TerminalApproved {
   acquirer_cnpj: string | null;
   card_brand: CardBrand | null;
   nsu: string;
-  /** null só no Pix da maquininha separada (um número só). */
+  /** No Pix da maquininha separada é o código da transação, ou null se o papel não traz. */
   authorization_code: string | null;
   terminal_serial: string | null;
   terminal_id: string | null;

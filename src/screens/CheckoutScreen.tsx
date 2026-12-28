@@ -20,7 +20,7 @@ import { declineMessage, pointCodeText } from '../lib/payments/pointTexts';
 import { forgetPointChargeHere, isPointChargeHere, rememberPointChargeHere } from '../lib/payments/pointChargesHere';
 import { claimAcquirerOf, requirePaymentClaim, type ClaimAcquirer, type ClaimMethod } from '../lib/payments/paymentClaim';
 import { startPaymentClaim, type ClaimHandle } from '../lib/payments/claimFlow';
-import { EXTERNAL_HINT, EXTERNAL_HOLD_NOT_STORED, holdExternalCharge } from '../lib/payments/externalTerminal';
+import { EXTERNAL_HINT, EXTERNAL_HOLD_NOT_STORED, EXTERNAL_OTHER_AMOUNT_CODE, holdExternalCharge } from '../lib/payments/externalTerminal';
 import { HOLD_BLOCKS_ALL, holdBlocksCash, HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StoneRetainedPanel, StuckClaimsPanel } from '../components/StuckClaims';
 import type { CloudPaymentClaim } from '../lib/sync/cloudPull';
 import { PointReviewSheet, type PointReviewTarget } from '../components/PointReviewSheet';
@@ -242,7 +242,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
       const lines = cardReceiptLines({ tenant: s.tenant, payment, tableLabel: table.label, maskedPan: pan });
       driver.print(lines).catch(() => toast.error('Comprovante não impresso. Reimprima pela maquininha.'));
     }
-    toast.success(`${formatBRL(payment.amount)} aprovado${payment.authorization_code ? ` · cAut ${payment.authorization_code}` : ''}`);
+    toast.success(`${formatBRL(payment.amount)} aprovado${payment.authorization_code && payment.method !== 'PIX' ? ` · cAut ${payment.authorization_code}` : ''}`);
     if (mode === 'EQUAL') setPeopleLeft((n) => Math.max(1, n - 1));
     setSelected([]);
     setFreeRaw('');
@@ -644,7 +644,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
             Cobrança de {formatBRL(reviewHold.amount)} sem confirmação{pointCodeText(reviewHold.code) ? `: ${pointCodeText(reviewHold.code)}` : ''}
             {reviewHold.code && <span className="ml-1 text-xs font-normal text-slate-500">código {reviewHold.code}</span>}
           </div>
-          <p className="mb-3 text-slate-800">{reviewHold.reason} Se a maquininha mostra a transação aprovada, não cobre de novo: o gerente registra pelo comprovante. Se não houve cobrança, libere abaixo.</p>
+          <p className="mb-3 text-slate-800">{reviewHold.reason}{reviewHold.code === EXTERNAL_OTHER_AMOUNT_CODE ? '' : ' Se a maquininha mostra a transação aprovada, não cobre de novo: o gerente registra pelo comprovante. Se não houve cobrança, libere abaixo.'}</p>
           {isRefundHold(reviewHold) ? (
             // Reserva liberada: o comprovante não entra (o servidor recusaria); só o estorno com PIN de gerente.
             <RefundedAtTerminalButton hold={reviewHold} label={table.label} onCleared={() => setReviewHoldState(getReviewHold(orderId))} />

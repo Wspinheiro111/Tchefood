@@ -95,7 +95,7 @@ import { nextPickupNumber, sanitizePickupName } from '../lib/kiosk';
 import { clearReviewHold, getReviewHold, getReviewHoldByKey, reviewHoldKey, setReviewHold } from '../lib/payments/reviewHolds';
 import type { ServerOrderSnapshot } from '../lib/payments/pointPaymentsServer';
 import { checkReceiptProof } from '../lib/payments/terminalGuard';
-import { checkExternalReceipt, externalReceiptUsedHere, receiptUsedMessage } from '../lib/payments/externalReceipt';
+import { checkExternalReceipt, externalReceiptUsedHere, receiptAmountMessage, receiptUsedMessage, sameReceiptAmount } from '../lib/payments/externalReceipt';
 import { isTf012Rejection, reservationExceeds, TOTAL_BELOW_PAID } from '../lib/payments/pointReservation';
 import { localClaim } from '../lib/payments/claimLedger';
 import { ACQUIRER_CNPJ, stoneRefusalMessage, type StoneExamined } from '../lib/payments/drivers';
@@ -262,6 +262,8 @@ export interface ReviewedChargeInput {
   orderId: UUID;
   nsu: string;
   authorization_code: string;
+  /** Maquininha separada: o valor que está no papel (obrigatório nela; tem de ser o da trava). */
+  receipt_amount?: number;
   card_brand: string | null;
   method?: 'CREDIT' | 'DEBIT' | 'PIX';
   acquirer?: 'STONE' | 'PAGBANK' | 'EXTERNAL';
@@ -3023,7 +3025,7 @@ export const useTcheStore = create<TcheState>()(
             if (input.method !== 'CREDIT' && input.method !== 'DEBIT' && input.method !== 'PIX') return fail('Forma de pagamento inválida para a maquininha separada.');
             const proof = checkExternalReceipt(input.method, { nsu: input.nsu ?? '', authorization_code: input.authorization_code });
             if (!proof.ok) return fail(proof.error);
-            const used = externalReceiptUsedHere(get().payments, { method: input.method, nsu: proof.nsu, authorization_code: proof.authorization_code, idempotency_key: input.idempotency_key });
+            const used = externalReceiptUsedHere(get().payments, { method: input.method, amount, nsu: proof.nsu, authorization_code: proof.authorization_code, idempotency_key: input.idempotency_key });
             if (used) return fail(receiptUsedMessage(used, input.method));
           }
           // Ligado à nuvem: o servidor só aceita pagamento aprovado (fora a Point) com a reserva aberta da mesma
@@ -3188,7 +3190,10 @@ export const useTcheStore = create<TcheState>()(
           if (!proof.ok) return fail(proof.error);
           // O mesmo comprovante não pode quitar duas contas.
           if (acquirer === 'EXTERNAL') {
-            const used = externalReceiptUsedHere(get().payments, { method, nsu: proof.nsu, authorization_code: proof.authorization_code, idempotency_key: null });
+            // A maquininha separada cobra o que digitarem nela: o valor do papel tem de ser o desta cobrança, até para o gerente.
+            if (typeof input.receipt_amount !== 'number' || !Number.isFinite(input.receipt_amount)) return fail('Informe o valor que está no comprovante.');
+            if (!sameReceiptAmount(input.receipt_amount, hold.amount)) return fail(receiptAmountMessage(input.receipt_amount, hold.amount));
+            const used = externalReceiptUsedHere(get().payments, { method, amount: hold.amount, nsu: proof.nsu, authorization_code: proof.authorization_code, idempotency_key: null });
             if (used) return fail(receiptUsedMessage(used, method));
           } else if (get().payments.some((p) => p.status === 'APPROVED' && p.acquirer === acquirer && p.nsu === proof.nsu)) {
             return fail(`O NSU ${proof.nsu} já está registrado em outro pagamento. Confira o comprovante.`);
@@ -3231,13 +3236,13 @@ export const useTcheStore = create<TcheState>()(
               amount,
               method,
               status: 'APPROVED',
-              terminal_id: hold.terminal_id ?? null,
+              terminal_id: acquirer === 'EXTERNAL' ? null : hold.terminal_id ?? null,
               acquirer,
               acquirer_cnpj: acquirer === 'EXTERNAL' ? null : ACQUIRER_CNPJ[acquirer],
               card_brand: method === 'PIX' ? 'PIX' : input.card_brand,
               nsu: proof.nsu,
               authorization_code: proof.authorization_code,
-              terminal_serial: hold.terminal_serial || null,
+              terminal_serial: acquirer === 'EXTERNAL' ? null : hold.terminal_serial || null,
               idempotency_key: input.registerKey ?? hold.idempotency_key ?? uuid(),
               item_ids: hold.item_ids ?? [],
             });

@@ -5,9 +5,11 @@
  *
  * Só roda com TCHEFOOD_PG=host:porta:usuario (ex.: /var/tmp/tfpg:5499:postgres).
  */
+import { spawn } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { RECEIPT_CASES, type Paper } from './receiptCases';
 import { createSupabaseLikeDb, pgTargetFromEnv, postgrestFetch, psql, psqlFile } from './postgrestEmulator';
 
 const target = pgTargetFromEnv();
@@ -49,19 +51,53 @@ function bill(balance: number, tenant = A): string {
   return id;
 }
 
-interface Pay { method?: string; acquirer?: string; nsu?: string | null; auth?: string | null; amount?: number; at?: string; tenant?: string; key?: string }
+interface Pay { method?: string; acquirer?: string; nsu?: string | null; auth?: string | null; amount?: number; at?: string; tenant?: string; key?: string; serial?: string | null }
 const claim = (order: string, key: string, p: Pay = {}) => call(p.tenant ?? A, 'POST', 'rpc/tchefood_claim_payment', {
   p_key: key, p_order: order, p_method: p.method ?? 'CREDIT', p_acquirer: p.acquirer ?? 'EXTERNAL', p_amount_cents: Math.round((p.amount ?? 10) * 100),
   p_expected_balance_cents: Number(sql(`SELECT round(remaining_balance * 100)::bigint FROM orders WHERE id = '${order}'`)),
   p_staff: staffOf(p.tenant ?? A), p_release_token: token(seq),
 });
-const register = (order: string, key: string, p: Pay = {}) => call(p.tenant ?? A, 'POST', 'rpc/tchefood_register_payment', {
-  p_payment: {
-    id: crypto.randomUUID(), order_id: order, tenant_id: p.tenant ?? A, waiter_id: staffOf(p.tenant ?? A), terminal_id: null, amount: p.amount ?? 10, tip_amount: 0,
-    method: p.method ?? 'CREDIT', status: 'APPROVED', acquirer: p.acquirer ?? 'EXTERNAL', acquirer_cnpj: null, card_brand: null, nsu: p.nsu === undefined ? '123456' : p.nsu,
-    authorization_code: p.auth === undefined ? 'A1B2C3' : p.auth, terminal_serial: null, idempotency_key: key, created_at: p.at ?? new Date().toISOString(),
-  },
+const paymentBody = (order: string, key: string, p: Pay = {}) => ({
+  id: crypto.randomUUID(), order_id: order, tenant_id: p.tenant ?? A, waiter_id: staffOf(p.tenant ?? A), terminal_id: null, amount: p.amount ?? 10, tip_amount: 0,
+  method: p.method ?? 'CREDIT', status: 'APPROVED', acquirer: p.acquirer ?? 'EXTERNAL', acquirer_cnpj: null, card_brand: null, nsu: p.nsu === undefined ? '123456' : p.nsu,
+  authorization_code: p.auth === undefined ? 'A1B2C3' : p.auth, terminal_serial: p.serial ?? null, idempotency_key: key, created_at: p.at ?? new Date().toISOString(),
 });
+const register = (order: string, key: string, p: Pay = {}) => call(p.tenant ?? A, 'POST', 'rpc/tchefood_register_payment', { p_payment: paymentBody(order, key, p) });
+
+/**
+ * O mesmo registro numa conexão própria, que fica com a transação ABERTA por `holdSeconds` depois de gravar. O call() acima usa
+ * um psql síncrono: dois dele num Promise.all rodam um depois do outro, e não provam nada sobre concorrência.
+ */
+function registerHolding(name: string, order: string, key: string, p: Pay, holdSeconds: number): Promise<{ ok: boolean; err: string }> {
+  const q = (v: string) => `'${v.replace(/'/g, "''")}'`;
+  const child = spawn('psql', ['-h', target!.host, '-p', target!.port, '-U', target!.user, '-d', DB, '-X', '-q', '-At', '-v', 'ON_ERROR_STOP=1'], { env: { ...process.env, PGAPPNAME: name } });
+  let err = '';
+  child.stderr.on('data', (d: Buffer) => { err += d.toString(); });
+  child.stdin.end(`BEGIN; SET LOCAL ROLE authenticated; SELECT set_config('request.jwt.claims', ${q(JSON.stringify(device(p.tenant ?? A)))}, true);
+    SELECT public.tchefood_register_payment(${q(JSON.stringify(paymentBody(order, key, p)))}::jsonb); SELECT pg_sleep(${holdSeconds}); COMMIT;`);
+  return new Promise((resolve) => child.on('close', (code) => resolve({ ok: code === 0, err })));
+}
+/** Espera a conexão chegar ao estado (uma consulta de pg_stat_activity por vez). */
+async function until(name: string, where: string): Promise<void> {
+  for (let i = 0; i < 100; i += 1) {
+    if (sql(`SELECT count(*) FROM pg_stat_activity WHERE application_name = '${name}' AND ${where}`) !== '0') return;
+    await new Promise((r) => { setTimeout(r, 50); });
+  }
+  throw new Error(`${name} não chegou a: ${where}`);
+}
+/** Duas conexões: a primeira grava e segura a transação; a segunda tenta com ela ainda aberta. Devolve o que houve com cada uma. */
+async function race(one: Pay, two: Pay) {
+  const [o1, o2] = [bill(50), bill(50)];
+  const [k1, k2] = [crypto.randomUUID(), crypto.randomUUID()];
+  expect((await claim(o1, k1, one)).status).toBe(200);
+  expect((await claim(o2, k2, two)).status).toBe(200);
+  const tag = `race${seq}`;
+  const first = registerHolding(`${tag}a`, o1, k1, one, 1.5);
+  await until(`${tag}a`, "query ILIKE '%pg_sleep%' AND state = 'active'");
+  const second = registerHolding(`${tag}b`, o2, k2, two, 0);
+  return { first: await first, second: await second, rows: sql(`SELECT count(*) FROM payments WHERE idempotency_key IN ('${k1}', '${k2}')`) };
+}
+
 /** Conta nova, reserva e pagamento, como o caixa faz. */
 async function pay(p: Pay = {}): Promise<{ status: number; body: string; order: string; key: string }> {
   const order = bill(50, p.tenant ?? A);
@@ -156,11 +192,14 @@ describe.skipIf(!target)('maquininha separada no banco real', () => {
       expect(r.body, JSON.stringify(p)).toMatch(why);
     }
     expect((await register(order, key, { nsu: '000401', auth: 'R40001' })).status).toBe(200);
-    // Pix não pede autorização, mas o número tem pelo menos 6 caracteres.
+    // Pix não tem autorização: o segundo número é o código da transação, opcional.
     const pix = bill(50);
     const pixKey = crypto.randomUUID();
     await claim(pix, pixKey, { method: 'PIX' });
-    expect((await register(pix, pixKey, { method: 'PIX', nsu: '12345', auth: null })).body).toMatch(/inválido/);
+    // O código da transação no lugar do NSU, NSU curto ou comprido; código curto, comprido ou igual ao NSU.
+    for (const p of [{ nsu: 'E18236120202612241234A1B2C3D4E5F' }, { nsu: '123' }, { nsu: '12345678901234567890' }, { nsu: '000402', auth: '123456789' }, { nsu: '000402', auth: '0000001234' },
+      { nsu: '000402', auth: 'E1' + '23'.repeat(18) }, { nsu: '1234567890', auth: '001234567890' }, { nsu: '000402', auth: '' }] as Pay[])
+      expect((await register(pix, pixKey, { method: 'PIX', auth: null, ...p })).body, JSON.stringify(p)).toMatch(/inválido/);
     expect((await register(pix, pixKey, { method: 'PIX', nsu: '000402', auth: null })).status).toBe(200);
   });
 
@@ -180,46 +219,67 @@ describe.skipIf(!target)('maquininha separada no banco real', () => {
     sql(`UPDATE store_subscriptions SET plan_id = 'salao-pro' WHERE tenant_id = '${B}'`);
   });
 
-  it('Pix: número curto repetido é recusado por 24 h; código longo da transação, para sempre', async () => {
-    const age = (key: string) => sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE payments SET created_at = now() - interval '3 days', registered_at = now() - interval '3 days' WHERE idempotency_key = '${key}'; COMMIT;`);
-    const short = await pay({ method: 'PIX', nsu: '000601', auth: null });
-    expect((await pay({ method: 'PIX', nsu: '000601', auth: null })).body).toMatch(/já pagou outra conta/);
-    // A hora do aparelho atrasada não escapa: vale também a hora em que o servidor registrou.
+  it('a hora do aparelho atrasada não escapa das 24 h: vale também a hora em que o servidor registrou', async () => {
     expect((await pay({ method: 'PIX', nsu: '601000', auth: null })).status).toBe(200);
     expect((await pay({ method: 'PIX', nsu: '601000', auth: null, at: new Date(Date.now() - 5 * DAY).toISOString() })).body).toMatch(/já pagou outra conta/);
-    age(short.key);
-    expect((await pay({ method: 'PIX', nsu: '000601', auth: null })).status).toBe(200);
-    const long = 'E18236120202612241234A1B2C3D4E5F';
-    const first = await pay({ method: 'PIX', nsu: long, auth: null });
-    expect(first.status, first.body).toBe(200);
-    age(first.key);
-    expect((await pay({ method: 'PIX', nsu: long, auth: null })).body).toMatch(/já pagou outra conta/);
-    // Cartão registrado há pouco não vira Pix com o mesmo número.
-    expect((await pay({ nsu: '000602', auth: 'R60002' })).status).toBe(200);
-    expect((await pay({ method: 'PIX', nsu: '000602', auth: null })).body).toMatch(/já pagou outra conta/);
   });
 
-  it('dois aparelhos com o mesmo comprovante ao mesmo tempo: só um entra', async () => {
-    const one = bill(50);
-    const two = bill(50);
-    const [k1, k2] = [crypto.randomUUID(), crypto.randomUUID()];
-    await claim(one, k1);
-    await claim(two, k2);
-    const both = await Promise.all([register(one, k1, { nsu: '000701', auth: 'R70001' }), register(two, k2, { nsu: '000701', auth: 'R70001' })]);
-    expect(both.filter((r) => r.status === 200)).toHaveLength(1);
-    expect(sql(`SELECT count(*) FROM payments WHERE nsu = '000701'`)).toBe('1');
+  it('a mesma tabela do aparelho, nas duas ordens: registrar e perguntar dão a mesma resposta', async () => {
+    const toPay = (x: Paper): Pay => ({ method: x.method, nsu: x.nsu, auth: x.code, amount: x.amount ?? 10 });
+    const wipe = () => sql(`BEGIN; SET LOCAL session_replication_role = replica; DELETE FROM payments WHERE tenant_id = '${A}' AND acquirer = 'EXTERNAL'; COMMIT;`);
+    const saved = sql(`SELECT count(*) FROM payments WHERE tenant_id = '${A}'`);
+    expect(Number(saved)).toBeGreaterThan(0);
+    for (const c of RECEIPT_CASES) {
+      for (const [i, [first, then]] of ([[c.a, c.b], [c.b, c.a]] as const).entries()) {
+        wipe();
+        const one = await pay(toPay(first));
+        expect(one.status, `${c.name}: ${one.body}`).toBe(200);
+        sql(`BEGIN; SET LOCAL session_replication_role = replica; UPDATE payments SET created_at = now() - interval '${c.days} days', registered_at = now() - interval '${c.days} days' WHERE idempotency_key = '${one.key}'; COMMIT;`);
+        const asked = JSON.parse((await call(A, 'POST', 'rpc/tchefood_external_receipt_check', { p_key: crypto.randomUUID(), p_method: then.method, p_nsu: then.nsu, p_authorization: then.code, p_amount: then.amount ?? 10 })).body) as { used: boolean };
+        const two = await pay(toPay(then));
+        expect([asked.used, two.status !== 200], `${c.name}, ordem ${i + 1}: ${two.body}`).toEqual([c.used[i], c.used[i]]);
+        if (c.used[i]) expect(two.body).toMatch(/já pagou outra conta/);
+      }
+    }
+    wipe();
+  }, 120_000);
+
+  it('a maquininha separada não aceita número de série, cadastro nem CNPJ', async () => {
+    const order = bill(50);
+    const key = crypto.randomUUID();
+    await claim(order, key);
+    expect((await register(order, key, { nsu: '000651', serial: 'POS-A' })).body).toMatch(/não tem número de série/);
+    expect((await register(order, key, { nsu: '000651' })).status).toBe(200);
+  });
+
+  it.each<[string, Pay, Pay]>([
+    ['cartão, mesmos números', { nsu: '000701', auth: 'R70001' }, { nsu: '000701', auth: 'R70001' }],
+    ['um registra como cartão e o outro como Pix', { nsu: '000703', auth: 'R70003' }, { method: 'PIX', nsu: '000703', auth: null }],
+    ['um registra como Pix e o outro como cartão', { method: 'PIX', nsu: '000704', auth: null }, { nsu: '000704', auth: 'R70004' }],
+    // NSU diferentes: uma trava por número deixaria os dois passarem.
+    ['Pix com o mesmo código da transação e NSU digitado diferente', { method: 'PIX', nsu: '000705', auth: 'E18236120202612241400S0000000705' }, { method: 'PIX', nsu: '000706', auth: 'E18236120202612241400S0000000705' }],
+  ])('dois aparelhos com o mesmo comprovante, em duas conexões abertas ao mesmo tempo: só o primeiro entra (%s)', async (_name, one, two) => {
+    const r = await race(one, two);
+    expect(r.first).toMatchObject({ ok: true });
+    expect(r.second.err).toMatch(/já pagou outra conta/);
+    expect(r.rows).toBe('1');
+  });
+
+  it('a trava da loja só faz esperar: dois comprovantes diferentes ao mesmo tempo entram os dois', async () => {
+    const r = await race({ nsu: '000711', auth: 'R70011' }, { nsu: '000712', auth: 'R70012' });
+    expect([r.first.ok, r.second.ok, r.rows]).toEqual([true, true, '2']);
   });
 
   it('a pergunta do caixa diz qual pagamento já usou o comprovante, e não conta o reenvio do próprio', async () => {
     const paid = await pay({ nsu: '000801', auth: 'R80001' });
     const ask = async (tenant: string, key: string, over: Record<string, unknown> = {}) =>
-      JSON.parse((await call(tenant, 'POST', 'rpc/tchefood_external_receipt_check', { p_key: key, p_method: 'CREDIT', p_nsu: '801', p_authorization: 'R80001', ...over })).body) as Record<string, unknown>;
+      JSON.parse((await call(tenant, 'POST', 'rpc/tchefood_external_receipt_check', { p_key: key, p_method: 'CREDIT', p_nsu: '801', p_authorization: 'R80001', p_amount: 10, ...over })).body) as Record<string, unknown>;
     expect(await ask(A, crypto.randomUUID())).toMatchObject({ used: true, amount: 10 });
     expect(await ask(A, paid.key)).toEqual({ used: false });
     expect(await ask(A, crypto.randomUUID(), { p_authorization: 'OUTRA1' })).toEqual({ used: false });
     expect(await ask(B, crypto.randomUUID())).toEqual({ used: false });
     // A função interna (que recebe a loja) não é do aparelho.
-    expect((await call(A, 'POST', 'rpc/tchefood_external_receipt_used', { p_tenant: B, p_method: 'CREDIT', p_nsu: '801', p_authorization: 'R80001', p_at: null, p_ignore_key: null })).status).toBeGreaterThanOrEqual(400);
+    expect((await call(A, 'POST', 'rpc/tchefood_external_receipt_used', { p_tenant: B, p_method: 'CREDIT', p_nsu: '801', p_authorization: 'R80001', p_amount: 10, p_at: null, p_ignore_key: null })).status).toBeGreaterThanOrEqual(400);
   });
 
   describe('fechamento do caixa', () => {

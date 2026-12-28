@@ -8,9 +8,9 @@
 --  1. Credenciadora EXTERNAL: nunca se passa por Stone, PagBank ou Mercado Pago.
 --  2. Reserva no servidor antes, como em toda cobrança (tchefood_claim_payment). Só para loja cujo plano não tem a
 --     maquininha integrada (TF015).
---  3. Comprovante obrigatório: cartão com NSU e autorização; Pix com um número (NSU ou código da transação).
---  4. Comprovante usado não paga outra conta: cartão (NSU + autorização) no histórico inteiro da loja; Pix nas
---     últimas 24 h, ou no histórico inteiro quando o código tem 20 caracteres ou mais (é único).
+--  3. Comprovante obrigatório: cartão com NSU e autorização; Pix com o NSU (só números) e, quando o papel traz, o código
+--     da transação, guardado em authorization_code (o Pix não tem autorização). Cada número no seu campo.
+--  4. Comprovante usado não paga outra conta, seja qual for a ordem em que os dois chegam (tchefood_external_receipt_used).
 --  5. No fechamento do caixa o operador informa o total da maquininha; o banco calcula o esperado e a diferença.
 --
 -- O valor novo do tipo não pode ser usado na mesma transação que o cria: aqui ele só aparece como texto
@@ -41,29 +41,58 @@ LANGUAGE sql IMMUTABLE AS $$
     SELECT ltrim(upper(regexp_replace(COALESCE(p_value, ''), '[^0-9A-Za-z]', '', 'g')), '0')
 $$;
 CREATE INDEX IF NOT EXISTS idx_payments_receipt_key ON payments (tenant_id, tchefood_receipt_key(nsu)) WHERE nsu IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_payments_receipt_code ON payments (tenant_id, tchefood_receipt_key(authorization_code)) WHERE authorization_code IS NOT NULL;
+
+-- NSU do Pix: contador da maquininha, só números. O código da transação (começa com E, tem letras) não cabe aqui.
+CREATE OR REPLACE FUNCTION tchefood_pix_nsu_ok(p_value TEXT) RETURNS BOOLEAN
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT tchefood_receipt_number_ok(p_value, 4, 19) AND p_value ~ '^[0-9]+$'
+$$;
+
+-- Código da transação do Pix: único para sempre. Com menos de 10 (sem os zeros da frente) pode ser um contador que se repete.
+CREATE OR REPLACE FUNCTION tchefood_pix_code_ok(p_value TEXT) RETURNS BOOLEAN
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT tchefood_receipt_number_ok(p_value, 10, 36) AND length(tchefood_receipt_key(p_value)) >= 10
+$$;
 
 -- O pagamento que já usou este comprovante na maquininha separada (valor e hora), ou NULL. p_ignore_key: a chave do
--- pagamento que está sendo conferido (o reenvio dele não é uso repetido).
-CREATE OR REPLACE FUNCTION tchefood_external_receipt_used(p_tenant UUID, p_method TEXT, p_nsu TEXT, p_authorization TEXT, p_at TIMESTAMPTZ, p_ignore_key TEXT)
+-- pagamento que está sendo conferido (o reenvio dele não é uso repetido). É o mesmo comprovante quando:
+--  1. dois Pix têm o código da transação de um igual ao código ou ao NSU do outro: para sempre;
+--  2. o NSU é igual e, em dois cartões, a autorização também: para sempre;
+--  3. o NSU é igual num cartão e num Pix, ou em dois Pix em que falta o código de algum: por 24 h, porque o NSU curto volta a
+--     se repetir. Depois disso, só se o Pix gravado tem o código, o novo não traz e o valor é o mesmo (o papel tem o código:
+--     digitar resolve). Dois Pix com códigos diferentes são vendas diferentes, mesmo com o NSU igual.
+CREATE OR REPLACE FUNCTION tchefood_external_receipt_used(p_tenant UUID, p_method TEXT, p_nsu TEXT, p_authorization TEXT, p_amount NUMERIC, p_at TIMESTAMPTZ, p_ignore_key TEXT)
 RETURNS JSONB
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
     SELECT jsonb_build_object('amount', p.amount, 'paid_at', p.created_at)
       FROM payments p
-     WHERE p.tenant_id = p_tenant AND p.nsu IS NOT NULL AND tchefood_receipt_key(p.nsu) = tchefood_receipt_key(p_nsu)
+     WHERE p.tenant_id = p_tenant AND p.nsu IS NOT NULL
        AND p.acquirer::text = 'EXTERNAL' AND p.status::text IN ('APPROVED', 'REFUNDED')
        AND (p_ignore_key IS NULL OR p.idempotency_key IS DISTINCT FROM p_ignore_key)
-       AND CASE WHEN p_method = 'PIX' THEN
-                length(p_nsu) >= 20
-                OR p.registered_at > NOW() - INTERVAL '24 hours'
-                OR (p.created_at > COALESCE(p_at, NOW()) - INTERVAL '24 hours' AND p.created_at < COALESCE(p_at, NOW()) + INTERVAL '24 hours')
-           ELSE tchefood_receipt_key(p.authorization_code) = tchefood_receipt_key(p_authorization) END
+       AND (
+           (p_method = 'PIX' AND p.method::text = 'PIX' AND (
+               (tchefood_receipt_key(p_authorization) <> '' AND p.authorization_code IS NOT NULL
+                   AND tchefood_receipt_key(p.authorization_code) = tchefood_receipt_key(p_authorization))
+               OR (tchefood_receipt_key(p_authorization) <> '' AND tchefood_receipt_key(p.nsu) = tchefood_receipt_key(p_authorization))
+               OR (p.authorization_code IS NOT NULL AND tchefood_receipt_key(p.authorization_code) = tchefood_receipt_key(p_nsu))))
+           OR (tchefood_receipt_key(p.nsu) = tchefood_receipt_key(p_nsu) AND CASE
+               WHEN p_method <> 'PIX' AND p.method::text <> 'PIX' THEN
+                   tchefood_receipt_key(p.authorization_code) = tchefood_receipt_key(p_authorization)
+               WHEN p_method = 'PIX' AND p.method::text = 'PIX' AND tchefood_receipt_key(p_authorization) <> '' AND tchefood_receipt_key(p.authorization_code) <> '' THEN
+                   FALSE
+               ELSE
+                   p.registered_at > NOW() - INTERVAL '24 hours'
+                   OR (p.created_at > COALESCE(p_at, NOW()) - INTERVAL '24 hours' AND p.created_at < COALESCE(p_at, NOW()) + INTERVAL '24 hours')
+                   OR (p_method = 'PIX' AND p.method::text = 'PIX' AND tchefood_receipt_key(p.authorization_code) <> '' AND p.amount = p_amount)
+               END))
      ORDER BY p.created_at DESC
      LIMIT 1
 $$;
 
 -- O caixa pergunta antes de registrar, com o comprovante na mão: um número digitado errado se corrige ali. Quem decide
 -- continua sendo tchefood_register_payment_core. Devolve {"used": false} ou {"used": true, "amount": ..., "paid_at": ...}.
-CREATE OR REPLACE FUNCTION tchefood_external_receipt_check(p_key VARCHAR, p_method VARCHAR, p_nsu VARCHAR, p_authorization VARCHAR)
+CREATE OR REPLACE FUNCTION tchefood_external_receipt_check(p_key VARCHAR, p_method VARCHAR, p_nsu VARCHAR, p_authorization VARCHAR, p_amount NUMERIC)
 RETURNS JSONB
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE
@@ -73,7 +102,7 @@ BEGIN
     IF v_tenant IS NULL THEN
         RAISE EXCEPTION 'TCHEFOOD_AUTH: token sem loja (tenant_id).' USING ERRCODE = '42501';
     END IF;
-    v_used := tchefood_external_receipt_used(v_tenant, p_method, p_nsu, p_authorization, NOW(), p_key);
+    v_used := tchefood_external_receipt_used(v_tenant, p_method, p_nsu, p_authorization, p_amount, NOW(), p_key);
     RETURN CASE WHEN v_used IS NULL THEN jsonb_build_object('used', FALSE) ELSE jsonb_build_object('used', TRUE) || v_used END;
 END;
 $$;
@@ -272,20 +301,30 @@ BEGIN
             -- Maquininha separada: os números são digitados do comprovante, então o formato e o uso repetido são
             -- conferidos aqui, no histórico da loja (tchefood_external_receipt_used).
             IF v_pay.acquirer::text = 'EXTERNAL' THEN
-                IF NOT tchefood_receipt_number_ok(v_pay.nsu, CASE WHEN v_pay.method = 'PIX' THEN 6 ELSE 4 END, 36) THEN
+                -- O sistema não fala com esta maquininha: número de série, cadastro ou CNPJ junto é engano de quem mandou.
+                IF v_pay.terminal_id IS NOT NULL OR NULLIF(btrim(v_pay.terminal_serial), '') IS NOT NULL OR NULLIF(btrim(v_pay.acquirer_cnpj), '') IS NOT NULL THEN
+                    RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: a maquininha separada não tem número de série, cadastro nem CNPJ no sistema.' USING ERRCODE = 'TF006';
+                END IF;
+                IF NOT (CASE WHEN v_pay.method = 'PIX' THEN tchefood_pix_nsu_ok(v_pay.nsu) ELSE tchefood_receipt_number_ok(v_pay.nsu, 4, 36) END) THEN
                     RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: o número do comprovante da maquininha separada é inválido.' USING ERRCODE = 'TF006';
+                END IF;
+                IF v_pay.method = 'PIX' AND v_pay.authorization_code IS NOT NULL
+                   AND (NOT tchefood_pix_code_ok(v_pay.authorization_code) OR tchefood_receipt_key(v_pay.authorization_code) = tchefood_receipt_key(v_pay.nsu)) THEN
+                    RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: o código da transação do Pix na maquininha separada é inválido.' USING ERRCODE = 'TF006';
                 END IF;
                 IF v_pay.method <> 'PIX' AND NOT tchefood_receipt_number_ok(v_pay.authorization_code, 4, 12) THEN
                     RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: % na maquininha separada precisa do código de autorização do comprovante.', v_pay.method USING ERRCODE = 'TF006';
                 END IF;
             END IF;
             -- Dois aparelhos com o mesmo comprovante em contas diferentes: o travamento da conta
-            -- (acima) não os serializa, então o comprovante também trava a transação.
+            -- (acima) não os serializa, então o comprovante também trava a transação. Na maquininha separada a trava é uma
+            -- por loja: o mesmo comprovante pode chegar com números diferentes (NSU num, código do Pix no outro), e uma trava
+            -- por número não faria um esperar o outro.
             PERFORM pg_advisory_xact_lock(hashtextextended(
-                v_tenant::text || '|' || v_pay.acquirer || '|' || COALESCE(v_pay.terminal_serial, '') || '|'
-                || CASE WHEN v_pay.acquirer::text = 'EXTERNAL' THEN tchefood_receipt_key(v_pay.nsu) ELSE v_pay.nsu END, 0));
+                CASE WHEN v_pay.acquirer::text = 'EXTERNAL' THEN v_tenant::text || '|EXTERNAL'
+                     ELSE v_tenant::text || '|' || v_pay.acquirer || '|' || COALESCE(v_pay.terminal_serial, '') || '|' || v_pay.nsu END, 0));
             IF v_pay.acquirer::text = 'EXTERNAL' THEN
-                v_used := tchefood_external_receipt_used(v_tenant, v_pay.method::text, v_pay.nsu, v_pay.authorization_code, v_pay.created_at, NULL);
+                v_used := tchefood_external_receipt_used(v_tenant, v_pay.method::text, v_pay.nsu, v_pay.authorization_code, v_pay.amount, v_pay.created_at, NULL);
                 IF v_used IS NOT NULL THEN
                     RAISE EXCEPTION 'TCHEFOOD_PAGAMENTO: o comprovante % da maquininha separada já pagou outra conta desta loja.', v_pay.nsu;
                 END IF;
@@ -391,9 +430,9 @@ $$;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
-        REVOKE ALL ON FUNCTION tchefood_external_receipt_used(UUID, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT) FROM PUBLIC, anon, authenticated;
-        REVOKE ALL ON FUNCTION tchefood_external_receipt_check(VARCHAR, VARCHAR, VARCHAR, VARCHAR) FROM PUBLIC, anon;
-        GRANT EXECUTE ON FUNCTION tchefood_external_receipt_check(VARCHAR, VARCHAR, VARCHAR, VARCHAR) TO authenticated;
+        REVOKE ALL ON FUNCTION tchefood_external_receipt_used(UUID, TEXT, TEXT, TEXT, NUMERIC, TIMESTAMPTZ, TEXT) FROM PUBLIC, anon, authenticated;
+        REVOKE ALL ON FUNCTION tchefood_external_receipt_check(VARCHAR, VARCHAR, VARCHAR, VARCHAR, NUMERIC) FROM PUBLIC, anon;
+        GRANT EXECUTE ON FUNCTION tchefood_external_receipt_check(VARCHAR, VARCHAR, VARCHAR, VARCHAR, NUMERIC) TO authenticated;
         -- O miolo só roda por tchefood_register_payment (db/schema_contas_aparelhos.sql).
         REVOKE ALL ON FUNCTION tchefood_register_payment_core(JSONB) FROM PUBLIC, anon, authenticated;
     END IF;

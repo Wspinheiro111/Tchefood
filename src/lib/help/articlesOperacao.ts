@@ -121,8 +121,8 @@ export const ARTICLES_OPERACAO: HelpArticle[] = [
       { t: 'steps', items: [
         'Na cobrança, escolha Crédito, Débito ou Pix e toque em "Cobrar".',
         'O sistema mostra o valor. Passe esse valor na maquininha da loja.',
-        'Aprovou: toque em "Aprovou" e digite os números do comprovante. No cartão são dois: o NSU (pode aparecer como DOC ou CV) e o código de autorização (AUT). No Pix é um só: o NSU ou o código da transação.',
-        'Toque em "Registrar". A conta só baixa com esses números.',
+        'Aprovou: toque em "Aprovou" e digite o que está no comprovante: o valor, o NSU (pode aparecer como DOC ou CV) e, no cartão, o código de autorização (AUT). No Pix, em vez da autorização, digite o código da transação (ID); se o papel não mostrar esse código, marque isso na tela.',
+        'Toque em "Registrar". A conta só baixa com esses números e se o valor do papel for igual ao da cobrança.',
         'Não passou: toque em "Não passou". Nada é registrado e você pode tentar de novo ou receber de outro jeito.',
       ] },
       { t: 'note', tone: 'warn', text: 'Digite só o que está no papel. O mesmo comprovante não paga duas contas: o sistema recusa, mesmo em outro dia ou em outro aparelho.' },
@@ -130,8 +130,9 @@ export const ARTICLES_OPERACAO: HelpArticle[] = [
       { t: 'p', text: 'Tire na maquininha o relatório de vendas desde a abertura do caixa e digite o total bruto em "Total da maquininha (cartão e Pix)". Se não bater com o que foi registrado, a tela pede para conferir. Fechando assim mesmo, a diferença sai no cupom do fechamento e fica no histórico do caixa.' },
       { t: 'faq', items: [
         { q: 'Aprovou, mas estou sem o comprovante.', a: 'Reimprima a última venda na maquininha. Se não der, toque em "Aprovou, mas estou sem o comprovante" e deixe para o gerente: a conta fica travada, sem cobrar de novo, até ele registrar os números com o PIN.' },
+        { q: 'Passei o valor errado na maquininha.', a: 'O sistema não registra um comprovante de outro valor. Toque em "chamar o gerente", cancele a venda na maquininha e o gerente libera a conta com o PIN. Depois cobre de novo com o valor certo.' },
         { q: 'A internet caiu.', a: 'Sem internet o sistema não abre a cobrança. Se cair depois que a maquininha aprovou, registre normalmente: o pagamento sobe quando a internet voltar. Se a tela pedir conferência, o gerente registra pelo comprovante, com o PIN. Não cobre de novo.' },
-        { q: 'O sistema disse que o comprovante já foi usado.', a: 'Confira se você pegou o papel desta venda. A mensagem mostra o valor e a hora da conta que usou aquele número.' },
+        { q: 'O sistema disse que o comprovante já foi usado.', a: 'Confira se você pegou o papel desta venda. A mensagem mostra o valor e a hora da conta que usou aquele número. No Pix, se for mesmo outra venda, digite também o código da transação (ID).' },
         { q: 'Registrei no débito e era crédito.', a: 'Ainda não dá para corrigir depois de registrado. Avise o gerente e anote: o total da maquininha no fechamento continua certo.' },
         { q: 'A minha loja emite NFC-e. Posso usar assim?', a: 'No Rio Grande do Sul, a Receita Estadual exige que o cartão e o Pix da venda presencial estejam integrados à nota. Se a sua loja emite NFC-e, mesmo por outro sistema, confirme com o seu contador antes de usar a maquininha separada.' },
       ] },

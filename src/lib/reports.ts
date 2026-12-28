@@ -588,6 +588,6 @@ export function whatsappAlertText(log: AuditLog, staff: readonly StaffUser[], ta
   const impact = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(log.amount_impact);
   const hour = new Date(log.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   const product = log.metadata?.product_name ? `\n🍖 Item: ${String(log.metadata.quantity ?? '')}x ${String(log.metadata.product_name)}` : '';
-  const receipt = log.metadata?.nsu ? `\n🧾 NSU ${String(log.metadata.nsu)} · AUT ${String(log.metadata.authorization_code ?? '')}` : '';
+  const receipt = log.metadata?.nsu ? `\n🧾 NSU ${String(log.metadata.nsu)}${log.metadata.acquirer === 'EXTERNAL' && log.metadata.method === 'PIX' ? (log.metadata.authorization_code ? ` · ID ${String(log.metadata.authorization_code)}` : '') : ` · AUT ${String(log.metadata.authorization_code ?? '')}`}` : '';
   return `🚨 *Tchê Food — Alerta Anti-Fraude*\n⏰ ${hour} · 🪑 ${table}\n📌 ${AUDIT_LABEL[log.action_type]}${product}${receipt}\n🙋 Garçom: ${waiter}\n🔐 Autorizado por: ${manager}\n💰 Impacto: ${impact}\n📝 Motivo: "${log.reason}"`;
 }

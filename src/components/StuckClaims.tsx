@@ -15,6 +15,7 @@ import { rememberServerReservation } from '../lib/payments/pointReservation';
 import { confirmClaimRefunded } from '../lib/payments/claimFlow';
 import { listStoneRetained, releaseStoneRisk, reportStoneSettled, STONE_RETURN_NOT_COVERED, STONE_VALUE_RETAINED, stoneCentralTarget, syncStoneCentral, type StoneRetained } from '../lib/payments/stoneCentral';
 import { STONE_RETURN_AFTER_RELEASE, stoneExaminedOf, stoneRefusalMessage, stoneRefusedByNewReturn, type StoneExamined } from '../lib/payments/drivers';
+import { EXTERNAL_OTHER_AMOUNT_CODE } from '../lib/payments/externalTerminal';
 
 /** Hora no horário de Brasília (o servidor também fala nesse horário). */
 export function brasiliaTime(ms: number): string {
@@ -551,13 +552,13 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
   };
   return (
     <>
-      <Btn variant="secondary" size={size} block disabled={busy} onClick={onClick}>{busy ? 'Liberando…' : 'Conferi no extrato: não foi cobrado'}</Btn>
+      <Btn variant="secondary" size={size} block disabled={busy} onClick={onClick}>{busy ? 'Liberando…' : hold.code === EXTERNAL_OTHER_AMOUNT_CODE ? 'Cancelei a venda na maquininha: liberar' : 'Conferi no extrato: não foi cobrado'}</Btn>
       {needsClaim && key && (
         <ReleaseClaimSheet
           open={open}
           onClose={() => setOpen(false)}
           claimKey={key}
-          title="Não foi cobrado: liberar a reserva"
+          title={hold.code === EXTERNAL_OTHER_AMOUNT_CODE ? 'Venda cancelada na maquininha: liberar a reserva' : 'Não foi cobrado: liberar a reserva'}
           summary={<span>{label} · {formatBRL(hold.amount)}</span>}
           beforeRelease={prepareWithManager}
           afterRelease={freeRisk}

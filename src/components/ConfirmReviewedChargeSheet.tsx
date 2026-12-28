@@ -13,7 +13,9 @@ import { fetchPointReservation } from '../lib/sync/cloudPull';
 import { freshCloudConfig } from '../lib/sync/useCloudSync';
 import { requirePaymentClaim } from '../lib/payments/paymentClaim';
 import { checkReceiptProof } from '../lib/payments/terminalGuard';
-import { AUTHORIZATION_MAX, checkExternalReceipt, cleanReceiptNumber, externalReceiptUsedOnServer, NSU_MAX, receiptUsedMessage } from '../lib/payments/externalReceipt';
+import { cleanReceiptNumber, EMPTY_RECEIPT, externalReceiptUsedOnServer, readTypedReceipt, receiptUsedMessage, type TypedReceipt } from '../lib/payments/externalReceipt';
+import { EXTERNAL_OTHER_AMOUNT_CODE } from '../lib/payments/externalTerminal';
+import { ExternalReceiptFields } from './ExternalReceiptFields';
 import { formatBRL } from '../lib/money';
 import { playDeniedBuzz, vibrate } from '../lib/sound';
 import { MAX_REASON_LENGTH } from './ManagerAuthSheet';
@@ -26,6 +28,13 @@ const ACQUIRER_LABEL: Record<Acquirer, string> = { STONE: 'Stone', PAGBANK: 'Pag
 /** Trava antiga, sem a maquininha gravada: só pode ser de uma das integradas. */
 const UNKNOWN_CHOICES: Acquirer[] = ['STONE', 'PAGBANK'];
 const DEFAULT_REASON = 'Maquininha aprovou, conferido no comprovante';
+
+/** Os números que o operador já digitou do comprovante (o registro não pôde ser feito na hora). Valor que não bate se digita de novo. */
+function typedBefore(hold: ReviewHold): TypedReceipt {
+  const e = hold.acquirer === 'EXTERNAL' ? hold.evidence : undefined;
+  if (!e?.nsu) return EMPTY_RECEIPT;
+  return { amount: hold.code === EXTERNAL_OTHER_AMOUNT_CODE ? '' : e.receipt_amount ?? '', nsu: e.nsu, code: e.authorization_code ?? '', noCode: hold.method === 'PIX' && !e.authorization_code };
+}
 
 /** Maquininha da trava que aceita registro pelo comprovante (Mercado Pago não aceita). */
 function receiptAcquirer(a: ReviewHold['acquirer']): Acquirer | null {
@@ -72,6 +81,7 @@ async function openClaimKeysOf(orderId: string): Promise<Set<string> | null> {
 export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSuccess, onReleased, onHoldChanged }: Props) {
   const [nsu, setNsu] = useState('');
   const [authCode, setAuthCode] = useState('');
+  const [paper, setPaper] = useState<TypedReceipt>(EMPTY_RECEIPT);
   const [brand, setBrand] = useState<string | null>(null);
   const [method, setMethod] = useState<Method | null>(hold.method ?? null);
   const [acquirer, setAcquirer] = useState<Acquirer | null>(receiptAcquirer(hold.acquirer));
@@ -86,10 +96,9 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
   useEffect(() => {
     if (!open) return;
     examined.current = stoneExaminedOf(hold);
-    // Maquininha separada: os números que o operador já digitou do comprovante (o registro não pôde ser feito na hora).
-    const typed = hold.acquirer === 'EXTERNAL' ? hold.evidence : undefined;
-    setNsu(typed?.nsu ?? '');
-    setAuthCode(typed?.authorization_code ?? '');
+    setPaper(typedBefore(hold));
+    setNsu('');
+    setAuthCode('');
     setBrand(null);
     setMethod(hold.method ?? null);
     setAcquirer(receiptAcquirer(hold.acquirer));
@@ -99,8 +108,8 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
   }, [open, hold]);
 
   const external = acquirer === 'EXTERNAL';
-  const pixCode = external && method === 'PIX';
-  const proof = external ? checkExternalReceipt(method ?? 'CREDIT', { nsu, authorization_code: authCode }) : checkReceiptProof({ nsu, authorization_code: authCode });
+  const externalProof = external ? readTypedReceipt(method ?? 'CREDIT', paper, hold.amount) : null;
+  const proof = externalProof ?? checkReceiptProof({ nsu, authorization_code: authCode });
   const reasonOk = reason.trim().length >= MIN_REASON_LENGTH;
   const ready = proof.ok && reasonOk && method !== null && acquirer !== null;
 
@@ -128,9 +137,9 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
     let registerKey: string | undefined;
     let freshClaim: ClaimHandle | null = null;
     const store = useTcheStore.getState();
-    if (external && requirePaymentClaim(store)) {
+    if (externalProof?.ok && requirePaymentClaim(store)) {
       setChecking(true);
-      const used = await externalReceiptUsedOnServer({ method, nsu: proof.nsu, authorization_code: proof.authorization_code, idempotency_key: hold.idempotency_key ?? null }).finally(() => setChecking(false));
+      const used = await externalReceiptUsedOnServer({ method, amount: externalProof.amount, nsu: externalProof.nsu, authorization_code: externalProof.authorization_code, idempotency_key: hold.idempotency_key ?? null }).finally(() => setChecking(false));
       if (used) return refuse(receiptUsedMessage(used, method));
     }
     if (requirePaymentClaim(store)) {
@@ -191,7 +200,7 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
       }
     }
     const res = useTcheStore.getState().confirmReviewedCharge(
-      { orderId: hold.order_id, nsu, authorization_code: authCode, card_brand: method === 'PIX' ? null : brand, method, acquirer, holdKey: reviewHoldKey(hold), examined: examined.current, ...(registerKey ? { registerKey } : {}) },
+      { orderId: hold.order_id, nsu: proof.nsu, authorization_code: proof.authorization_code ?? '', ...(externalProof?.ok ? { receipt_amount: externalProof.amount } : {}), card_brand: method === 'PIX' ? null : brand, method, acquirer, holdKey: reviewHoldKey(hold), examined: examined.current, ...(registerKey ? { registerKey } : {}) },
       { managerPin: pinValue, reason },
     );
     if (!res.ok) {
@@ -245,7 +254,7 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
     >
       <div className="mb-3 rounded-xl border border-ouro/50 bg-ouro/10 p-3 text-sm">
         <div className="font-bold">{label} · {formatBRL(hold.amount)}{hold.method ? ` · ${METHOD_LABEL[hold.method]}` : ''}{hold.acquirer ? ` · ${ACQUIRER_LABEL[hold.acquirer]}` : ''}</div>
-        <p className="mt-1 text-slate-700">Use só se o comprovante da maquininha mostra esta cobrança APROVADA. {pixCode ? 'Digite o número exatamente como está no papel.' : 'Digite o NSU e a autorização exatamente como estão no papel.'} O cliente não é cobrado de novo.</p>
+        <p className="mt-1 text-slate-700">Use só se o comprovante da maquininha mostra esta cobrança APROVADA. {external ? 'Digite o valor e os números exatamente como estão no papel.' : 'Digite o NSU e a autorização exatamente como estão no papel.'} O cliente não é cobrado de novo.</p>
       </div>
 
       {!hold.method && (
@@ -261,12 +270,19 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
         </div>
       )}
 
-      <label htmlFor="reviewed-nsu" className="mb-1 block text-sm font-semibold text-slate-700">{pixCode ? 'NSU ou código da transação (ID) do Pix' : 'NSU do comprovante'}</label>
-      <input id="reviewed-nsu" inputMode={pixCode ? 'text' : 'numeric'} autoComplete="off" autoCapitalize="characters" value={nsu} onChange={(e) => { setNsu(external ? cleanReceiptNumber(e.target.value).slice(0, NSU_MAX) : e.target.value.replace(/\D/g, '').slice(0, 12)); setError(null); }} placeholder={pixCode ? 'Letras e números' : 'Só números'} className={`${field} mb-3`} />
-      {!pixCode && (
+      {external ? (
         <>
+          <ExternalReceiptFields id="reviewed" method={method ?? 'CREDIT'} value={paper} disabled={checking} onChange={(next) => { setPaper(next); setError(null); }} />
+          {paper.amount.trim() !== '' && externalProof && !externalProof.ok && externalProof.otherAmount !== undefined && (
+            <p role="alert" className="mb-3 border border-brasa bg-brasa/10 p-2 text-sm font-semibold text-brasa">{externalProof.error} Se o papel mostra mesmo esse valor, cancele a venda na maquininha e libere a conta em vez de registrar.</p>
+          )}
+        </>
+      ) : (
+        <>
+          <label htmlFor="reviewed-nsu" className="mb-1 block text-sm font-semibold text-slate-700">NSU do comprovante</label>
+          <input id="reviewed-nsu" inputMode="numeric" autoComplete="off" autoCapitalize="characters" value={nsu} onChange={(e) => { setNsu(e.target.value.replace(/\D/g, '').slice(0, 12)); setError(null); }} placeholder="Só números" className={`${field} mb-3`} />
           <label htmlFor="reviewed-auth" className="mb-1 block text-sm font-semibold text-slate-700">Código de autorização (AUT / cAut)</label>
-          <input id="reviewed-auth" autoComplete="off" autoCapitalize="characters" value={authCode} onChange={(e) => { setAuthCode(cleanReceiptNumber(e.target.value).slice(0, AUTHORIZATION_MAX)); setError(null); }} placeholder="Letras e números" className={`${field} mb-3`} />
+          <input id="reviewed-auth" autoComplete="off" autoCapitalize="characters" value={authCode} onChange={(e) => { setAuthCode(cleanReceiptNumber(e.target.value).slice(0, 12)); setError(null); }} placeholder="Letras e números" className={`${field} mb-3`} />
         </>
       )}
 

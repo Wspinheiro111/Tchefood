@@ -6,9 +6,10 @@ import { useAndroidBack } from '../lib/androidBack';
 import { formatBRL } from '../lib/money';
 import { playDeniedBuzz } from '../lib/sound';
 import { requirePaymentClaim } from '../lib/payments/paymentClaim';
-import { useExternalCharge } from '../lib/payments/externalTerminal';
+import { noteExternalApproved, useExternalCharge } from '../lib/payments/externalTerminal';
 import type { ChargeRequest } from '../lib/payments/drivers';
-import { AUTHORIZATION_MAX, checkExternalReceipt, cleanReceiptNumber, externalReceiptUsedHere, externalReceiptUsedOnServer, NSU_MAX, receiptUsedMessage } from '../lib/payments/externalReceipt';
+import { EMPTY_RECEIPT, externalReceiptUsedHere, externalReceiptUsedOnServer, readTypedReceipt, receiptFilled, receiptUsedMessage, type TypedReceipt } from '../lib/payments/externalReceipt';
+import { ExternalReceiptFields } from './ExternalReceiptFields';
 
 const HOW: Record<ChargeRequest['method'], string> = { CREDIT: 'no crédito', DEBIT: 'no débito', PIX: 'no Pix' };
 
@@ -23,16 +24,15 @@ type Step = 'pass' | 'receipt' | 'missing';
 
 function Charge({ request }: { request: ChargeRequest }) {
   const [step, setStep] = useState<Step>('pass');
-  const [nsu, setNsu] = useState('');
-  const [authCode, setAuthCode] = useState('');
+  const [typed, setTyped] = useState<TypedReceipt>(EMPTY_RECEIPT);
+  /** O papel mostra outro valor: oferece mandar para o gerente (um erro de digitação se corrige ali mesmo). */
+  const [otherAmount, setOtherAmount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const busy = useRef(false);
   const panel = useRef<HTMLDivElement>(null);
-  const authRef = useRef<HTMLInputElement>(null);
-  const pix = request.method === 'PIX';
   const value = formatBRL(request.amount);
-  const { approve, decline, approveWithoutReceipt } = useExternalCharge.getState();
+  const { approve, approveOtherAmount, decline, approveWithoutReceipt } = useExternalCharge.getState();
 
   // Só os botões decidem: o dinheiro do cliente pode já ter saído (Voltar do Android e Esc não fecham).
   useAndroidBack(true, () => true);
@@ -42,13 +42,14 @@ function Charge({ request }: { request: ChargeRequest }) {
 
   const register = async () => {
     if (busy.current) return;
-    const proof = checkExternalReceipt(request.method, { nsu, authorization_code: authCode });
+    const paper = readTypedReceipt(request.method, typed, request.amount);
     const refuse = (text: string) => {
       setError(text);
       playDeniedBuzz();
     };
-    if (!proof.ok) return refuse(proof.error);
-    const receipt = { method: request.method, nsu: proof.nsu, authorization_code: proof.authorization_code, idempotency_key: request.idempotency_key };
+    setOtherAmount(paper.ok ? null : paper.otherAmount ?? null);
+    if (!paper.ok) return refuse(paper.error);
+    const receipt = { method: request.method, amount: paper.amount, nsu: paper.nsu, authorization_code: paper.authorization_code, idempotency_key: request.idempotency_key };
     const here = externalReceiptUsedHere(useTcheStore.getState().payments, receipt);
     if (here) return refuse(receiptUsedMessage(here, request.method));
     if (requirePaymentClaim(useTcheStore.getState())) {
@@ -62,7 +63,6 @@ function Charge({ request }: { request: ChargeRequest }) {
     approve(request.request_id, receipt);
   };
 
-  const field = 'min-h-touch-lg w-full rounded-xl border border-slate-300 bg-base px-3 text-2xl font-black tracking-wider outline-none focus:border-brasa';
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 sm:items-center">
       <div
@@ -92,27 +92,9 @@ function Charge({ request }: { request: ChargeRequest }) {
 
           {step === 'receipt' && (
             <>
-              <p className="mb-3 text-sm text-slate-700">Digite {pix ? 'o número' : 'os números'} exatamente como {pix ? 'está' : 'estão'} no comprovante da maquininha.</p>
-              <label htmlFor="external-nsu" className="mb-1 block text-sm font-semibold text-slate-700">{pix ? 'NSU ou código da transação (ID) do Pix' : 'NSU (pode aparecer como DOC ou CV)'}</label>
-              <input
-                id="external-nsu" autoFocus autoComplete="off" autoCapitalize="characters" inputMode={pix ? 'text' : 'numeric'} value={nsu} disabled={checking}
-                onChange={(e) => { setNsu(cleanReceiptNumber(e.target.value).slice(0, NSU_MAX)); setError(null); }}
-                onKeyDown={(e) => { if (e.key === 'Enter') { if (pix) void register(); else authRef.current?.focus(); } }}
-                className={`${field} ${pix ? 'text-lg' : ''} mb-3`}
-              />
-              {!pix && (
-                <>
-                  <label htmlFor="external-auth" className="mb-1 block text-sm font-semibold text-slate-700">Código de autorização (AUT)</label>
-                  <input
-                    id="external-auth" ref={authRef} autoComplete="off" autoCapitalize="characters" value={authCode} disabled={checking}
-                    onChange={(e) => { setAuthCode(cleanReceiptNumber(e.target.value).slice(0, AUTHORIZATION_MAX)); setError(null); }}
-                    onKeyDown={(e) => { if (e.key === 'Enter') void register(); }}
-                    className={`${field} mb-3`}
-                  />
-                </>
-              )}
-              {error && <p role="alert" className="mb-3 border border-brasa bg-brasa/10 p-2 text-sm font-semibold text-brasa">{error}</p>}
-              <button type="button" disabled={checking} onClick={() => { setError(null); setStep('missing'); }} className="min-h-touch text-sm font-semibold text-slate-700 underline">Aprovou, mas estou sem o comprovante</button>
+              <p className="mb-3 text-sm text-slate-700">Digite exatamente como está no comprovante da maquininha.</p>
+              <ExternalReceiptFields id="external" method={request.method} value={typed} disabled={checking} autoFocus onSubmit={() => void register()} onChange={(next) => { setTyped(next); setError(null); setOtherAmount(null); }} />
+              <button type="button" disabled={checking} onClick={() => { setError(null); setOtherAmount(null); setStep('missing'); }} className="min-h-touch text-sm font-semibold text-slate-700 underline">Aprovou, mas estou sem o comprovante</button>
             </>
           )}
 
@@ -121,17 +103,26 @@ function Charge({ request }: { request: ChargeRequest }) {
           )}
         </div>
 
+        {/* Fora da parte que rola: no celular o aviso e a saída para o gerente ficariam abaixo da dobra. */}
+        {step === 'receipt' && error && (
+          <div className="grid gap-2 border-t border-slate-200 px-4 pt-3">
+            <p role="alert" className="border border-brasa bg-brasa/10 p-2 text-sm font-semibold text-brasa">{error}</p>
+            {otherAmount !== null && (
+              <Btn variant="danger" block onClick={() => approveOtherAmount(request.request_id, otherAmount)}>O comprovante mostra {formatBRL(otherAmount)}: chamar o gerente</Btn>
+            )}
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-2 border-t border-slate-200 px-4 py-3">
           {step === 'pass' && (
             <>
               <Btn variant="danger" size="lg" onClick={() => decline(request.request_id)}>Não passou</Btn>
-              <Btn variant="success" size="lg" onClick={() => setStep('receipt')}>Aprovou</Btn>
+              <Btn variant="success" size="lg" onClick={() => { noteExternalApproved(request.idempotency_key, true); setStep('receipt'); }}>Aprovou</Btn>
             </>
           )}
           {step === 'receipt' && (
             <>
-              <Btn variant="secondary" size="lg" disabled={checking} onClick={() => { setError(null); setStep('pass'); }}>Voltar</Btn>
-              <Btn variant="success" size="lg" disabled={checking || !nsu || (!pix && !authCode)} onClick={() => void register()}>{checking ? 'Conferindo…' : `Registrar ${value}`}</Btn>
+              <Btn variant="secondary" size="lg" disabled={checking} onClick={() => { setError(null); setOtherAmount(null); noteExternalApproved(request.idempotency_key, false); setStep('pass'); }}>Voltar</Btn>
+              <Btn variant="success" size="lg" disabled={checking || !receiptFilled(request.method, typed)} onClick={() => void register()}>{checking ? 'Conferindo…' : `Registrar ${value}`}</Btn>
             </>
           )}
           {step === 'missing' && (
