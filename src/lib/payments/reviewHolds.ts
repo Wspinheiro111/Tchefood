@@ -20,7 +20,7 @@ export interface ReviewHold {
    * desta versão não têm esses campos e o gerente informa forma e adquirente.
    */
   method?: 'CREDIT' | 'DEBIT' | 'PIX';
-  acquirer?: 'STONE' | 'PAGBANK' | 'MERCADO_PAGO';
+  acquirer?: 'STONE' | 'PAGBANK' | 'MERCADO_PAGO' | 'EXTERNAL';
   terminal_id?: string | null;
   terminal_serial?: string | null;
   /** Mesma chave da cobrança enviada à maquininha: o registro manual nunca duplica. */
@@ -50,9 +50,9 @@ export function reviewHoldKey(h: Pick<ReviewHold, 'order_id' | 'idempotency_key'
   return h.idempotency_key ?? `order:${h.order_id}`;
 }
 
-/** Adquirente gravado na trava: Mercado Pago e PagBank pelo nome; o resto como antes (Stone). */
-export function holdAcquirer(acquirer: string): 'STONE' | 'PAGBANK' | 'MERCADO_PAGO' {
-  return acquirer === 'PAGBANK' || acquirer === 'MERCADO_PAGO' ? acquirer : 'STONE';
+/** Adquirente gravado na trava: Mercado Pago, PagBank e maquininha separada pelo nome; o resto como antes (Stone). */
+export function holdAcquirer(acquirer: string): NonNullable<ReviewHold['acquirer']> {
+  return acquirer === 'PAGBANK' || acquirer === 'MERCADO_PAGO' || acquirer === 'EXTERNAL' ? acquirer : 'STONE';
 }
 
 /**

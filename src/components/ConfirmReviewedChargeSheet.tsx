@@ -13,20 +13,32 @@ import { fetchPointReservation } from '../lib/sync/cloudPull';
 import { freshCloudConfig } from '../lib/sync/useCloudSync';
 import { requirePaymentClaim } from '../lib/payments/paymentClaim';
 import { checkReceiptProof } from '../lib/payments/terminalGuard';
+import { cleanReceiptNumber, EMPTY_RECEIPT, externalReceiptUsedOnServer, readTypedReceipt, receiptFilled, receiptUsedMessage, type TypedReceipt } from '../lib/payments/externalReceipt';
+import { EXTERNAL_OTHER_AMOUNT_CODE } from '../lib/payments/externalTerminal';
+import { ExternalReceiptFields } from './ExternalReceiptFields';
 import { formatBRL } from '../lib/money';
 import { playDeniedBuzz, vibrate } from '../lib/sound';
 import { MAX_REASON_LENGTH } from './ManagerAuthSheet';
 
 type Method = 'CREDIT' | 'DEBIT' | 'PIX';
-type Acquirer = 'STONE' | 'PAGBANK';
+type Acquirer = 'STONE' | 'PAGBANK' | 'EXTERNAL';
 
 const METHOD_LABEL: Record<Method, string> = { CREDIT: 'Crédito', DEBIT: 'Débito', PIX: 'Pix' };
-const ACQUIRER_LABEL: Record<Acquirer, string> = { STONE: 'Stone', PAGBANK: 'PagBank' };
+const ACQUIRER_LABEL: Record<Acquirer, string> = { STONE: 'Stone', PAGBANK: 'PagBank', EXTERNAL: 'Maquininha separada' };
+/** Trava antiga, sem a maquininha gravada: só pode ser de uma das integradas. */
+const UNKNOWN_CHOICES: Acquirer[] = ['STONE', 'PAGBANK'];
 const DEFAULT_REASON = 'Maquininha aprovou, conferido no comprovante';
+
+/** Os números que o operador já digitou do comprovante (o registro não pôde ser feito na hora). Valor que não bate se digita de novo. */
+function typedBefore(hold: ReviewHold): TypedReceipt {
+  const e = hold.acquirer === 'EXTERNAL' ? hold.evidence : undefined;
+  if (!e?.nsu) return EMPTY_RECEIPT;
+  return { amount: hold.code === EXTERNAL_OTHER_AMOUNT_CODE ? '' : e.receipt_amount ?? '', nsu: e.nsu, code: e.authorization_code ?? '', noCode: hold.method === 'PIX' && !e.authorization_code };
+}
 
 /** Maquininha da trava que aceita registro pelo comprovante (Mercado Pago não aceita). */
 function receiptAcquirer(a: ReviewHold['acquirer']): Acquirer | null {
-  return a === 'STONE' || a === 'PAGBANK' ? a : null;
+  return a === 'STONE' || a === 'PAGBANK' || a === 'EXTERNAL' ? a : null;
 }
 
 interface Props {
@@ -69,6 +81,7 @@ async function openClaimKeysOf(orderId: string): Promise<Set<string> | null> {
 export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSuccess, onReleased, onHoldChanged }: Props) {
   const [nsu, setNsu] = useState('');
   const [authCode, setAuthCode] = useState('');
+  const [paper, setPaper] = useState<TypedReceipt>(EMPTY_RECEIPT);
   const [brand, setBrand] = useState<string | null>(null);
   const [method, setMethod] = useState<Method | null>(hold.method ?? null);
   const [acquirer, setAcquirer] = useState<Acquirer | null>(receiptAcquirer(hold.acquirer));
@@ -83,6 +96,7 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
   useEffect(() => {
     if (!open) return;
     examined.current = stoneExaminedOf(hold);
+    setPaper(typedBefore(hold));
     setNsu('');
     setAuthCode('');
     setBrand(null);
@@ -93,7 +107,9 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
     setError(null);
   }, [open, hold]);
 
-  const proof = checkReceiptProof({ nsu, authorization_code: authCode });
+  const external = acquirer === 'EXTERNAL';
+  const externalProof = external ? readTypedReceipt(method ?? 'CREDIT', paper, hold.amount) : null;
+  const proof = externalProof ?? checkReceiptProof({ nsu, authorization_code: authCode });
   const reasonOk = reason.trim().length >= MIN_REASON_LENGTH;
   const ready = proof.ok && reasonOk && method !== null && acquirer !== null;
 
@@ -121,6 +137,11 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
     let registerKey: string | undefined;
     let freshClaim: ClaimHandle | null = null;
     const store = useTcheStore.getState();
+    if (externalProof?.ok && requirePaymentClaim(store)) {
+      setChecking(true);
+      const used = await externalReceiptUsedOnServer({ method, amount: externalProof.amount, nsu: externalProof.nsu, authorization_code: externalProof.authorization_code, idempotency_key: hold.idempotency_key ?? null }).finally(() => setChecking(false));
+      if (used) return refuse(receiptUsedMessage(used, method));
+    }
     if (requirePaymentClaim(store)) {
       const current = getReviewHoldByKey(reviewHoldKey(hold)) ?? hold;
       const released = () => {
@@ -179,7 +200,7 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
       }
     }
     const res = useTcheStore.getState().confirmReviewedCharge(
-      { orderId: hold.order_id, nsu, authorization_code: authCode, card_brand: method === 'PIX' ? null : brand, method, acquirer, holdKey: reviewHoldKey(hold), examined: examined.current, ...(registerKey ? { registerKey } : {}) },
+      { orderId: hold.order_id, nsu: proof.nsu, authorization_code: proof.authorization_code ?? '', ...(externalProof?.ok ? { receipt_amount: externalProof.amount } : {}), card_brand: method === 'PIX' ? null : brand, method, acquirer, holdKey: reviewHoldKey(hold), examined: examined.current, ...(registerKey ? { registerKey } : {}) },
       { managerPin: pinValue, reason },
     );
     if (!res.ok) {
@@ -192,7 +213,7 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
     toast.success(`${formatBRL(res.data.payment.amount)} registrado pelo comprovante · NSU ${res.data.payment.nsu}`);
     toast.alert('Registrado em audit_logs e alerta enviado ao WhatsApp do proprietário.');
     if (res.data.reviewHoldKept) toast.alert(`Pagamento registrado, mas a trava continua: ${stoneRefusalMessage()}`);
-    // Pendência nativa da Stone: a trava só sai com o pagamento gravado no aparelho; se não saiu, a tela avisa.
+    // Stone nativa e maquininha separada: a trava só sai com o pagamento gravado no aparelho; se não saiu, a tela avisa.
     void res.data.reviewHoldSettled?.then((outcome) => {
       if (outcome === 'refused') toast.alert(`Pagamento registrado, mas a trava continua: ${stoneRefusalMessage()}`);
       else if (outcome === 'not_saved') toast.alert(REVIEW_HOLD_NOT_SAVED);
@@ -233,7 +254,7 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
     >
       <div className="mb-3 rounded-xl border border-ouro/50 bg-ouro/10 p-3 text-sm">
         <div className="font-bold">{label} · {formatBRL(hold.amount)}{hold.method ? ` · ${METHOD_LABEL[hold.method]}` : ''}{hold.acquirer ? ` · ${ACQUIRER_LABEL[hold.acquirer]}` : ''}</div>
-        <p className="mt-1 text-slate-700">Use só se o comprovante da maquininha mostra esta cobrança APROVADA. Digite o NSU e a autorização exatamente como estão no papel. O cliente não é cobrado de novo.</p>
+        <p className="mt-1 text-slate-700">Use só se o comprovante da maquininha mostra esta cobrança APROVADA. {external ? 'Digite o valor e os números exatamente como estão no papel.' : 'Digite o NSU e a autorização exatamente como estão no papel.'} O cliente não é cobrado de novo.</p>
       </div>
 
       {!hold.method && (
@@ -245,16 +266,27 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
       {!hold.acquirer && (
         <div className="mb-3">
           <p className="mb-1 text-sm font-semibold text-slate-700">Maquininha</p>
-          <div className="flex flex-wrap gap-2">{(Object.keys(ACQUIRER_LABEL) as Acquirer[]).map((a) => <button key={a} onClick={() => setAcquirer(a)} className={chip(acquirer === a)}>{ACQUIRER_LABEL[a]}</button>)}</div>
+          <div className="flex flex-wrap gap-2">{UNKNOWN_CHOICES.map((a) => <button key={a} onClick={() => setAcquirer(a)} className={chip(acquirer === a)}>{ACQUIRER_LABEL[a]}</button>)}</div>
         </div>
       )}
 
-      <label className="mb-1 block text-sm font-semibold text-slate-700">NSU do comprovante</label>
-      <input inputMode="numeric" autoComplete="off" value={nsu} onChange={(e) => { setNsu(e.target.value.replace(/\D/g, '').slice(0, 12)); setError(null); }} placeholder="Só números" className={`${field} mb-3`} />
-      <label className="mb-1 block text-sm font-semibold text-slate-700">Código de autorização (AUT / cAut)</label>
-      <input autoComplete="off" autoCapitalize="characters" value={authCode} onChange={(e) => { setAuthCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12)); setError(null); }} placeholder="Letras e números" className={`${field} mb-3`} />
+      {external ? (
+        <>
+          <ExternalReceiptFields id="reviewed" method={method ?? 'CREDIT'} value={paper} disabled={checking} onChange={(next) => { setPaper(next); setError(null); }} />
+          {externalProof && !externalProof.ok && (externalProof.otherAmount !== undefined || receiptFilled(method ?? 'CREDIT', paper)) && (
+            <p role="alert" className="mb-3 border border-brasa bg-brasa/10 p-2 text-sm font-semibold text-brasa">{externalProof.error}{externalProof.otherAmount !== undefined ? ' Se o papel mostra mesmo esse valor, cancele a venda na maquininha e libere a conta em vez de registrar.' : ''}</p>
+          )}
+        </>
+      ) : (
+        <>
+          <label htmlFor="reviewed-nsu" className="mb-1 block text-sm font-semibold text-slate-700">NSU do comprovante</label>
+          <input id="reviewed-nsu" inputMode="numeric" autoComplete="off" autoCapitalize="characters" value={nsu} onChange={(e) => { setNsu(e.target.value.replace(/\D/g, '').slice(0, 12)); setError(null); }} placeholder="Só números" className={`${field} mb-3`} />
+          <label htmlFor="reviewed-auth" className="mb-1 block text-sm font-semibold text-slate-700">Código de autorização (AUT / cAut)</label>
+          <input id="reviewed-auth" autoComplete="off" autoCapitalize="characters" value={authCode} onChange={(e) => { setAuthCode(cleanReceiptNumber(e.target.value).slice(0, 12)); setError(null); }} placeholder="Letras e números" className={`${field} mb-3`} />
+        </>
+      )}
 
-      {method !== 'PIX' && (
+      {method !== 'PIX' && !external && (
         <div className="mb-3">
           <p className="mb-1 text-sm font-semibold text-slate-700">Bandeira (opcional)</p>
           <div className="flex flex-wrap gap-2">

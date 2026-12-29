@@ -351,7 +351,10 @@ export function buildNfce(params: {
 
   const formas: FocusNfcePagamento[] = payments.map((p) => {
     const forma: FocusNfcePagamento = { forma_pagamento: FORMA_PAGAMENTO[p.method], valor_pagamento: p.amount };
-    if (p.method !== 'CASH') {
+    if (p.acquirer === 'EXTERNAL') {
+      // Maquininha separada: o pagamento não passou pelo sistema (não integrado), como na nota emitida pelo servidor.
+      forma.tipo_integracao = 2;
+    } else if (p.method !== 'CASH') {
       forma.tipo_integracao = 1;
       if (p.acquirer_cnpj) forma.cnpj_credenciadora = p.acquirer_cnpj;
       forma.bandeira_operadora = BANDEIRA_OPERADORA[(p.card_brand ?? '').toUpperCase()] ?? '99';

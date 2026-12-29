@@ -36,10 +36,11 @@ const RECOVERY_REFUSED: Record<string, string> = {
   TF004: 'O servidor não reconhece o operador como da equipe ativa: entre de novo com o seu PIN e reenvie.',
   TF006: 'O servidor recusou os dados deste pagamento.',
   TF009: 'A chave deste pagamento já tem outra reserva no servidor.',
+  TF015: 'O plano da loja passou a ter a maquininha integrada: o servidor não aceita mais reserva da maquininha separada.',
 };
 
 const METHODS: ReadonlySet<string> = new Set(['CASH', 'CREDIT', 'DEBIT', 'PIX']);
-const ACQUIRERS: ReadonlySet<string> = new Set(['CASH_DESK', 'STONE', 'PAGBANK']);
+const ACQUIRERS: ReadonlySet<string> = new Set(['CASH_DESK', 'STONE', 'PAGBANK', 'EXTERNAL']);
 
 function paymentOf(event: SyncEvent): Payment | null {
   const key = event.payload.idempotency_key;

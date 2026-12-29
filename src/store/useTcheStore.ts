@@ -95,6 +95,7 @@ import { nextPickupNumber, sanitizePickupName } from '../lib/kiosk';
 import { clearReviewHold, getReviewHold, getReviewHoldByKey, reviewHoldKey, setReviewHold } from '../lib/payments/reviewHolds';
 import type { ServerOrderSnapshot } from '../lib/payments/pointPaymentsServer';
 import { checkReceiptProof } from '../lib/payments/terminalGuard';
+import { checkExternalReceipt, externalReceiptUsedHere, receiptAmountMessage, receiptUsedMessage, sameReceiptAmount } from '../lib/payments/externalReceipt';
 import { isTf012Rejection, reservationExceeds, TOTAL_BELOW_PAID } from '../lib/payments/pointReservation';
 import { localClaim } from '../lib/payments/claimLedger';
 import { ACQUIRER_CNPJ, stoneRefusalMessage, type StoneExamined } from '../lib/payments/drivers';
@@ -123,7 +124,7 @@ import { adaptTable, MERGE, mergeCashback, mergeRows, mergeStaffWithoutPins, mer
 import { applyKegCancel, applyKegSale, resolveKegVolume, withRemaining } from '../lib/kegs';
 import { generateTicketToken, isValidTicketToken, normalizeTicketToken } from '../lib/eventTickets';
 import { computeNetWeight } from '../lib/scale';
-import { cashSummary, closingDifference, validCashAmount, type CashRange } from '../lib/cashRegister';
+import { cashSummary, closingDifference, externalSales, validCashAmount, type CashRange } from '../lib/cashRegister';
 import { normalizePhone, validateCourier, validateDeliveryInput, validateZone, type DeliveryAddressInput } from '../lib/ownDelivery';
 import {
   availableCashback,
@@ -261,9 +262,11 @@ export interface ReviewedChargeInput {
   orderId: UUID;
   nsu: string;
   authorization_code: string;
+  /** Maquininha separada: o valor que está no papel (obrigatório nela; tem de ser o da trava). */
+  receipt_amount?: number;
   card_brand: string | null;
   method?: 'CREDIT' | 'DEBIT' | 'PIX';
-  acquirer?: 'STONE' | 'PAGBANK';
+  acquirer?: 'STONE' | 'PAGBANK' | 'EXTERNAL';
   /** Qual trava da comanda (reviewHoldKey); sem ela, a trava mostrada (a mais antiga). */
   holdKey?: string;
   /** Chave do pagamento quando a reserva foi trocada para a adquirente real (tchefood_reclaim_payment). */
@@ -877,7 +880,8 @@ interface Actions {
    * Fechamento cego: recebe só o que foi contado. Com diferença (sobra ou falta),
    * só fecha com PIN de gerente + motivo (auth); sem auth devolve o erro com a diferença.
    */
-  closeCashSession: (countedCash: number, notes: string | null, auth: ManagerAuthInput | null) => ActionResult<CashSession>;
+  /** machineCounted: total do relatório da maquininha separada (null = o operador fechou sem informar). */
+  closeCashSession: (countedCash: number, notes: string | null, auth: ManagerAuthInput | null, machineCounted?: number | null) => ActionResult<CashSession>;
 
   // Entrega própria
   saveDeliveryZone: (draft: Pick<DeliveryZone, 'name' | 'fee' | 'eta_minutes' | 'active'> & { id?: UUID }) => ActionResult<DeliveryZone>;
@@ -3016,6 +3020,14 @@ export const useTcheStore = create<TcheState>()(
           if (input.payment_id !== undefined && get().payments.some((p) => p.id === input.payment_id)) {
             return fail('Transação duplicada (pagamento já registrado).');
           }
+          // Maquininha separada: só com os números do comprovante, e um comprovante paga uma conta só.
+          if (input.status === 'APPROVED' && input.acquirer === 'EXTERNAL') {
+            if (input.method !== 'CREDIT' && input.method !== 'DEBIT' && input.method !== 'PIX') return fail('Forma de pagamento inválida para a maquininha separada.');
+            const proof = checkExternalReceipt(input.method, { nsu: input.nsu ?? '', authorization_code: input.authorization_code });
+            if (!proof.ok) return fail(proof.error);
+            const used = externalReceiptUsedHere(get().payments, { method: input.method, amount, nsu: proof.nsu, authorization_code: proof.authorization_code, idempotency_key: input.idempotency_key });
+            if (used) return fail(receiptUsedMessage(used, input.method));
+          }
           // Ligado à nuvem: o servidor só aceita pagamento aprovado (fora a Point) com a reserva aberta da mesma
           // chave, forma, credenciadora e valor (TF010). Sem a reserva feita aqui, nem registra.
           const claimBlock = input.status === 'APPROVED' ? claimRequiredBlock(get(), input, amount) : null;
@@ -3172,13 +3184,20 @@ export const useTcheStore = create<TcheState>()(
           const acquirer = hold.acquirer ?? input.acquirer;
           if (method !== 'CREDIT' && method !== 'DEBIT' && method !== 'PIX') return fail('Informe a forma de pagamento que aparece no comprovante.');
           if (acquirer === 'MERCADO_PAGO') return fail(MERCADO_PAGO_MANUAL_ERROR);
-          if (acquirer !== 'STONE' && acquirer !== 'PAGBANK') return fail('Informe a maquininha (Stone ou PagBank) do comprovante.');
+          if (acquirer !== 'STONE' && acquirer !== 'PAGBANK' && acquirer !== 'EXTERNAL') return fail('Informe a maquininha (Stone ou PagBank) do comprovante.');
           if (input.card_brand !== null && !RECEIPT_CARD_BRANDS.includes(input.card_brand)) return fail('Bandeira do cartão inválida.');
-          const proof = checkReceiptProof({ nsu: input.nsu, authorization_code: input.authorization_code });
+          const proof = acquirer === 'EXTERNAL' ? checkExternalReceipt(method, input) : checkReceiptProof({ nsu: input.nsu, authorization_code: input.authorization_code });
           if (!proof.ok) return fail(proof.error);
           // O mesmo comprovante não pode quitar duas contas.
-          const reused = get().payments.find((p) => p.status === 'APPROVED' && p.acquirer === acquirer && p.nsu === proof.nsu);
-          if (reused) return fail(`O NSU ${proof.nsu} já está registrado em outro pagamento. Confira o comprovante.`);
+          if (acquirer === 'EXTERNAL') {
+            // A maquininha separada cobra o que digitarem nela: o valor do papel tem de ser o desta cobrança, até para o gerente.
+            if (typeof input.receipt_amount !== 'number' || !Number.isFinite(input.receipt_amount)) return fail('Informe o valor que está no comprovante.');
+            if (!sameReceiptAmount(input.receipt_amount, hold.amount)) return fail(receiptAmountMessage(input.receipt_amount, hold.amount));
+            const used = externalReceiptUsedHere(get().payments, { method, amount: hold.amount, nsu: proof.nsu, authorization_code: proof.authorization_code, idempotency_key: null });
+            if (used) return fail(receiptUsedMessage(used, method));
+          } else if (get().payments.some((p) => p.status === 'APPROVED' && p.acquirer === acquirer && p.nsu === proof.nsu)) {
+            return fail(`O NSU ${proof.nsu} já está registrado em outro pagamento. Confira o comprovante.`);
+          }
           const amount = round2(hold.amount);
           if (!(amount > 0) || toCents(amount) > toCents(order.remaining_balance)) return fail('Valor da cobrança incerta maior que o saldo restante.');
           const user = currentUser();
@@ -3217,13 +3236,13 @@ export const useTcheStore = create<TcheState>()(
               amount,
               method,
               status: 'APPROVED',
-              terminal_id: hold.terminal_id ?? null,
+              terminal_id: acquirer === 'EXTERNAL' ? null : hold.terminal_id ?? null,
               acquirer,
-              acquirer_cnpj: ACQUIRER_CNPJ[acquirer],
+              acquirer_cnpj: acquirer === 'EXTERNAL' ? null : ACQUIRER_CNPJ[acquirer],
               card_brand: method === 'PIX' ? 'PIX' : input.card_brand,
               nsu: proof.nsu,
               authorization_code: proof.authorization_code,
-              terminal_serial: hold.terminal_serial || null,
+              terminal_serial: acquirer === 'EXTERNAL' ? null : hold.terminal_serial || null,
               idempotency_key: input.registerKey ?? hold.idempotency_key ?? uuid(),
               item_ids: hold.item_ids ?? [],
             });
@@ -3265,7 +3284,9 @@ export const useTcheStore = create<TcheState>()(
           const holdKey = reviewHoldKey(hold);
           // Pendência nativa da Stone: a preparação acima já a encerrou no livro, que não a devolve mais. A trava é a
           // única proteção da conta até o pagamento estar GRAVADO no aparelho: só então ela sai (Codex no PR #75).
-          if (hold.acquirer === 'STONE' && stoneVersionOf(getReviewHoldByKey(holdKey) ?? hold) !== null) {
+          // Maquininha separada: o mesmo. A trava sai do localStorage na hora e o pagamento vai para o IndexedDB depois: o app
+          // fechado entre os dois perderia os dois (GPT, rodada 2 do PR #99, P2-99-R2-01).
+          if (acquirer === 'EXTERNAL' || (hold.acquirer === 'STONE' && stoneVersionOf(getReviewHoldByKey(holdKey) ?? hold) !== null)) {
             const reviewHoldSettled = awaitPersisted().then(
               (saved): 'cleared' | 'not_saved' | 'refused' => (!saved ? 'not_saved' : clearReviewHold(order.id, holdKey, release) ? 'cleared' : 'refused'),
               (): 'not_saved' => 'not_saved',
@@ -6555,7 +6576,7 @@ export const useTcheStore = create<TcheState>()(
           return { ok: true, data: movement };
         },
 
-        closeCashSession: (countedCash, notes, auth) => {
+        closeCashSession: (countedCash, notes, auth, machineCounted) => {
           const user = currentUser();
           if (!user) return fail('Sessão expirada. Faça login novamente.');
           if (!CASH_ROLES.includes(user.role)) return fail('Só caixa, gerente ou proprietário fecha o caixa.');
@@ -6564,6 +6585,12 @@ export const useTcheStore = create<TcheState>()(
           if (!validCashAmount(countedCash, true)) return fail('Informe quanto dinheiro foi contado na gaveta.');
           const ts = nowISO();
           const summary = cashSummary(open, get().payments, get().cashMovements, new Date(ts));
+          // Maquininha separada: a diferença só avisa (o dinheiro está na conta da maquininha, não na gaveta). Loja com a
+          // integrada não manda estes campos.
+          const machine = externalSales(open, get().payments, new Date(ts));
+          const hasMachine = !hasModule(get(), 'tef') || machine.count > 0;
+          const machineValue = machineCounted ?? null;
+          if (hasMachine && machineValue !== null && !validCashAmount(machineValue, true)) return fail('Total da maquininha inválido.');
           const diff = closingDifference(countedCash, summary.expected);
           let log: AuditLog | null = null;
           let managerId: UUID | null = null;
@@ -6599,6 +6626,13 @@ export const useTcheStore = create<TcheState>()(
             difference: diff,
             closing_notes: notes?.trim() || null,
             closing_authorized_by_manager_id: managerId,
+            ...(hasMachine
+              ? {
+                  machine_counted: machineValue === null ? null : round2(machineValue),
+                  machine_expected: machine.amount,
+                  machine_difference: machineValue === null ? null : closingDifference(machineValue, machine.amount),
+                }
+              : {}),
           };
           let stale = false;
           set((s) => {

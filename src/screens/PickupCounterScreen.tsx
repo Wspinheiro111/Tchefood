@@ -8,6 +8,7 @@ import { MONEY_NOT_UNDERSTOOD, parseMoneyInput, parseOptionalMoney } from '../li
 import { FULFILLMENT_LABEL, formatPickupNumber, kioskStage, kioskTableIds, producedItems, brasiliaDate, type KioskStage } from '../lib/kiosk';
 import { chargePickupOrder, finishPaidPickup, printPickupKitchen, printPickupReceipt } from '../lib/pickupCharge';
 import { useTerminalBus, type Chassis } from '../lib/payments/drivers';
+import { EXTERNAL_HINT, EXTERNAL_OTHER_AMOUNT_CODE } from '../lib/payments/externalTerminal';
 import { getReviewHold, subscribeReviewHolds } from '../lib/payments/reviewHolds';
 import { HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StoneRetainedPanel, StuckClaimsPanel, useOrderClaims } from '../components/StuckClaims';
 import { ProductSheet } from '../components/ProductSheet';
@@ -536,12 +537,10 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
   const allItems = useTcheStore((s) => s.orderItems);
   const products = useTcheStore((s) => s.products);
   const items = useMemo(() => allItems.filter((i) => i.order_id === orderId && i.status !== 'CANCELED'), [allItems, orderId]);
-  // Sem maquininha integrada no plano, o caixa recebe em dinheiro.
-  const hasTef = useModule('tef');
+  // Sem maquininha integrada no plano, cobra na maquininha da loja e registra pelo comprovante (chargePickupOrder).
+  const external = !useModule('tef');
   const hasKds = useModule('kds');
-  const [pickedMethod, setMethod] = useState<Method>('CREDIT');
-  const method: Method = hasTef ? pickedMethod : 'CASH';
-  const methods = METHODS.filter((m) => hasTef || m.key === 'CASH');
+  const [method, setMethod] = useState<Method>('CREDIT');
   const [chassis, setChassis] = useState<Chassis>(() => useTerminalBus.getState().chassis);
   const [cashGiven, setCashGiven] = useState('');
   const [busy, setBusy] = useState(false);
@@ -556,14 +555,14 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
   useCheckoutBack(busy, onDone);
 
   // Atalhos da cobrança (desligados com o PIN do gerente ou o comprovante abertos).
-  const keys = useRef({ charge: () => {}, onDone, blocked: false, methods });
+  const keys = useRef({ charge: () => {}, onDone, blocked: false });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = keys.current;
       if (k.blocked) return;
       const pick: Record<string, Method> = { F3: 'CREDIT', F4: 'DEBIT', F6: 'PIX', F7: 'CASH' };
       if (e.key === 'F2') void k.charge();
-      else if (pick[e.key] && k.methods.some((m) => m.key === pick[e.key])) {
+      else if (pick[e.key]) {
         setMethod(pick[e.key]!);
         if (pick[e.key] === 'CASH') setTimeout(() => cashRef.current?.focus(), 0);
       } else if (e.key === 'Escape') k.onDone();
@@ -598,7 +597,7 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
     }
   };
 
-  keys.current = { charge: hold || order.status !== 'PAYING' ? () => {} : charge, onDone, blocked: voidOpen || confirmOpen, methods };
+  keys.current = { charge: hold || order.status !== 'PAYING' ? () => {} : charge, onDone, blocked: voidOpen || confirmOpen || (busy && external) };
 
   if (order.status === 'CLOSED') {
     return (
@@ -628,7 +627,7 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
 
   return (
     <div className={embedded ? 'p-3' : 'mx-auto max-w-xl px-3 pb-10 pt-3'}>
-      <ShortcutBar items={PDV_SHORTCUTS.checkout.filter(([k]) => hasTef || !['F3', 'F4', 'F6'].includes(k))} />
+      <ShortcutBar items={PDV_SHORTCUTS.checkout} />
       <div className="mb-3 rounded-2xl border border-slate-200 bg-surface p-3">
         <div className="mb-2 flex items-baseline justify-between">
           <div>
@@ -653,8 +652,8 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
 
       <StuckClaimsPanel claims={claims} excludeKeys={[hold?.idempotency_key]} label={`Senha ${number}`} onReleased={refreshClaims} />
       <StoneRetainedPanel orderId={orderId} label={`Senha ${number}`} onReleased={refreshClaims} />
-      <div className={`mb-3 grid gap-2 ${methods.length > 1 ? 'grid-cols-4' : 'grid-cols-1'}`}>
-        {methods.map((m) => (
+      <div className="mb-3 grid grid-cols-4 gap-2">
+        {METHODS.map((m) => (
           <button key={m.key} onClick={() => setMethod(m.key)} className={`flex min-h-touch-lg flex-col items-center justify-center gap-1 rounded-xl text-sm font-bold ${method === m.key ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
             <m.icon className="h-5 w-5" /> {m.label}
             <kbd className="hidden text-[9px] font-mono text-slate-500 lg:block">{METHOD_KEY[m.key]}</kbd>
@@ -663,6 +662,8 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
       </div>
       {method === 'CASH' ? (
         <input ref={cashRef} inputMode="decimal" value={cashGiven} onChange={(e) => setCashGiven(e.target.value.replace(/[^\d.,]/g, ''))} placeholder="Valor recebido (para troco)" className="mb-3 min-h-touch-lg w-full rounded-xl border border-slate-300 bg-base px-3 text-lg outline-none focus:border-ouro" />
+      ) : external ? (
+        <p className="mb-3 border border-slate-200 bg-surface p-3 text-sm text-slate-700">{EXTERNAL_HINT}</p>
       ) : (
         <div className="mb-3 grid grid-cols-2 gap-2">
           <button onClick={() => setChassis('STONE')} className={`min-h-touch-lg rounded-xl font-bold ${chassis === 'STONE' ? 'bg-stone text-white' : 'bg-base'}`}>SmartPOS Stone</button>
@@ -673,7 +674,7 @@ function PickupCheckout({ orderId, onDone, embedded = false }: { orderId: string
       {hold ? (
         <div className="mb-3 rounded-2xl border-2 border-ouro bg-ouro/10 p-3 text-sm">
           <p className="mb-2 font-bold text-brasa">{hold.reason}</p>
-          <p className="mb-2">Confira no extrato da maquininha se {formatBRL(hold.amount)} foi cobrado antes de receber de novo, em qualquer forma de pagamento. Se a maquininha mostra a transação aprovada, não cobre de novo: guarde o comprovante e chame o gerente.</p>
+          {hold.code !== EXTERNAL_OTHER_AMOUNT_CODE && <p className="mb-2">Confira no extrato da maquininha se {formatBRL(hold.amount)} foi cobrado antes de receber de novo, em qualquer forma de pagamento. Se a maquininha mostra a transação aprovada, não cobre de novo: guarde o comprovante e chame o gerente.</p>}
           {isRefundHold(hold) ? (
             <RefundedAtTerminalButton hold={hold} label={`Senha ${number}`} size="md" onCleared={() => setHold(getReviewHold(orderId))} />
           ) : (

@@ -7,6 +7,7 @@ import { HelpCenter, searchArticles } from '../screens/HelpCenter';
 import { useBackOfficeTabs } from '../screens/BackOffice';
 import { BACKOFFICE_HELP, HELP_ARTICLES } from '../lib/help/articles';
 import { CATEGORIES } from '../lib/help/types';
+import { modulesOfPlan, PLANS } from '../lib/plans/modules';
 import { useTcheStore } from '../store/useTcheStore';
 import type { StaffUser, UserRole } from '../types';
 
@@ -115,10 +116,24 @@ describe('tela', () => {
 
   it('todo artigo renderiza sem erro', () => {
     for (const a of HELP_ARTICLES) {
+      // Artigo de quem não tem a função: abre no plano que não a inclui.
+      act(() => useTcheStore.getState().setDemoPlan(a.withoutModule ? PLANS.find((p) => !modulesOfPlan(p.id).includes(a.withoutModule!))!.id : null));
       const { unmount } = render(<HelpCenter onClose={() => undefined} />);
       fireEvent.click(screen.getByText(a.title, { selector: 'span' }));
       expect(screen.getByRole('heading', { level: 2, name: a.title })).toBeTruthy();
       unmount();
     }
+    act(() => useTcheStore.getState().setDemoPlan(null));
+  });
+
+  it('o passo a passo da maquininha separada só aparece no plano sem a integrada', () => {
+    const title = 'Cartão e Pix na maquininha da loja';
+    for (const [plan, shown] of [['bistro', true], ['salao-pro', false], [null, false]] as const) {
+      act(() => useTcheStore.getState().setDemoPlan(plan));
+      const { unmount } = render(<HelpCenter onClose={() => undefined} />);
+      expect(screen.queryAllByText(title, { selector: 'span' }).length > 0, String(plan)).toBe(shown);
+      unmount();
+    }
+    act(() => useTcheStore.getState().setDemoPlan(null));
   });
 });

@@ -57,6 +57,8 @@ export interface HelpArticle {
   audience: ReadonlyArray<Audience> | 'ALL';
   /** Só aparece quando o plano da loja tem ao menos um destes módulos. */
   modules?: ReadonlyArray<ModuleId>;
+  /** Só aparece quando o plano da loja NÃO tem este módulo (o passo a passo de quem não tem a função). */
+  withoutModule?: ModuleId;
   blocks: HelpBlock[];
   related?: string[];
 }

@@ -120,6 +120,13 @@ describe('payload NFC-e', () => {
 
   it('nunca atribui CNPJ do PagBank a adquirente que não é PagBank', () => {
     expect(paymentGroup(card({ acquirer: 'MOCK', acquirer_cnpj: null }))).toMatchObject({ tipo_integracao: 2 });
+    // Maquininha separada: tem NSU e autorização digitados, mas não passou pelo sistema. Nunca sai como integrado.
+    for (const method of ['CREDIT', 'DEBIT', 'PIX'] as const) {
+      const g = paymentGroup(card({ acquirer: 'EXTERNAL', acquirer_cnpj: null, card_brand: null, method }));
+      expect(g).toMatchObject({ tipo_integracao: 2 });
+      expect(g).not.toHaveProperty('numero_autorizacao');
+      expect(g).not.toHaveProperty('cnpj_credenciadora');
+    }
     expect(paymentGroup(card({ acquirer: 'MOCK' })).cnpj_credenciadora).toBeUndefined();
     // Stone gravado com CNPJ do PagBank: incoerente, não integra.
     expect(paymentGroup(card({ acquirer: 'STONE', acquirer_cnpj: ACQUIRER_CNPJ.PAGBANK }))).toMatchObject({ tipo_integracao: 2 });

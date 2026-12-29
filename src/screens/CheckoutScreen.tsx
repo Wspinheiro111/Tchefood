@@ -7,7 +7,7 @@ import { MONEY_NOT_UNDERSTOOD, parseOptionalMoney } from '../lib/moneyInput';
 import { acknowledgeStoneCharge, acknowledgeStoneChargeChecked, stoneAckProceeds, STONE_RESULT_CHANGED, STONE_RESULT_CHANGED_MESSAGE, createDriver, deviceChassis, useTerminalBus, type Chassis, type ChargeRequest, type IPaymentTerminalDriver } from '../lib/payments/drivers';
 import { cardReceiptLines, conferenceLines } from '../lib/receipts';
 import { uuid } from '../lib/ids';
-import { getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
+import { clearReviewHold, getReviewHold, setReviewHold, subscribeReviewHolds, type ReviewHold, holdAcquirer } from '../lib/payments/reviewHolds';
 import { Btn, Stepper, toast, useCheckoutBack } from '../components/ui';
 import { NfceViewer } from './NfceViewer';
 import { ReviewCapture } from '../components/ReviewCapture';
@@ -18,8 +18,9 @@ import { fetchPointReservation } from '../lib/sync/cloudPull';
 import { freshCloudConfig } from '../lib/sync/useCloudSync';
 import { declineMessage, pointCodeText } from '../lib/payments/pointTexts';
 import { forgetPointChargeHere, isPointChargeHere, rememberPointChargeHere } from '../lib/payments/pointChargesHere';
-import { requirePaymentClaim, type ClaimAcquirer, type ClaimMethod } from '../lib/payments/paymentClaim';
+import { claimAcquirerOf, requirePaymentClaim, type ClaimAcquirer, type ClaimMethod } from '../lib/payments/paymentClaim';
 import { startPaymentClaim, type ClaimHandle } from '../lib/payments/claimFlow';
+import { EXTERNAL_HINT, EXTERNAL_HOLD_NOT_STORED, EXTERNAL_OTHER_AMOUNT_CODE, holdExternalCharge } from '../lib/payments/externalTerminal';
 import { HOLD_BLOCKS_ALL, holdBlocksCash, HoldNotChargedButton, isRefundHold, RefundedAtTerminalButton, StoneRetainedPanel, StuckClaimsPanel } from '../components/StuckClaims';
 import type { CloudPaymentClaim } from '../lib/sync/cloudPull';
 import { PointReviewSheet, type PointReviewTarget } from '../components/PointReviewSheet';
@@ -105,9 +106,9 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
   const [peopleLeft, setPeopleLeft] = useState(order?.customer_count ?? 1);
   const [freeRaw, setFreeRaw] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
-  const [pickedMethod, setMethod] = useState<Method>('CREDIT');
-  // Sem maquininha integrada no plano, o caixa recebe em dinheiro.
-  const method: Method = hasTef ? pickedMethod : 'CASH';
+  const [method, setMethod] = useState<Method>('CREDIT');
+  // Sem maquininha integrada no plano, o cartão e o Pix são cobrados na maquininha da loja e registrados pelo comprovante.
+  const external = !hasTef;
   const [opMode, setOpMode] = useState<OperationMode>(s.terminals.length === 0 ? 'SMARTPOS_EMBEDDED' : s.tenant.default_mode);
   const [terminalId, setTerminalId] = useState<string>(s.terminals.find((t) => t.online)?.id ?? '');
   const [chassis, setChassis] = useState<Chassis>(deviceChassis);
@@ -241,7 +242,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
       const lines = cardReceiptLines({ tenant: s.tenant, payment, tableLabel: table.label, maskedPan: pan });
       driver.print(lines).catch(() => toast.error('Comprovante não impresso. Reimprima pela maquininha.'));
     }
-    toast.success(`${formatBRL(payment.amount)} aprovado${payment.authorization_code ? ` · cAut ${payment.authorization_code}` : ''}`);
+    toast.success(`${formatBRL(payment.amount)} aprovado${payment.authorization_code && payment.method !== 'PIX' ? ` · cAut ${payment.authorization_code}` : ''}`);
     if (mode === 'EQUAL') setPeopleLeft((n) => Math.max(1, n - 1));
     setSelected([]);
     setFreeRaw('');
@@ -300,8 +301,9 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
     }
 
     if (reviewHold) return toast.error('Há uma cobrança sem confirmação. Confira o extrato da maquininha antes de cobrar de novo.');
-    if (opMode === 'TEF_POS_WIRELESS' && (!terminal || !terminal.online)) return toast.error('Selecione uma maquininha online.');
-    const driver = createDriver({ terminal: opMode === 'TEF_POS_WIRELESS' ? terminal : null, chassis: opMode === 'TEF_POS_WIRELESS' ? (terminal?.acquirer === 'PAGBANK' ? 'PAGBANK' : 'STONE') : chassis, mode: opMode, demoStore: isDemoStore(useTcheStore.getState()) });
+    const wireless = !external && opMode === 'TEF_POS_WIRELESS';
+    if (wireless && (!terminal || !terminal.online)) return toast.error('Selecione uma maquininha online.');
+    const driver = createDriver({ external, terminal: opMode === 'TEF_POS_WIRELESS' ? terminal : null, chassis: opMode === 'TEF_POS_WIRELESS' ? (terminal?.acquirer === 'PAGBANK' ? 'PAGBANK' : 'STONE') : chassis, mode: opMode, demoStore: isDemoStore(useTcheStore.getState()) });
     // Sem maquininha de verdade: nada é reservado, travado nem registrado como recusa.
     const unavailable = driver.chargeUnavailable?.();
     if (unavailable) return toast.error(unavailable);
@@ -313,11 +315,15 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
     const viaPoint = driver.acquirer === 'MERCADO_PAGO';
     const claimed = needsClaim && !viaPoint;
     try {
-      if (claimed && !(await claim(method, driver.acquirer === 'PAGBANK' ? 'PAGBANK' : 'STONE'))) return;
-      if (opMode === 'TEF_POS_WIRELESS') toast.info(`Cobrança de ${formatBRL(amount)} enviada para ${terminal?.name} (${terminal?.serial_number}).`);
+      if (claimed && !(await claim(method, claimAcquirerOf(driver.acquirer)))) return;
+      if (wireless) toast.info(`Cobrança de ${formatBRL(amount)} enviada para ${terminal?.name} (${terminal?.serial_number}).`);
       if (viaPoint) {
         rememberPointChargeHere(idempotency_key, orderId);
         setPointCharge({ driver, requestId: req.request_id, idempotencyKey: idempotency_key });
+      }
+      if (external && !holdExternalCharge({ order_id: orderId, amount, method, idempotency_key, item_ids: itemIds })) {
+        noCharge(EXTERNAL_HOLD_NOT_STORED);
+        return toast.error(EXTERNAL_HOLD_NOT_STORED);
       }
       const result = await driver.charge(req);
       if (result.status === 'MANUAL_REVIEW') {
@@ -356,6 +362,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         }
         // Nada cobrado: a reserva sai.
         noCharge(`Maquininha recusou: ${result.reason}`);
+        if (external) clearReviewHold(orderId, idempotency_key);
         toast.error(`${declineMessage(result.reason).text}`);
         return;
       }
@@ -401,6 +408,8 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
         toast.alert(`${STONE_RESULT_CHANGED_MESSAGE}`);
         return;
       }
+      // A trava só sai com o pagamento já gravado no aparelho.
+      if (external && (await awaitPersisted())) clearReviewHold(orderId, idempotency_key);
       afterApproved(r.data.payment, r.data.closed, result.masked_pan, driver);
     } catch (e) {
       // Fim desconhecido: a reserva (se houver) fica no servidor e aparece na lista de reservas presas.
@@ -581,8 +590,8 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
       <CashbackRedeem orderId={orderId} />
 
       {/* Forma de pagamento */}
-      <div className={`mb-3 grid gap-2 ${hasTef ? 'grid-cols-4' : 'grid-cols-1'}`}>
-        {(Object.keys(METHOD_META) as Method[]).filter((m) => hasTef || m === 'CASH').map((m) => {
+      <div className="mb-3 grid grid-cols-4 gap-2">
+        {(Object.keys(METHOD_META) as Method[]).map((m) => {
           const Icon = METHOD_META[m].icon;
           return (
             <button key={m} onClick={() => setMethod(m)} className={`flex min-h-touch-lg flex-col items-center justify-center rounded-xl text-sm font-bold ${method === m ? 'bg-ouro text-slate-950' : 'bg-surface text-slate-700'}`}>
@@ -599,6 +608,8 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
           {Number.isNaN(cashGivenValue) && <p className="mt-2 text-sm text-rose-600">{MONEY_NOT_UNDERSTOOD}</p>}
           {change > 0 && <p className="mt-2 text-lg font-bold text-verde">Troco: {formatBRL(change)}</p>}
         </div>
+      ) : external ? (
+        <p className="mb-3 rounded-2xl border border-slate-200 bg-surface p-4 text-sm text-slate-700">{EXTERNAL_HINT}</p>
       ) : (
         <div className="mb-3 rounded-2xl border border-slate-200 bg-surface p-4">
           <div className="mb-3 grid grid-cols-2 gap-2">
@@ -633,7 +644,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
             Cobrança de {formatBRL(reviewHold.amount)} sem confirmação{pointCodeText(reviewHold.code) ? `: ${pointCodeText(reviewHold.code)}` : ''}
             {reviewHold.code && <span className="ml-1 text-xs font-normal text-slate-500">código {reviewHold.code}</span>}
           </div>
-          <p className="mb-3 text-slate-800">{reviewHold.reason} Se a maquininha mostra a transação aprovada, não cobre de novo: o gerente registra pelo comprovante. Se não houve cobrança, libere abaixo.</p>
+          <p className="mb-3 text-slate-800">{reviewHold.reason}{reviewHold.code === EXTERNAL_OTHER_AMOUNT_CODE ? '' : ' Se a maquininha mostra a transação aprovada, não cobre de novo: o gerente registra pelo comprovante. Se não houve cobrança, libere abaixo.'}</p>
           {isRefundHold(reviewHold) ? (
             // Reserva liberada: o comprovante não entra (o servidor recusaria); só o estorno com PIN de gerente.
             <RefundedAtTerminalButton hold={reviewHold} label={table.label} onCleared={() => setReviewHoldState(getReviewHold(orderId))} />
@@ -665,7 +676,7 @@ export function CheckoutScreen({ orderId, onBack, onClosed }: { orderId: string;
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_2fr]">
         <Btn variant="secondary" size="lg" onClick={printPreview}>Prévia de conferência</Btn>
         <Btn variant="success" size="lg" disabled={!amountValid || busy || justPaid !== null || trayPending || cloudBlocked || (reviewHold !== null && (method !== 'CASH' || holdBlocksCash(orderId)))} onClick={charge}>
-          {busy ? (method === 'CASH' ? 'Confirmando com o servidor…' : 'Aguardando maquininha…') : justPaid !== null ? `Recebido ${formatBRL(justPaid)}` : `${method === 'CASH' ? 'Receber' : opMode === 'TEF_POS_WIRELESS' ? 'Enviar para maquininha' : 'Cobrar na SmartPOS'} ${formatBRL(amount)}`}
+          {busy ? (method === 'CASH' ? 'Confirmando com o servidor…' : 'Aguardando maquininha…') : justPaid !== null ? `Recebido ${formatBRL(justPaid)}` : `${method === 'CASH' ? 'Receber' : external ? 'Cobrar' : opMode === 'TEF_POS_WIRELESS' ? 'Enviar para maquininha' : 'Cobrar na SmartPOS'} ${formatBRL(amount)}`}
         </Btn>
       </div>
       {pointCharge && (

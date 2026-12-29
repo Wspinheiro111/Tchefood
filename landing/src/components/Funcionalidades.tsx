@@ -71,7 +71,7 @@ export default function Funcionalidades() {
                       <SeloStatus status={f.status} />
                     </div>
                     <p className="mt-2 flex-1 text-sm leading-relaxed text-slate-600">{f.texto}</p>
-                    <p className="mt-3 border-t border-borda pt-2 text-xs font-medium text-slate-700">{rotuloPlano(f.plano)}</p>
+                    <p className="mt-3 border-t border-borda pt-2 text-xs font-medium text-slate-700">{rotuloPlano(f.plano, f.soNestePlano)}</p>
                   </li>
                 ))}
               </ul>

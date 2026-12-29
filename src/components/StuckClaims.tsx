@@ -15,6 +15,8 @@ import { rememberServerReservation } from '../lib/payments/pointReservation';
 import { confirmClaimRefunded } from '../lib/payments/claimFlow';
 import { listStoneRetained, releaseStoneRisk, reportStoneSettled, STONE_RETURN_NOT_COVERED, STONE_VALUE_RETAINED, stoneCentralTarget, syncStoneCentral, type StoneRetained } from '../lib/payments/stoneCentral';
 import { STONE_RETURN_AFTER_RELEASE, stoneExaminedOf, stoneRefusalMessage, stoneRefusedByNewReturn, type StoneExamined } from '../lib/payments/drivers';
+import { EXTERNAL_INTERRUPTED_CODE, EXTERNAL_OTHER_AMOUNT_CODE } from '../lib/payments/externalTerminal';
+import { ALREADY_REGISTERED, externalHoldRegistered, settleRegisteredExternalHolds } from '../lib/payments/externalRecovery';
 
 /** Hora no horário de Brasília (o servidor também fala nesse horário). */
 export function brasiliaTime(ms: number): string {
@@ -73,7 +75,7 @@ export const RELEASE_NOT_FOUND = 'Não havia reserva no servidor para este pagam
 export const RELEASE_CLAIM_WARNING =
   'Use só se o pagamento NÃO aconteceu: nenhum dinheiro foi recebido e a maquininha não mostra aprovação. Liberar devolve o valor ao saldo livre da conta.';
 
-const ACQUIRER_LABEL: Record<string, string> = { CASH_DESK: 'Dinheiro', STONE: 'Stone', PAGBANK: 'PagBank' };
+const ACQUIRER_LABEL: Record<string, string> = { CASH_DESK: 'Dinheiro', STONE: 'Stone', PAGBANK: 'PagBank', EXTERNAL: 'Maquininha separada' };
 const METHOD_LABEL: Record<string, string> = { CASH: 'Dinheiro', CREDIT: 'Crédito', DEBIT: 'Débito', PIX: 'Pix' };
 
 interface ReleaseProps {
@@ -431,6 +433,9 @@ function stoneEvidenceApproved(evidence: Record<string, string> | null | undefin
 /** A trava traz sinal de aprovação na maquininha. */
 export function holdHasApprovalEvidence(hold: Pick<ReviewHold, 'code'> & Partial<Pick<ReviewHold, 'acquirer' | 'evidence'>>): boolean {
   if (APPROVAL_EVIDENCE.has(hold.code) || hold.code.includes('APPROVED')) return true;
+  // Maquininha separada interrompida: a resposta do operador pode ter se perdido (não coube no aparelho), então a trava não
+  // prova que nada foi cobrado.
+  if (hold.acquirer === 'EXTERNAL' && hold.code === EXTERNAL_INTERRUPTED_CODE) return true;
   return hold.acquirer === 'STONE' && stoneEvidenceApproved(hold.evidence);
 }
 
@@ -537,6 +542,13 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
     riskFreed.current = r.ok;
   };
   const onClick = () => {
+    // O pagamento desta cobrança já está na conta (o app fechou antes de tirar a trava): soltar a reserva faria o servidor recusá-lo.
+    if (externalHoldRegistered(hold)) {
+      return void settleRegisteredExternalHolds().then(() => {
+        toast.info(ALREADY_REGISTERED);
+        if (!getReviewHoldByKey(holdKey)) onCleared();
+      });
+    }
     examined.current = stoneExaminedOf(hold);
     riskFreed.current = false;
     // A política da trava é perguntada ANTES de qualquer passo no servidor: reserva nenhuma é liberada se a trava local
@@ -551,13 +563,13 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
   };
   return (
     <>
-      <Btn variant="secondary" size={size} block disabled={busy} onClick={onClick}>{busy ? 'Liberando…' : 'Conferi no extrato: não foi cobrado'}</Btn>
+      <Btn variant="secondary" size={size} block disabled={busy} onClick={onClick}>{busy ? 'Liberando…' : hold.code === EXTERNAL_OTHER_AMOUNT_CODE ? 'Cancelei a venda na maquininha: liberar' : 'Conferi no extrato: não foi cobrado'}</Btn>
       {needsClaim && key && (
         <ReleaseClaimSheet
           open={open}
           onClose={() => setOpen(false)}
           claimKey={key}
-          title="Não foi cobrado: liberar a reserva"
+          title={hold.code === EXTERNAL_OTHER_AMOUNT_CODE ? 'Venda cancelada na maquininha: liberar a reserva' : 'Não foi cobrado: liberar a reserva'}
           summary={<span>{label} · {formatBRL(hold.amount)}</span>}
           beforeRelease={prepareWithManager}
           afterRelease={freeRisk}

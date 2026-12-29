@@ -89,7 +89,8 @@ export interface ProductRow {
 }
 
 export type PaymentMethod = 'CREDIT' | 'DEBIT' | 'PIX' | 'VOUCHER' | 'CASH';
-export type Acquirer = 'STONE' | 'PAGBANK' | 'MERCADO_PAGO' | 'MOCK' | 'CASH_DESK';
+/** EXTERNAL: maquininha separada (o operador digita os números do comprovante). Nunca é pagamento integrado na nota. */
+export type Acquirer = 'STONE' | 'PAGBANK' | 'MERCADO_PAGO' | 'MOCK' | 'CASH_DESK' | 'EXTERNAL';
 
 export interface PaymentRow {
   id: string;

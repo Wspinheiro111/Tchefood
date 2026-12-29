@@ -5,7 +5,7 @@ import { isDemoStore, isManagerRole, isRealFiscalStore, selectCan, selectCurrent
 import { ReportHeader } from '../components/Brand';
 import { formatBRL, toCents } from '../lib/money';
 import { kegStatus } from '../lib/kegs';
-import { AUDIT_LABEL, declinedInShift, formatShiftStart, loadServerPointPayments, reconciliationMovements, shiftKpis, waiterSplit, whatsappAlertText, type ShiftPeriod } from '../lib/reports';
+import { AUDIT_LABEL, declinedInShift, formatShiftStart, loadServerPointPayments, RECON_LABEL, reconciliationMovements, shiftKpis, waiterSplit, whatsappAlertText, type ShiftPeriod } from '../lib/reports';
 import { listPointPayments, listPointRefunds, type ServerPointPayment } from '../lib/payments/pointPaymentsServer';
 import { PointRefunds, RefundReopenedOrders } from '../components/PointRefund';
 import { useShiftPeriod } from '../lib/useShiftStart';
@@ -209,8 +209,8 @@ export function Dashboard() {
           <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Entradas por adquirente</div>
           {recon.map((r) => (
             <div key={r.acquirer} className="mb-2">
-              <div className="flex justify-between text-sm"><span>{r.acquirer === 'CASH_DESK' ? 'Dinheiro / Caixa' : r.acquirer === 'STONE' ? 'Stone' : r.acquirer === 'MERCADO_PAGO' ? 'Mercado Pago' : 'PagBank'}</span><span className="tabular-nums">{formatBRL(r.total)}</span></div>
-              <div className="h-3 rounded-full bg-base"><div className={`h-3 rounded-full ${r.acquirer === 'STONE' ? 'bg-stone' : r.acquirer === 'PAGBANK' ? 'bg-pagbank' : r.acquirer === 'MERCADO_PAGO' ? 'bg-sky-500' : 'bg-slate-400'}`} style={{ width: `${(Math.max(0, r.total) / max) * 100}%` }} /></div>
+              <div className="flex justify-between text-sm"><span>{RECON_LABEL[r.acquirer]}</span><span className="tabular-nums">{formatBRL(r.total)}</span></div>
+              <div className="h-3 rounded-full bg-base"><div className={`h-3 rounded-full ${r.acquirer === 'STONE' ? 'bg-stone' : r.acquirer === 'PAGBANK' ? 'bg-pagbank' : r.acquirer === 'MERCADO_PAGO' ? 'bg-sky-500' : r.acquirer === 'EXTERNAL' ? 'bg-slate-700' : 'bg-slate-400'}`} style={{ width: `${(Math.max(0, r.total) / max) * 100}%` }} /></div>
             </div>
           ))}
         </div>
@@ -218,8 +218,6 @@ export function Dashboard() {
     </div>
   );
 }
-
-const ACQUIRER_NAME = { STONE: 'Stone', PAGBANK: 'PagBank', MERCADO_PAGO: 'Mercado Pago', CASH_DESK: 'Dinheiro / Caixa' } as const;
 
 type ServerRefunds = { state: 'IDLE' | 'LOADING' | 'FAILED' } | { state: 'LOADED'; items: ServerPointPayment[]; loadedAt: Date };
 
@@ -315,8 +313,8 @@ export function Reconciliation({ onOpenCheckout }: { onOpenCheckout?: (orderId: 
             {rows.map((r) => (
               <tr key={r.acquirer} className="border-t border-slate-200">
                 <td className="p-3">
-                  <div className="font-bold">{ACQUIRER_NAME[r.acquirer]}</div>
-                  <div className="text-xs text-slate-500">{r.cnpj ? `CNPJ ${r.cnpj.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5')}` : 'Gaveta do caixa'}</div>
+                  <div className="font-bold">{RECON_LABEL[r.acquirer]}</div>
+                  <div className="text-xs text-slate-500">{r.cnpj ? `CNPJ ${r.cnpj.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5')}` : r.acquirer === 'EXTERNAL' ? 'Registrada pelo comprovante' : 'Gaveta do caixa'}</div>
                 </td>
                 {methods.map((m) => <td key={m} className="p-3 text-right tabular-nums">{cell(r.byMethod[m])}</td>)}
                 <td className="p-3 text-right tabular-nums" data-testid={`recon-gross-${r.acquirer}`}>{formatBRL(r.gross)}</td>
@@ -342,7 +340,7 @@ export function Reconciliation({ onOpenCheckout }: { onOpenCheckout?: (orderId: 
           <div className="flex justify-between font-bold"><span>Estorno sem data confirmada</span><span className="tabular-nums text-rose-600">−{formatBRL(recon.undatedRefunds.total)} ({recon.undatedRefunds.count})</span></div>
           <p className="mt-1 text-xs text-slate-500">Estornados sem a data do estorno no servidor: não entram no líquido de turno nenhum. Confira a data no extrato da adquirente.</p>
           {recon.undatedRefunds.payments.map((p) => (
-            <div key={p.id} className="text-slate-500">venda {new Date(p.created_at).toLocaleString('pt-BR')} · {ACQUIRER_NAME[p.acquirer === 'STONE' || p.acquirer === 'PAGBANK' || p.acquirer === 'MERCADO_PAGO' ? p.acquirer : 'CASH_DESK']} · NSU {p.nsu ?? '—'} · {formatBRL(p.amount)}</div>
+            <div key={p.id} className="text-slate-500">venda {new Date(p.created_at).toLocaleString('pt-BR')} · {RECON_LABEL[p.acquirer]} · NSU {p.nsu ?? '—'} · {formatBRL(p.amount)}</div>
           ))}
         </div>
       )}
