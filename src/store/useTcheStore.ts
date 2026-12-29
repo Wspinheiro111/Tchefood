@@ -3284,7 +3284,9 @@ export const useTcheStore = create<TcheState>()(
           const holdKey = reviewHoldKey(hold);
           // Pendência nativa da Stone: a preparação acima já a encerrou no livro, que não a devolve mais. A trava é a
           // única proteção da conta até o pagamento estar GRAVADO no aparelho: só então ela sai (Codex no PR #75).
-          if (hold.acquirer === 'STONE' && stoneVersionOf(getReviewHoldByKey(holdKey) ?? hold) !== null) {
+          // Maquininha separada: o mesmo. A trava sai do localStorage na hora e o pagamento vai para o IndexedDB depois: o app
+          // fechado entre os dois perderia os dois (GPT, rodada 2 do PR #99, P2-99-R2-01).
+          if (acquirer === 'EXTERNAL' || (hold.acquirer === 'STONE' && stoneVersionOf(getReviewHoldByKey(holdKey) ?? hold) !== null)) {
             const reviewHoldSettled = awaitPersisted().then(
               (saved): 'cleared' | 'not_saved' | 'refused' => (!saved ? 'not_saved' : clearReviewHold(order.id, holdKey, release) ? 'cleared' : 'refused'),
               (): 'not_saved' => 'not_saved',

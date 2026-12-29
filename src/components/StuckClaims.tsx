@@ -15,7 +15,8 @@ import { rememberServerReservation } from '../lib/payments/pointReservation';
 import { confirmClaimRefunded } from '../lib/payments/claimFlow';
 import { listStoneRetained, releaseStoneRisk, reportStoneSettled, STONE_RETURN_NOT_COVERED, STONE_VALUE_RETAINED, stoneCentralTarget, syncStoneCentral, type StoneRetained } from '../lib/payments/stoneCentral';
 import { STONE_RETURN_AFTER_RELEASE, stoneExaminedOf, stoneRefusalMessage, stoneRefusedByNewReturn, type StoneExamined } from '../lib/payments/drivers';
-import { EXTERNAL_OTHER_AMOUNT_CODE } from '../lib/payments/externalTerminal';
+import { EXTERNAL_INTERRUPTED_CODE, EXTERNAL_OTHER_AMOUNT_CODE } from '../lib/payments/externalTerminal';
+import { ALREADY_REGISTERED, externalHoldRegistered, settleRegisteredExternalHolds } from '../lib/payments/externalRecovery';
 
 /** Hora no horário de Brasília (o servidor também fala nesse horário). */
 export function brasiliaTime(ms: number): string {
@@ -432,6 +433,9 @@ function stoneEvidenceApproved(evidence: Record<string, string> | null | undefin
 /** A trava traz sinal de aprovação na maquininha. */
 export function holdHasApprovalEvidence(hold: Pick<ReviewHold, 'code'> & Partial<Pick<ReviewHold, 'acquirer' | 'evidence'>>): boolean {
   if (APPROVAL_EVIDENCE.has(hold.code) || hold.code.includes('APPROVED')) return true;
+  // Maquininha separada interrompida: a resposta do operador pode ter se perdido (não coube no aparelho), então a trava não
+  // prova que nada foi cobrado.
+  if (hold.acquirer === 'EXTERNAL' && hold.code === EXTERNAL_INTERRUPTED_CODE) return true;
   return hold.acquirer === 'STONE' && stoneEvidenceApproved(hold.evidence);
 }
 
@@ -538,6 +542,13 @@ export function HoldNotChargedButton({ hold, label, onCleared, size = 'lg' }: Ho
     riskFreed.current = r.ok;
   };
   const onClick = () => {
+    // O pagamento desta cobrança já está na conta (o app fechou antes de tirar a trava): soltar a reserva faria o servidor recusá-lo.
+    if (externalHoldRegistered(hold)) {
+      return void settleRegisteredExternalHolds().then(() => {
+        toast.info(ALREADY_REGISTERED);
+        if (!getReviewHoldByKey(holdKey)) onCleared();
+      });
+    }
     examined.current = stoneExaminedOf(hold);
     riskFreed.current = false;
     // A política da trava é perguntada ANTES de qualquer passo no servidor: reserva nenhuma é liberada se a trava local

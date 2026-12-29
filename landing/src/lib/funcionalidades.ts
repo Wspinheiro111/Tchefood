@@ -223,7 +223,7 @@ export const GRUPOS_FUNCOES: GrupoFuncoes[] = [
       {
         titulo: NOME_MAQUININHA_SEPARADA,
         texto:
-          'Cobre na maquininha que você já tem e registre o número do comprovante. O mesmo comprovante não paga duas contas e, no fechamento, o caixa confere o total com o relatório da maquininha.',
+          'Cobre na maquininha que você já tem e registre o número do comprovante. O sistema confere se o comprovante já foi registrado e, no fechamento, o caixa confere o total com o relatório da maquininha.',
         plano: 'bistro',
         soNestePlano: true,
         status: 'pronto',

@@ -254,6 +254,7 @@ describe.skipIf(!target)('maquininha separada no banco real', () => {
 
   it.each<[string, Pay, Pay]>([
     ['cartão, mesmos números', { nsu: '000701', auth: 'R70001' }, { nsu: '000701', auth: 'R70001' }],
+    ['cartão, NSU e autorização trocados de campo no segundo', { nsu: '000707', auth: '770007' }, { nsu: '770007', auth: '000707', method: 'DEBIT' }],
     ['um registra como cartão e o outro como Pix', { nsu: '000703', auth: 'R70003' }, { method: 'PIX', nsu: '000703', auth: null }],
     ['um registra como Pix e o outro como cartão', { method: 'PIX', nsu: '000704', auth: null }, { nsu: '000704', auth: 'R70004' }],
     // NSU diferentes: uma trava por número deixaria os dois passarem.

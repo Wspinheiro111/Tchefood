@@ -13,7 +13,7 @@ import { fetchPointReservation } from '../lib/sync/cloudPull';
 import { freshCloudConfig } from '../lib/sync/useCloudSync';
 import { requirePaymentClaim } from '../lib/payments/paymentClaim';
 import { checkReceiptProof } from '../lib/payments/terminalGuard';
-import { cleanReceiptNumber, EMPTY_RECEIPT, externalReceiptUsedOnServer, readTypedReceipt, receiptUsedMessage, type TypedReceipt } from '../lib/payments/externalReceipt';
+import { cleanReceiptNumber, EMPTY_RECEIPT, externalReceiptUsedOnServer, readTypedReceipt, receiptFilled, receiptUsedMessage, type TypedReceipt } from '../lib/payments/externalReceipt';
 import { EXTERNAL_OTHER_AMOUNT_CODE } from '../lib/payments/externalTerminal';
 import { ExternalReceiptFields } from './ExternalReceiptFields';
 import { formatBRL } from '../lib/money';
@@ -213,7 +213,7 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
     toast.success(`${formatBRL(res.data.payment.amount)} registrado pelo comprovante · NSU ${res.data.payment.nsu}`);
     toast.alert('Registrado em audit_logs e alerta enviado ao WhatsApp do proprietário.');
     if (res.data.reviewHoldKept) toast.alert(`Pagamento registrado, mas a trava continua: ${stoneRefusalMessage()}`);
-    // Pendência nativa da Stone: a trava só sai com o pagamento gravado no aparelho; se não saiu, a tela avisa.
+    // Stone nativa e maquininha separada: a trava só sai com o pagamento gravado no aparelho; se não saiu, a tela avisa.
     void res.data.reviewHoldSettled?.then((outcome) => {
       if (outcome === 'refused') toast.alert(`Pagamento registrado, mas a trava continua: ${stoneRefusalMessage()}`);
       else if (outcome === 'not_saved') toast.alert(REVIEW_HOLD_NOT_SAVED);
@@ -273,8 +273,8 @@ export function ConfirmReviewedChargeSheet({ open, onClose, hold, label, onSucce
       {external ? (
         <>
           <ExternalReceiptFields id="reviewed" method={method ?? 'CREDIT'} value={paper} disabled={checking} onChange={(next) => { setPaper(next); setError(null); }} />
-          {paper.amount.trim() !== '' && externalProof && !externalProof.ok && externalProof.otherAmount !== undefined && (
-            <p role="alert" className="mb-3 border border-brasa bg-brasa/10 p-2 text-sm font-semibold text-brasa">{externalProof.error} Se o papel mostra mesmo esse valor, cancele a venda na maquininha e libere a conta em vez de registrar.</p>
+          {externalProof && !externalProof.ok && (externalProof.otherAmount !== undefined || receiptFilled(method ?? 'CREDIT', paper)) && (
+            <p role="alert" className="mb-3 border border-brasa bg-brasa/10 p-2 text-sm font-semibold text-brasa">{externalProof.error}{externalProof.otherAmount !== undefined ? ' Se o papel mostra mesmo esse valor, cancele a venda na maquininha e libere a conta em vez de registrar.' : ''}</p>
           )}
         </>
       ) : (

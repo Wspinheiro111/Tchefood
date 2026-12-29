@@ -59,7 +59,8 @@ $$;
 -- O pagamento que já usou este comprovante na maquininha separada (valor e hora), ou NULL. p_ignore_key: a chave do
 -- pagamento que está sendo conferido (o reenvio dele não é uso repetido). É o mesmo comprovante quando:
 --  1. dois Pix têm o código da transação de um igual ao código ou ao NSU do outro: para sempre;
---  2. o NSU é igual e, em dois cartões, a autorização também: para sempre;
+--  2. dois cartões têm o NSU e a autorização iguais, cada um no seu campo ou trocados de campo (erro de quem digita): para
+--     sempre. Só um dos dois números igual é outra venda;
 --  3. o NSU é igual num cartão e num Pix, ou em dois Pix em que falta o código de algum: por 24 h, porque o NSU curto volta a
 --     se repetir. Depois disso, só se o Pix gravado tem o código, o novo não traz e o valor é o mesmo (o papel tem o código:
 --     digitar resolve). Dois Pix com códigos diferentes são vendas diferentes, mesmo com o NSU igual.
@@ -77,6 +78,9 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
                    AND tchefood_receipt_key(p.authorization_code) = tchefood_receipt_key(p_authorization))
                OR (tchefood_receipt_key(p_authorization) <> '' AND tchefood_receipt_key(p.nsu) = tchefood_receipt_key(p_authorization))
                OR (p.authorization_code IS NOT NULL AND tchefood_receipt_key(p.authorization_code) = tchefood_receipt_key(p_nsu))))
+           OR (p_method <> 'PIX' AND p.method::text <> 'PIX' AND tchefood_receipt_key(p_authorization) <> '' AND tchefood_receipt_key(p_nsu) <> ''
+               AND tchefood_receipt_key(p.nsu) = tchefood_receipt_key(p_authorization)
+               AND tchefood_receipt_key(p.authorization_code) = tchefood_receipt_key(p_nsu))
            OR (tchefood_receipt_key(p.nsu) = tchefood_receipt_key(p_nsu) AND CASE
                WHEN p_method <> 'PIX' AND p.method::text <> 'PIX' THEN
                    tchefood_receipt_key(p.authorization_code) = tchefood_receipt_key(p_authorization)

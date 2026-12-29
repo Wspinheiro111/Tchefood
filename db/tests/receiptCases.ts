@@ -22,6 +22,11 @@ const both = (v: boolean): [boolean, boolean] => [v, v];
 export const RECEIPT_CASES: ReceiptCase[] = [
   { name: 'cartão: mesmo NSU e autorização, dias depois', a: card('004512', 'A1B2C3'), b: card('4512', 'A1B2C3', 'DEBIT'), days: 3, used: both(true) },
   { name: 'cartão: mesmo NSU, outra autorização (outra maquininha)', a: card('004512', 'A1B2C3'), b: card('004512', 'Z9Y8X7'), days: 0, used: both(false) },
+  // Rodada 2, P1-99-R2-01: os dois números do papel digitados com os campos trocados.
+  { name: 'cartão: NSU e autorização trocados de campo, crédito', a: card('004512', '778899'), b: card('778899', '004512'), days: 0, used: both(true) },
+  { name: 'cartão: NSU e autorização trocados de campo, crédito e débito, dias depois, zeros à esquerda', a: card('004512', '778899'), b: card('778899', '4512', 'DEBIT'), days: 3, used: both(true) },
+  { name: 'cartão: NSU e autorização trocados de campo, os dois no débito', a: card('004512', '778899', 'DEBIT'), b: card('778899', '004512', 'DEBIT'), days: 3, used: both(true) },
+  { name: 'cartão: só um dos números coincide com o campo trocado (outra venda)', a: card('004512', '778899'), b: card('778899', '004513'), days: 0, used: both(false) },
   // P1-01: as duas ordens entre cartão e Pix.
   { name: 'cartão e Pix com o mesmo NSU no mesmo dia', a: card('004512', 'A1B2C3'), b: pix('004512'), days: 0, used: both(true) },
   { name: 'cartão e Pix com o mesmo NSU no mesmo dia, zeros à esquerda e código do Pix', a: card('4512', 'A1B2C3'), b: pix('004512', ID), days: 0, used: both(true) },

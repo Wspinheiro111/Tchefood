@@ -116,8 +116,9 @@ export interface ReceiptQuery {
 /**
  * É o mesmo comprovante? A resposta não depende de qual dos dois entrou primeiro, com uma exceção no fim.
  *  1. Dois Pix com o código da transação de um igual ao código ou ao NSU do outro: sim, para sempre.
- *  2. NSU diferente: não.
- *  3. Dois cartões: sim se a autorização é igual, para sempre (duas maquininhas repetem o NSU, não a autorização junto).
+ *  2. Dois cartões: sim se os dois números são iguais, cada um no seu campo ou trocados de campo, para sempre (duas maquininhas
+ *     repetem o NSU, não o par). Só um dos números igual: é outra venda.
+ *  3. NSU diferente: não.
  *  4. Dois Pix com códigos diferentes: não.
  *  5. O resto (cartão com Pix, ou Pix sem o código): sim dentro de 24 h, porque o NSU curto volta a se repetir. Depois disso,
  *     só se o Pix registrado tem o código, o novo não traz e o valor é o mesmo: digitar o código resolve.
@@ -127,8 +128,8 @@ function sameReceipt(p: Payment, r: ReceiptQuery, now: number): boolean {
   const [pix, oldPix] = [r.method === 'PIX', p.method === 'PIX'];
   const bothPix = pix && oldPix;
   if (bothPix && ((code !== '' && (code === oldCode || code === oldNsu)) || (oldCode !== '' && oldCode === nsu))) return true;
+  if (!pix && !oldPix) return (nsu === oldNsu && code === oldCode) || (nsu !== '' && code !== '' && nsu === oldCode && code === oldNsu);
   if (nsu !== oldNsu) return false;
-  if (!pix && !oldPix) return code === oldCode;
   if (bothPix && code !== '' && oldCode !== '') return false;
   if (Math.abs(now - Date.parse(p.created_at)) < NSU_REUSE_WINDOW_MS) return true;
   return bothPix && code === '' && oldCode !== '' && toCents(p.amount) === toCents(r.amount);

@@ -8,6 +8,7 @@ import { OfflineCloudBanner } from './components/OfflineCloudBanner';
 import { recoverStoneUnresolved, useTerminalBus } from './lib/payments/drivers';
 import { STONE_RETURN_NOT_COVERED, syncStoneCentral } from './lib/payments/stoneCentral';
 import { getReviewHoldByKey, setReviewHold } from './lib/payments/reviewHolds';
+import { settleRegisteredExternalHolds } from './lib/payments/externalRecovery';
 import { LoginScreen } from './screens/LoginScreen';
 import { HelpCenter } from './screens/HelpCenter';
 import { TableMap } from './screens/TableMap';
@@ -162,6 +163,15 @@ function AppBody() {
     };
     void check();
     const t = setInterval(() => void check(), 30_000);
+    return () => clearInterval(t);
+  }, [hydrated]);
+
+  // Maquininha separada: o app fechou depois de gravar o pagamento e antes de tirar a trava (ou a gravação demorou).
+  useEffect(() => {
+    if (!hydrated) return;
+    const settle = () => void settleRegisteredExternalHolds();
+    settle();
+    const t = setInterval(settle, 30_000);
     return () => clearInterval(t);
   }, [hydrated]);
 
