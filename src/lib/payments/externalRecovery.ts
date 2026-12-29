@@ -15,9 +15,14 @@ export function externalHoldRegistered(hold: ReviewHold): boolean {
   );
 }
 
-/** Tira as travas cujo pagamento já está gravado. Devolve quantas saíram; sem a gravação confirmada, nenhuma sai. */
+/**
+ * Tira as travas cujo pagamento já está gravado. Devolve quantas saíram; sem a gravação confirmada, nenhuma sai.
+ * A confirmação vale para o estado de quando ela começou: um pagamento que entra durante a espera pode ainda não estar no
+ * disco. Por isso só saem as travas já registradas ANTES dela; as outras saem na próxima rodada (GPT, rodada 3 do PR #99).
+ */
 export async function settleRegisteredExternalHolds(): Promise<number> {
-  if (!allReviewHolds().some(externalHoldRegistered) || !(await awaitPersisted())) return 0;
+  const before = new Set(allReviewHolds().filter(externalHoldRegistered).map(reviewHoldKey));
+  if (before.size === 0 || !(await awaitPersisted())) return 0;
   // Relidas depois da espera: a trava pode ter mudado nesse meio tempo.
-  return allReviewHolds().filter((h) => externalHoldRegistered(h) && clearReviewHold(h.order_id, reviewHoldKey(h))).length;
+  return allReviewHolds().filter((h) => before.has(reviewHoldKey(h)) && externalHoldRegistered(h) && clearReviewHold(h.order_id, reviewHoldKey(h))).length;
 }

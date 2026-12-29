@@ -39,6 +39,10 @@ const disk = new Map<string, unknown>();
 let stateWritesFail = false;
 let holdWritesFail = false;
 let holdRemovalsFail = false;
+/** Disco lento: a leitura em andamento espera este sinal, e a gravação pedida depois dele fica parada até o app fechar. */
+let readGate: Promise<void> | null = null;
+let readsWaiting = 0;
+let writesStuck = false;
 const tick = (ms = 30) => new Promise((r) => { setTimeout(r, ms); });
 
 function fakeIndexedDB() {
@@ -52,8 +56,9 @@ function fakeIndexedDB() {
       const request = (run: () => unknown) => {
         left += 1;
         const req: Req = {};
-        setTimeout(() => {
+        const step = () => {
           if (t.error) return;
+          if (mode === 'readwrite' && writesStuck) return;
           if (mode === 'readwrite' && stateWritesFail) {
             req.error = t.error = new DOMException('disco cheio', 'QuotaExceededError');
             req.onerror?.(); t.onerror?.(); t.onabort?.();
@@ -62,7 +67,9 @@ function fakeIndexedDB() {
           req.result = run();
           req.onsuccess?.();
           setTimeout(() => { left -= 1; if (left === 0) t.oncomplete?.(); }, 0);
-        }, 0);
+        };
+        if (mode === 'readonly' && readGate) { readsWaiting += 1; void readGate.then(step); }
+        else setTimeout(step, 0);
         return req;
       };
       t.objectStore = () => ({
@@ -101,7 +108,8 @@ type App = Awaited<ReturnType<typeof openApp>>;
 async function restart(): Promise<App> {
   cleanup();
   await tick(60);
-  stateWritesFail = holdWritesFail = holdRemovalsFail = false;
+  stateWritesFail = holdWritesFail = holdRemovalsFail = writesStuck = false;
+  readGate = null;
   vi.setSystemTime(Date.now() + 6 * 60_000);
   const before = (await import('../store/useTcheStore')).useTcheStore;
   const next = await openApp();
@@ -116,13 +124,8 @@ const type = (label: RegExp, value: string) => fireEvent.change(sheet().getByLab
 const pin = () => { for (const d of '9999') fireEvent.click(sheet().getByRole('button', { name: d })); };
 const money = (v: number) => v.toFixed(2).replace('.', ',');
 
-/** Loja do plano de R$ 99 na nuvem, gravada no disco, com uma conta de dois itens no caixa. */
-async function newStore(extra: string[] = []) {
-  const app = await openApp();
-  const { S } = app;
-  const { modulesOfPlan } = await import('../lib/plans/modules');
-  act(() => { S.getState().resetDemo(); });
-  app.login();
+/** Uma conta de dois itens, já no caixa. */
+function openBill({ S }: App): string {
   const opened = S.getState().openTable(S.getState().tables.find((t) => t.status === 'FREE')!.id, 2, null);
   if (!opened.ok) throw new Error(opened.error);
   const p = S.getState().products.find((x) => x.code === '101')!;
@@ -132,14 +135,43 @@ async function newStore(extra: string[] = []) {
   }).ok).toBe(true);
   S.getState().dispatchTray(opened.data.id);
   expect(S.getState().startCheckout(opened.data.id).ok).toBe(true);
+  return opened.data.id;
+}
+/** Loja do plano de R$ 99 na nuvem, gravada no disco, com uma conta no caixa. */
+async function newStore(extra: string[] = []) {
+  const app = await openApp();
+  const { S } = app;
+  const { modulesOfPlan } = await import('../lib/plans/modules');
+  act(() => { S.getState().resetDemo(); });
+  app.login();
+  const id = openBill(app);
   act(() => S.setState({
     pullStatus: { last_pull_at: '2026-12-24T10:00:00Z', last_error: null, cloud_staff_unknown: 0 },
     cloud: { url: 'https://x.supabase.co', anon_key: 'anon', email: 'a@b', access_token: 'jwt', refresh_token: 'r', expires_at: 9_999_999_999, tenant_id: S.getState().tenant.id },
     storePlan: { tenant_id: S.getState().tenant.id, plan_id: 'bistro', plan_name: 'bistro', modules: [...modulesOfPlan('bistro'), ...extra], plans: [] },
   } as never));
   expect(await app.store.awaitPersisted()).toBe(true);
-  return { app, id: opened.data.id };
+  return { app, id };
 }
+/** Metade da conta paga e gravada, com o app fechado antes de a trava sair. Uma trava esquecida impediria de receber o resto. */
+async function paidWithHoldLeft() {
+  const { app, id } = await newStore(['dividir_conta']);
+  const total = app.order(id).remaining_balance;
+  const key = await startCharge(app, id);
+  const part = (claimPayment.mock.calls.at(-1)![0] as { amount: number }).amount;
+  expect(part).toBeLessThan(total);
+  await press('Aprovou');
+  fillReceipt(part);
+  holdRemovalsFail = true;
+  await press(/^Registrar R\$/);
+  await waitFor(() => expect(app.approved(id)).toHaveLength(1));
+  await tick(80);
+  const again = await restart();
+  expect(again.approved(id)).toMatchObject([{ idempotency_key: key, amount: part }]);
+  expect(again.holds.getReviewHolds(id)).toMatchObject([{ idempotency_key: key }]);
+  return { again, id, rest: total - part };
+}
+const showApp = async () => render(createElement((await import('../App')).default));
 
 async function startCharge(app: App, id: string) {
   app.table(id);
@@ -168,7 +200,9 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-28T15:00:00Z') });
   disk.clear();
   localStorage.clear();
-  stateWritesFail = holdWritesFail = holdRemovalsFail = false;
+  stateWritesFail = holdWritesFail = holdRemovalsFail = writesStuck = false;
+  readGate = null;
+  readsWaiting = 0;
   vi.stubGlobal('indexedDB', fakeIndexedDB());
   const [set, remove] = [Storage.prototype.setItem, Storage.prototype.removeItem];
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, k: string, v: string) {
@@ -255,37 +289,72 @@ describe('app reiniciado no meio da cobrança da mesa', () => {
     expect(third.order(id).remaining_balance).toBe(0);
   }, 30_000);
 
-  it('gravou o pagamento e fechou antes de tirar a trava: fica um pagamento só e a trava sai sozinha ao abrir', async () => {
-    const { app, id } = await newStore(['dividir_conta']);
-    const total = app.order(id).remaining_balance;
-    // Uma cota de duas: a conta continua aberta, e uma trava esquecida impediria de receber o resto.
-    await startCharge(app, id);
-    const part = (claimPayment.mock.calls.at(-1)![0] as { amount: number }).amount;
-    expect(part).toBeLessThan(total);
+  // GPT, rodada 3 do PR #99 (P2-99-R3-01): a limpeza ao abrir é provada sem nenhum toque, que faria a mesma limpeza.
+  it('gravou o pagamento e fechou antes de tirar a trava: ao abrir o app ela sai sozinha, sem nenhum toque', async () => {
+    const { again, id, rest } = await paidWithHoldLeft();
+    await showApp();
+    await waitFor(() => expect(again.holds.getReviewHolds(id)).toEqual([]));
+    expect(again.approved(id)).toHaveLength(1);
+    expect(again.order(id).remaining_balance).toBeCloseTo(rest, 2);
+    expect(releaseOwn).not.toHaveBeenCalled();
+    expect(releaseClaim).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('o aparelho não confirmou a gravação ao abrir: a trava fica, e a conferência de 30 em 30 segundos tira depois', async () => {
+    const { again, id } = await paidWithHoldLeft();
+    stateWritesFail = true;
+    const every = vi.spyOn(globalThis, 'setInterval');
+    await showApp();
+    await act(async () => { await tick(150); });
+    expect(again.holds.getReviewHolds(id)).toHaveLength(1);
+    stateWritesFail = false;
+    const rounds = every.mock.calls.filter(([, ms]) => ms === 30_000).map(([run]) => run as () => void);
+    await act(async () => { rounds.forEach((run) => run()); await tick(60); });
+    await waitFor(() => expect(again.holds.getReviewHolds(id)).toEqual([]));
+    expect(again.approved(id)).toHaveLength(1);
+  }, 30_000);
+
+  it('pagamento gravado com a trava ainda na conta: "não foi cobrado" não solta a reserva nem mexe no pagamento', async () => {
+    const { again, id, rest } = await paidWithHoldLeft();
+    again.table(id);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Conferi no extrato: não foi cobrado' })); await tick(60); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const last = await restart();
+    expect(releaseOwn).not.toHaveBeenCalled();
+    expect(releaseClaim).not.toHaveBeenCalled();
+    expect(last.approved(id)).toHaveLength(1);
+    expect(last.order(id).remaining_balance).toBeCloseTo(rest, 2);
+  }, 30_000);
+
+  // GPT, rodada 3 do PR #99 (AV-99-R3-01): a gravação confirmada vale para o que já estava na conta quando ela começou.
+  it('outro pagamento entra enquanto a limpeza confere o disco: a trava dele fica até ele mesmo estar gravado', async () => {
+    const { again, id } = await paidWithHoldLeft();
+    const other = openBill(again);
+    const key = await startCharge(again, other);
+    const due = (claimPayment.mock.calls.at(-1)![0] as { amount: number }).amount;
     await press('Aprovou');
-    fillReceipt(part);
-    holdRemovalsFail = true;
-    await press(/^Registrar R\$/);
-    await waitFor(() => expect(app.approved(id)).toHaveLength(1));
+    fillReceipt(due, '005678');
     await tick(80);
 
-    const again = await restart();
-    expect(again.approved(id)).toHaveLength(1);
-    expect(again.holds.getReviewHolds(id)).toHaveLength(1);
-    // Antes de a limpeza rodar, "não foi cobrado" não pode soltar a reserva de um pagamento registrado.
-    const view = again.table(id);
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Conferi no extrato: não foi cobrado' })); await tick(60); });
-    expect(releaseOwn).not.toHaveBeenCalled();
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(again.approved(id)).toHaveLength(1);
-    view.unmount();
+    const { settleRegisteredExternalHolds } = await import('../lib/payments/externalRecovery');
+    let read = () => undefined as void;
+    readsWaiting = 0;
+    readGate = new Promise((ok) => { read = ok; });
+    const settling = settleRegisteredExternalHolds();
+    await waitFor(() => expect(readsWaiting).toBeGreaterThan(0));
+    // A limpeza já gravou e está lendo de volta; o segundo pagamento entra agora e a gravação dele não termina.
+    writesStuck = true;
+    await press(/^Registrar R\$/);
+    await waitFor(() => expect(again.approved(other)).toHaveLength(1));
+    readGate = null;
+    read();
+    expect(await settling).toBe(1);
+    expect(again.holds.getReviewHolds(id)).toEqual([]);
 
-    const third = await restart();
-    const { default: App } = await import('../App');
-    render(createElement(App));
-    await waitFor(() => expect(third.holds.getReviewHolds(id)).toEqual([]));
-    expect(third.approved(id)).toHaveLength(1);
-    expect(third.order(id).remaining_balance).toBeCloseTo(total - part, 2);
+    const last = await restart();
+    expect(last.approved(id)).toHaveLength(1);
+    expect(last.approved(other)).toHaveLength(0);
+    expect(last.holds.getReviewHolds(other)).toMatchObject([{ code: 'EXTERNAL_APPROVED_NO_RECEIPT', idempotency_key: key }]);
   }, 30_000);
 
   it('o "Aprovou" não coube no aparelho: ao reabrir, ninguém diz "não foi cobrado" sem o gerente', async () => {
